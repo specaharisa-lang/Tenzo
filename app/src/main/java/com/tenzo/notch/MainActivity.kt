@@ -19,12 +19,22 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.animation.AccelerateDecelerateInterpolator
-import android.widget.*
+import android.widget.ArrayAdapter
+import android.widget.Button
+import android.widget.GridLayout
+import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.Spinner
+import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 
 class MainActivity : AppCompatActivity() {
 
-    private val OVERLAY_PERMISSION_REQ_CODE = 5001
+    private val overlayPermissionReqCode = 5001
 
     @SuppressLint("SetTextI18n")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -61,7 +71,6 @@ class MainActivity : AppCompatActivity() {
         }
         mainLayout.addView(subtitleView)
 
-        // Master Overlay Switch
         mainLayout.addView(
             createToggleRow(
                 label = "Enable Notch Overlay",
@@ -80,7 +89,6 @@ class MainActivity : AppCompatActivity() {
             }
         )
 
-        // iOS Smart Battery Optimization Toggle
         val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
         val batteryPct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -96,7 +104,6 @@ class MainActivity : AppCompatActivity() {
             }
         )
 
-        // Phone-Matched Side Outline Toggle
         mainLayout.addView(
             createToggleRow(
                 label = "Phone-Matched Adaptive Side Outline",
@@ -247,7 +254,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     @SuppressLint("SetTextI18n")
-    private fun createSlider(label: String, min: Int, max: Int, initial: Int, onProgress: (Int) -> Unit): LinearLayout {
+    private fun createSlider(
+        label: String,
+        min: Int,
+        max: Int,
+        initial: Int,
+        onProgress: (Int) -> Unit
+    ): LinearLayout {
         val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val lbl = TextView(this).apply {
             text = "$label $initial dp"
@@ -263,6 +276,7 @@ class MainActivity : AppCompatActivity() {
                     lbl.text = "$label $value dp"
                     if (fromUser) onProgress(value)
                 }
+
                 override fun onStartTrackingTouch(sb: SeekBar?) {}
                 override fun onStopTrackingTouch(sb: SeekBar?) {}
             })
@@ -278,13 +292,14 @@ class MainActivity : AppCompatActivity() {
         } else true
     }
 
+    @Suppress("DEPRECATION")
     private fun requestOverlayPermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             val intent = Intent(
                 Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                 Uri.parse("package:$packageName")
             )
-            startActivityForResult(intent, OVERLAY_PERMISSION_REQ_CODE)
+            startActivityForResult(intent, overlayPermissionReqCode)
         }
     }
 
@@ -307,7 +322,9 @@ class MainActivity : AppCompatActivity() {
 }
 
 class IosToggleSwitch @JvmOverloads constructor(
-    context: Context, attrs: AttributeSet? = null, defStyleAttr: Int = 0
+    context: Context,
+    attrs: AttributeSet? = null,
+    defStyleAttr: Int = 0
 ) : View(context, attrs, defStyleAttr) {
 
     private var checked = false
@@ -336,6 +353,7 @@ class IosToggleSwitch @JvmOverloads constructor(
     }
 
     init {
+        @Suppress("DEPRECATION")
         setLayerType(LAYER_TYPE_SOFTWARE, thumbPaint)
     }
 
@@ -344,6 +362,7 @@ class IosToggleSwitch @JvmOverloads constructor(
         setMeasuredDimension((52 * d).toInt(), (32 * d).toInt())
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.action == MotionEvent.ACTION_UP) {
             checked = !checked
