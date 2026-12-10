@@ -9,17 +9,14 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.net.Uri
-import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
-import android.os.PowerManager
 import android.provider.Settings
 import android.util.AttributeSet
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.animation.AccelerateDecelerateInterpolator
-import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.GridLayout
@@ -35,16 +32,15 @@ import androidx.appcompat.app.AppCompatActivity
 
 class MainActivity : AppCompatActivity() {
 
-    private val overlayPermissionReqCode = 5001
+    private val overlayPermissionReqCode = 4001
 
-    @SuppressLint("SetTextI18n")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
 
         val rootScrollView = ScrollView(this).apply {
-            setBackgroundColor(Color.parseColor("#0B0D11"))
+            setBackgroundColor(Color.parseColor("#0F1115"))
             isFillViewport = true
         }
 
@@ -56,7 +52,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(rootScrollView)
 
         val titleView = TextView(this).apply {
-            text = "TENZO BUILD 5"
+            text = "TENZO BUILD 4"
             textSize = 24f
             setTextColor(Color.WHITE)
             paint.isFakeBoldText = true
@@ -65,18 +61,27 @@ class MainActivity : AppCompatActivity() {
         mainLayout.addView(titleView)
 
         val subtitleView = TextView(this).apply {
-            text = "Clean Bezel • Slow Clouds • iOS Golden Hour • Smart Battery"
+            text = "Zero-Warning Pill Switch • Earpiece Grille • Volumetric Weather"
             textSize = 12f
             setTextColor(Color.parseColor("#8A8F9D"))
-            setPadding(0, 0, 0, 32)
+            setPadding(0, 0, 0, 36)
         }
         mainLayout.addView(subtitleView)
 
-        mainLayout.addView(
-            createToggleRow(
-                label = "Enable Notch Overlay",
-                initialState = prefs.getBoolean("overlay_enabled", false)
-            ) { enabled ->
+        val switchRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, 36)
+        }
+        val switchLabel = TextView(this).apply {
+            text = "Enable Notch Overlay"
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
+        }
+        val overlayToggle = IosToggleSwitch(this).apply {
+            isChecked = prefs.getBoolean("overlay_enabled", false)
+            setOnCheckedChangeListener { enabled ->
                 prefs.edit().putBoolean("overlay_enabled", enabled).apply()
                 if (enabled) {
                     if (checkOverlayPermission()) {
@@ -88,67 +93,29 @@ class MainActivity : AppCompatActivity() {
                     stopNotchService()
                 }
             }
-        )
-
-        val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
-        val batteryPct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        val powerSaveState = if (pm.isPowerSaveMode) "Active (24 FPS OLED Mode)" else "Standby ($batteryPct%)"
-
-        mainLayout.addView(
-            createToggleRow(
-                label = "iOS Smart Battery Optimization\nStatus: $powerSaveState",
-                initialState = prefs.getBoolean("battery_opt_enabled", true)
-            ) { enabled ->
-                prefs.edit().putBoolean("battery_opt_enabled", enabled).apply()
-                broadcastUpdate()
-            }
-        )
-
-        mainLayout.addView(
-            createToggleRow(
-                label = "Phone-Matched Adaptive Side Outline",
-                initialState = prefs.getBoolean("adaptive_outline_enabled", true)
-            ) { enabled ->
-                prefs.edit().putBoolean("adaptive_outline_enabled", enabled).apply()
-                broadcastUpdate()
-            }
-        )
+        }
+        switchRow.addView(switchLabel)
+        switchRow.addView(overlayToggle)
+        mainLayout.addView(switchRow)
 
         mainLayout.addView(createSectionHeader("HARDWARE CUTOUT PRESETS"))
-        val presets = arrayOf(
-            "Custom Manual Tuned",
-            "Samsung S21/S22/S23 Ultra",
-            "Samsung S24/S25 Ultra",
-            "Samsung S26/S27 Ultra Punch",
-            "Google Pixel 6/7/8 Pro",
-            "Google Pixel 9/10 Dynamic"
-        )
         val presetSpinner = Spinner(this).apply {
+            val presets = arrayOf(
+                "Custom Manual Tuned",
+                "Samsung S21/S22/S23 Ultra",
+                "Samsung S24/S25 Ultra",
+                "Samsung S26/S27 Ultra Punch",
+                "Google Pixel 6/7/8 Pro",
+                "Google Pixel 9/10 Dynamic"
+            )
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, presets)
-            setBackgroundColor(Color.parseColor("#181B22"))
+            setBackgroundColor(Color.parseColor("#1C1F26"))
             setPadding(24, 24, 24, 24)
-            setSelection(prefs.getInt("preset_index", 0))
-            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                    prefs.edit().putInt("preset_index", position).apply()
-                    when (position) {
-                        1 -> prefs.edit().putInt("notch_width", 220).putInt("notch_height", 64).apply()
-                        2 -> prefs.edit().putInt("notch_width", 210).putInt("notch_height", 60).apply()
-                        3 -> prefs.edit().putInt("notch_width", 195).putInt("notch_height", 56).apply()
-                        4 -> prefs.edit().putInt("notch_width", 240).putInt("notch_height", 68).apply()
-                        5 -> prefs.edit().putInt("notch_width", 260).putInt("notch_height", 72).apply()
-                    }
-                    broadcastUpdate()
-                }
-
-                override fun onNothingSelected(parent: AdapterView<*>?) {}
-            }
         }
         mainLayout.addView(presetSpinner)
 
-        mainLayout.addView(createSectionHeader("NOTCH GEOMETRY STYLE (CLEAN - NO EARPIECE)"))
-        val styles = arrayOf("Dynamic Island", "iPhone Clean Notch", "Punch Hole Minimal", "Liquid Horizon")
+        mainLayout.addView(createSectionHeader("NOTCH GEOMETRY STYLE"))
+        val styles = arrayOf("Dynamic Island", "iPhone Classic Notch", "Punch Hole Minimal", "Liquid Horizon")
         val styleRadios = RadioGroup(this).apply { orientation = LinearLayout.VERTICAL }
         styles.forEachIndexed { index, name ->
             val rb = RadioButton(this).apply {
@@ -178,27 +145,18 @@ class MainActivity : AppCompatActivity() {
         mainLayout.addView(widthSeek)
         mainLayout.addView(heightSeek)
 
-        mainLayout.addView(createSectionHeader("WORLD-CLASS WEATHER SIMULATOR (15 STATES)"))
+        mainLayout.addView(createSectionHeader("VOLUMETRIC WEATHER SIMULATOR"))
         val weatherGrid = GridLayout(this).apply {
             columnCount = 3
             alignmentMode = GridLayout.ALIGN_BOUNDS
         }
-        val weathers = arrayOf(
-            "Golden Hour", "Clear", "Clouds",
-            "Rain", "Thunder", "Snow",
-            "Fog", "Mist", "Drizzle",
-            "Hail", "Sleet", "Windy",
-            "Dust", "Smoke", "Aurora"
-        )
+        val weathers = arrayOf("Clear", "Clouds", "Rain", "Thunder", "Snow", "Fog", "Drizzle", "Hail", "Windy", "Dust", "Smoke", "Haze")
         weathers.forEach { weatherType ->
             val btn = Button(this).apply {
                 text = weatherType
                 textSize = 10.5f
                 setTextColor(Color.WHITE)
-                setBackgroundColor(
-                    if (weatherType == "Golden Hour") Color.parseColor("#4A3214")
-                    else Color.parseColor("#1E222B")
-                )
+                setBackgroundColor(Color.parseColor("#262A34"))
                 setOnClickListener {
                     prefs.edit().putString("forced_weather", weatherType.lowercase()).apply()
                     broadcastUpdate()
@@ -214,50 +172,6 @@ class MainActivity : AppCompatActivity() {
             weatherGrid.addView(btn, params)
         }
         mainLayout.addView(weatherGrid)
-
-        val liveSyncBtn = Button(this).apply {
-            text = "Reset to Live GPS / Automatic Weather"
-            textSize = 12f
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#2563EB"))
-            setOnClickListener {
-                prefs.edit().remove("forced_weather").apply()
-                broadcastUpdate()
-                Toast.makeText(this@MainActivity, "Live Weather Sync Restored", Toast.LENGTH_SHORT).show()
-            }
-        }
-        val syncParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply {
-            setMargins(6, 20, 6, 0)
-        }
-        mainLayout.addView(liveSyncBtn, syncParams)
-    }
-
-    private fun createToggleRow(
-        label: String,
-        initialState: Boolean,
-        onToggle: (Boolean) -> Unit
-    ): LinearLayout {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, 26)
-        }
-        val textView = TextView(this).apply {
-            text = label
-            textSize = 14.5f
-            setTextColor(Color.WHITE)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
-        }
-        val toggle = IosToggleSwitch(this).apply {
-            isChecked = initialState
-            setOnCheckedChangeListener(onToggle)
-        }
-        row.addView(textView)
-        row.addView(toggle)
-        return row
     }
 
     private fun createSectionHeader(title: String): TextView {
@@ -266,18 +180,12 @@ class MainActivity : AppCompatActivity() {
             textSize = 11.5f
             setTextColor(Color.parseColor("#4B88FF"))
             paint.isFakeBoldText = true
-            setPadding(0, 26, 0, 12)
+            setPadding(0, 28, 0, 12)
         }
     }
 
     @SuppressLint("SetTextI18n")
-    private fun createSlider(
-        label: String,
-        min: Int,
-        max: Int,
-        initial: Int,
-        onProgress: (Int) -> Unit
-    ): LinearLayout {
+    private fun createSlider(label: String, min: Int, max: Int, initial: Int, onProgress: (Int) -> Unit): LinearLayout {
         val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val lbl = TextView(this).apply {
             text = "$label $initial dp"
@@ -286,7 +194,7 @@ class MainActivity : AppCompatActivity() {
         }
         val seekBar = SeekBar(this).apply {
             this.max = max - min
-            progress = (initial - min).coerceIn(0, max - min)
+            progress = initial - min
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                     val value = min + progress
@@ -322,18 +230,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    @Deprecated("Deprecated in Java")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == overlayPermissionReqCode) {
-            if (checkOverlayPermission()) {
-                startNotchService()
-            } else {
-                Toast.makeText(this, "Overlay permission required", Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-
     private fun startNotchService() {
         val intent = Intent(this, NotchOverlayService::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -366,6 +262,7 @@ class IosToggleSwitch @JvmOverloads constructor(
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
+        setShadowLayer(4f, 0f, 2f, Color.parseColor("#40000000"))
     }
     private val boundsRect = RectF()
 
@@ -380,6 +277,11 @@ class IosToggleSwitch @JvmOverloads constructor(
 
     fun setOnCheckedChangeListener(l: (Boolean) -> Unit) {
         this.listener = l
+    }
+
+    init {
+        @Suppress("DEPRECATION")
+        setLayerType(LAYER_TYPE_SOFTWARE, thumbPaint)
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
