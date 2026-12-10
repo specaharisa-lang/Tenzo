@@ -607,3 +607,19 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
 
     data class Particle(var x: Float, var y: Float, var speedY: Float, var size: Float)
 }
+
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        if (intent?.action == Intent.ACTION_BOOT_COMPLETED) {
+            val prefs = context.getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+            if (prefs.getBoolean("overlay_enabled", false)) {
+                val serviceIntent = Intent(context, NotchOverlayService::class.java)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(serviceIntent)
+                } else {
+                    context.startService(serviceIntent)
+                }
+            }
+        }
+    }
+}
