@@ -1,10 +1,14 @@
 package com.tenzo.notch
 
 import android.Manifest
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -13,11 +17,11 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
+import android.view.animation.DecelerateInterpolator
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
-import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
@@ -76,7 +80,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val subtitleText = TextView(this).apply {
-            text = "iOS Notch, Dynamic Island & Animated Weather • Build 3"
+            text = "iOS Glass Notch, Earpiece & Realistic Weather • Build 4"
             textSize = 13f
             setTextColor(Color.parseColor("#8E8E93"))
             setPadding(0, dp(4), 0, 0)
@@ -150,12 +154,12 @@ class MainActivity : AppCompatActivity() {
         root.addView(powerCard)
         root.addView(createSpacer(16))
 
-        // Card 2: iPhone Notch Design Styles (Includes Classic Top-Bezel Notch)
+        // Card 2: iPhone Notch Design Styles
         val styleCard = createIosCard()
         styleCard.addView(createSectionTitle("IPHONE NOTCH DESIGN"))
 
         val styleDesc = TextView(this).apply {
-            text = "Select iPhone Classic Top-Bezel Notch or Dynamic Island styles"
+            text = "Clean Glass iPhone Top-Bezel Notch & Dynamic Island styles"
             textSize = 12f
             setTextColor(Color.parseColor("#8E8E93"))
             setPadding(0, dp(4), 0, dp(12))
@@ -218,88 +222,49 @@ class MainActivity : AppCompatActivity() {
         root.addView(presetCard)
         root.addView(createSpacer(16))
 
-        // Card 4: iOS Animated Weather & Test Simulator
+        // Card 4: iOS Realistic Weather & Custom iOS Toggles
         val weatherCard = createIosCard()
-        weatherCard.addView(createSectionTitle("IOS ANIMATED WEATHER & SIMULATOR"))
+        weatherCard.addView(createSectionTitle("IOS REALISTIC WEATHER & SIMULATOR"))
 
-        val weatherSwitchRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(8), 0, dp(6))
-        }
-
-        val weatherLabel = TextView(this).apply {
-            text = "Enable Animated Weather Effects"
-            textSize = 15f
-            setTextColor(Color.WHITE)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-
-        val weatherSwitch = Switch(this).apply {
-            isChecked = prefs.getBoolean("weather_enabled", true)
-            setOnCheckedChangeListener { _, isChecked ->
+        weatherCard.addView(
+            createIosToggleRow(
+                title = "Enable Realistic Weather & Glass Sheen",
+                titleColor = Color.WHITE,
+                initialChecked = prefs.getBoolean("weather_enabled", true)
+            ) { isChecked ->
                 prefs.edit().putBoolean("weather_enabled", isChecked).apply()
                 notifyOverlayRefresh()
             }
-        }
-        weatherSwitchRow.addView(weatherLabel)
-        weatherSwitchRow.addView(weatherSwitch)
-        weatherCard.addView(weatherSwitchRow)
+        )
 
-        val goldenSwitchRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(4), 0, dp(6))
-        }
-
-        val goldenLabel = TextView(this).apply {
-            text = "Auto Golden Hour Merge (Sunrise / Sunset)"
-            textSize = 14f
-            setTextColor(Color.parseColor("#FFD60A"))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-
-        val goldenSwitch = Switch(this).apply {
-            isChecked = prefs.getBoolean("auto_golden_hour", true)
-            setOnCheckedChangeListener { _, isChecked ->
+        weatherCard.addView(
+            createIosToggleRow(
+                title = "Auto Golden Hour Merge (Sunrise / Sunset)",
+                titleColor = Color.parseColor("#FFD60A"),
+                initialChecked = prefs.getBoolean("auto_golden_hour", true)
+            ) { isChecked ->
                 prefs.edit().putBoolean("auto_golden_hour", isChecked).apply()
                 notifyOverlayRefresh()
             }
-        }
-        goldenSwitchRow.addView(goldenLabel)
-        goldenSwitchRow.addView(goldenSwitch)
-        weatherCard.addView(goldenSwitchRow)
+        )
 
-        val unitSwitchRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(4), 0, dp(12))
-        }
-
-        val unitLabel = TextView(this).apply {
-            text = "Use Fahrenheit (°F) Instead of Celsius (°C)"
-            textSize = 14f
-            setTextColor(Color.parseColor("#D1D1D6"))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-
-        val unitSwitch = Switch(this).apply {
-            isChecked = prefs.getBoolean("use_fahrenheit", false)
-            setOnCheckedChangeListener { _, isChecked ->
+        weatherCard.addView(
+            createIosToggleRow(
+                title = "Use Fahrenheit (°F) Instead of Celsius (°C)",
+                titleColor = Color.parseColor("#D1D1D6"),
+                initialChecked = prefs.getBoolean("use_fahrenheit", false)
+            ) { isChecked ->
                 prefs.edit().putBoolean("use_fahrenheit", isChecked).apply()
                 notifyOverlayRefresh()
             }
-        }
-        unitSwitchRow.addView(unitLabel)
-        unitSwitchRow.addView(unitSwitch)
-        weatherCard.addView(unitSwitchRow)
+        )
 
         val simTitle = TextView(this).apply {
             text = "TAP TO TEST SMOOTH WEATHER MERGE TRANSITIONS:"
             textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#64D2FF"))
-            setPadding(0, dp(4), 0, dp(8))
+            setPadding(0, dp(10), 0, dp(8))
         }
         weatherCard.addView(simTitle)
 
@@ -416,6 +381,37 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         updateBadges()
+    }
+
+    private fun createIosToggleRow(
+        title: String,
+        titleColor: Int,
+        initialChecked: Boolean,
+        onToggle: (Boolean) -> Unit
+    ): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, dp(6))
+        }
+
+        val label = TextView(this).apply {
+            text = title
+            textSize = 14f
+            setTextColor(titleColor)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(0, 0, dp(10), 0)
+            }
+        }
+
+        val iosToggle = IosToggleSwitch(this, initialChecked, onToggle).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(50), dp(30))
+        }
+
+        row.setOnClickListener { iosToggle.toggle() }
+        row.addView(label)
+        row.addView(iosToggle)
+        return row
     }
 
     private fun startOrUpdateOverlayService() {
@@ -645,5 +641,76 @@ class MainActivity : AppCompatActivity() {
 
     private fun dp(value: Int): Int {
         return (value * resources.displayMetrics.density).toInt()
+    }
+
+    /**
+     * Zero-Warning Custom iOS Pill Toggle Switch
+     */
+    private class IosToggleSwitch(
+        context: Context,
+        initialState: Boolean,
+        private val onChanged: (Boolean) -> Unit
+    ) : View(context) {
+
+        private var isChecked: Boolean = initialState
+        private var thumbProgress: Float = if (initialState) 1f else 0f
+        private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+        }
+        private val trackRect = RectF()
+        private var animator: ValueAnimator? = null
+
+        init {
+            setOnClickListener { toggle() }
+        }
+
+        fun toggle() {
+            isChecked = !isChecked
+            animator?.cancel()
+            animator = ValueAnimator.ofFloat(thumbProgress, if (isChecked) 1f else 0f).apply {
+                duration = 200L
+                interpolator = DecelerateInterpolator()
+                addUpdateListener {
+                    thumbProgress = it.animatedValue as Float
+                    invalidate()
+                }
+                start()
+            }
+            onChanged(isChecked)
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+
+            val radius = h / 2f
+            trackRect.set(0f, 0f, w, h)
+
+            trackPaint.color = blendColors(
+                Color.parseColor("#39393D"),
+                Color.parseColor("#34C759"),
+                thumbProgress
+            )
+            canvas.drawRoundRect(trackRect, radius, radius, trackPaint)
+
+            val pad = h * 0.1f
+            val thumbRadius = (h - pad * 2f) / 2f
+            val startX = pad + thumbRadius
+            val endX = w - pad - thumbRadius
+            val cx = startX + (endX - startX) * thumbProgress
+
+            canvas.drawCircle(cx, h / 2f, thumbRadius, thumbPaint)
+        }
+
+        private fun blendColors(from: Int, to: Int, ratio: Float): Int {
+            val inv = 1f - ratio
+            val r = (Color.red(from) * inv + Color.red(to) * ratio).toInt()
+            val g = (Color.green(from) * inv + Color.green(to) * ratio).toInt()
+            val b = (Color.blue(from) * inv + Color.blue(to) * ratio).toInt()
+            return Color.rgb(r, g, b)
+        }
     }
 }
