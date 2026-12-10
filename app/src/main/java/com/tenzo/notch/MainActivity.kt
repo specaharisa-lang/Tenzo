@@ -54,7 +54,6 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
-        // Ensure legacy force_golden_hour flag is cleared
         if (prefs.contains("force_golden_hour")) {
             prefs.edit().remove("force_golden_hour").apply()
         }
@@ -72,7 +71,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(rootScrollView)
 
         val headerBadge = TextView(this).apply {
-            text = "TENZO OS • BUILD 5"
+            text = "TENZO OS • BUILD 5 PRO"
             textSize = 11f
             setTextColor(Color.parseColor("#0A84FF"))
             paint.isFakeBoldText = true
@@ -90,14 +89,13 @@ class MainActivity : AppCompatActivity() {
         mainLayout.addView(titleView)
 
         val subtitleView = TextView(this).apply {
-            text = "Worldwide Auto GPS • Realistic Weather • Seamless OLED Blend"
+            text = "Worldwide Auto GPS • Drifting Clouds • Flowing Wind • OLED Blend"
             textSize = 13f
             setTextColor(Color.parseColor("#8E8E93"))
             setPadding(4, 0, 0, 26)
         }
         mainLayout.addView(subtitleView)
 
-        // Card 1: Master Switch & Worldwide Auto Location Status
         val masterCard = createIosCard()
         val switchRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -177,7 +175,6 @@ class MainActivity : AppCompatActivity() {
         masterCard.addView(gpsRow)
         mainLayout.addView(masterCard)
 
-        // Card 2: Temperature Unit Control
         mainLayout.addView(createSectionHeader("WEATHER PREFERENCES"))
         val weatherCtrlCard = createIosCard()
         val unitRow = LinearLayout(this).apply {
@@ -211,7 +208,6 @@ class MainActivity : AppCompatActivity() {
         weatherCtrlCard.addView(unitRow)
         mainLayout.addView(weatherCtrlCard)
 
-        // Card 3: Notch Styles
         mainLayout.addView(createSectionHeader("NOTCH STYLE"))
         val styleCard = createIosCard()
         val styleGrid = GridLayout(this).apply { columnCount = 2 }
@@ -253,7 +249,6 @@ class MainActivity : AppCompatActivity() {
         styleCard.addView(styleGrid)
         mainLayout.addView(styleCard)
 
-        // Card 4: Phone Cutout Presets
         mainLayout.addView(createSectionHeader("PHONE CUTOUT PRESETS"))
         val presetCard = createIosCard()
         val presetGrid = GridLayout(this).apply { columnCount = 2 }
@@ -275,10 +270,10 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener {
                     updateChipSelection(presetButtons, index)
                     val cfg = when (index) {
-                        0 -> intArrayOf(206, 38, 9, 0)
-                        1 -> intArrayOf(196, 36, 10, 0)
-                        2 -> intArrayOf(200, 38, 12, 0)
-                        else -> intArrayOf(216, 38, 10, 0)
+                        0 -> intArrayOf(212, 38, 9, 0)
+                        1 -> intArrayOf(202, 36, 10, 0)
+                        2 -> intArrayOf(206, 38, 12, 0)
+                        else -> intArrayOf(220, 38, 10, 0)
                     }
                     applyCalibration(prefs, index, cfg[0], cfg[1], cfg[2], cfg[3])
                 }
@@ -296,11 +291,10 @@ class MainActivity : AppCompatActivity() {
         presetCard.addView(presetGrid)
         mainLayout.addView(presetCard)
 
-        // Card 5: Precision Alignment Sliders
         mainLayout.addView(createSectionHeader("CAMERA ALIGNMENT & SIZE"))
         val dimCard = createIosCard()
 
-        val initW = prefs.getInt("notch_width", 206)
+        val initW = prefs.getInt("notch_width", 212)
         val wRow = createIosSliderRow("Width", 130, 340, initW) { v ->
             prefs.edit().putInt("notch_width", v).apply()
             broadcastUpdate()
@@ -338,7 +332,6 @@ class MainActivity : AppCompatActivity() {
 
         mainLayout.addView(dimCard)
 
-        // Card 6: Test Weather Conditions (Sunny, Partly Cloudy, Night, Golden Hour & All Conditions)
         mainLayout.addView(createSectionHeader("TEST WEATHER CONDITIONS"))
         val weatherCard = createIosCard()
         val weatherGrid = GridLayout(this).apply {
