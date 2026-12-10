@@ -58,14 +58,19 @@ class MainActivity : AppCompatActivity() {
         val permBtn = Button(this).apply {
             text = "1. Grant Overlay Permission"
             setOnClickListener {
-                if (!Settings.canDrawOverlays(this@MainActivity)) {
+                if (!Settings.canDrawOverlays(applicationContext)) {
                     val intent = Intent(
                         Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                         Uri.parse("package:$packageName")
                     )
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     startActivity(intent)
                 } else {
-                    Toast.makeText(this@MainActivity, "Overlay permission already granted!", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(
+                        applicationContext,
+                        "Overlay permission already granted!",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
             }
         }
@@ -73,8 +78,8 @@ class MainActivity : AppCompatActivity() {
         val startBtn = Button(this).apply {
             text = "2. Start Dynamic Notch"
             setOnClickListener {
-                if (Settings.canDrawOverlays(this@MainActivity)) {
-                    val serviceIntent = Intent(this@MainActivity, NotchOverlayService::class.java)
+                if (Settings.canDrawOverlays(applicationContext)) {
+                    val serviceIntent = Intent(applicationContext, NotchOverlayService::class.java)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         startForegroundService(serviceIntent)
                     } else {
@@ -82,7 +87,11 @@ class MainActivity : AppCompatActivity() {
                     }
                     updateStatus()
                 } else {
-                    Toast.makeText(this@MainActivity, "Pehle Overlay Permission on karein!", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(
+                        applicationContext,
+                        "Pehle Overlay Permission on karein!",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
             }
         }
@@ -90,7 +99,7 @@ class MainActivity : AppCompatActivity() {
         val stopBtn = Button(this).apply {
             text = "3. Stop Dynamic Notch"
             setOnClickListener {
-                stopService(Intent(this@MainActivity, NotchOverlayService::class.java))
+                stopService(Intent(applicationContext, NotchOverlayService::class.java))
                 updateStatus()
             }
         }
@@ -103,6 +112,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(stopBtn)
 
         setContentView(root)
+        updateStatus()
     }
 
     override fun onResume() {
@@ -111,7 +121,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateStatus() {
-        val hasOverlay = Settings.canDrawOverlays(this)
+        val hasOverlay = Settings.canDrawOverlays(applicationContext)
         statusText.text = if (hasOverlay) {
             "Overlay Permission: READY"
         } else {
@@ -121,14 +131,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun requestNotificationPermissionIfNeeded() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+            val permission = Manifest.permission.POST_NOTIFICATIONS
+            if (ContextCompat.checkSelfPermission(this, permission)
                 != PackageManager.PERMISSION_GRANTED
             ) {
-                ActivityCompat.requestPermissions(
-                    this,
-                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-                    101
-                )
+                ActivityCompat.requestPermissions(this, arrayOf(permission), 101)
             }
         }
     }
