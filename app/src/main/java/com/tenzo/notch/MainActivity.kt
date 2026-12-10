@@ -1,9 +1,11 @@
 package com.tenzo.notch
 
+import android.Manifest
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -26,10 +28,13 @@ import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 
 class MainActivity : AppCompatActivity() {
 
     private val overlayPermissionReqCode = 4001
+    private val locationPermissionReqCode = 4002
 
     private lateinit var widthSeek: SeekBar
     private lateinit var heightSeek: SeekBar
@@ -40,6 +45,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var heightValText: TextView
     private lateinit var topMarginValText: TextView
     private lateinit var offsetXValText: TextView
+    private lateinit var locationStatusText: TextView
 
     private val styleButtons = ArrayList<TextView>()
     private val presetButtons = ArrayList<TextView>()
@@ -62,7 +68,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(rootScrollView)
 
         val headerBadge = TextView(this).apply {
-            text = "TENZO OS • BUILD 4"
+            text = "TENZO OS • BUILD 4 PRO"
             textSize = 11f
             setTextColor(Color.parseColor("#0A84FF"))
             paint.isFakeBoldText = true
@@ -80,14 +86,14 @@ class MainActivity : AppCompatActivity() {
         mainLayout.addView(titleView)
 
         val subtitleView = TextView(this).apply {
-            text = "Calibrate camera cutout, notch style & live weather"
+            text = "iOS Weather • Auto GPS • Golden Hour • Liquid Glass"
             textSize = 13f
             setTextColor(Color.parseColor("#8E8E93"))
             setPadding(4, 0, 0, 26)
         }
         mainLayout.addView(subtitleView)
 
-        // Card 1: Master Switch
+        // Card 1: Master Switch & Auto Location Status
         val masterCard = createIosCard()
         val switchRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -104,7 +110,7 @@ class MainActivity : AppCompatActivity() {
             paint.isFakeBoldText = true
         }
         val switchHint = TextView(this).apply {
-            text = "Tap notch on screen anytime to expand"
+            text = "Tap island on screen for hourly weather card"
             textSize = 12f
             setTextColor(Color.parseColor("#8E8E93"))
         }
@@ -116,6 +122,7 @@ class MainActivity : AppCompatActivity() {
             setOnCheckedChangeListener { enabled ->
                 prefs.edit().putBoolean("overlay_enabled", enabled).apply()
                 if (enabled) {
+                    ensureLocationPermission()
                     if (checkOverlayPermission()) {
                         startNotchService()
                     } else {
@@ -129,9 +136,108 @@ class MainActivity : AppCompatActivity() {
         switchRow.addView(switchTextCol)
         switchRow.addView(overlayToggle)
         masterCard.addView(switchRow)
+
+        // Divider + Auto GPS Location Row
+        masterCard.addView(createDivider())
+        val gpsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 12, 0, 0)
+        }
+        locationStatusText = TextView(this).apply {
+            text = if (hasLocationPermission()) "GPS Location: Auto Active" else "GPS Location: Tap Grant"
+            textSize = 13f
+            setTextColor(Color.parseColor("#30D158"))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
+        }
+        val syncGpsBtn = TextView(this).apply {
+            text = "Sync Live GPS"
+            textSize = 12.5f
+            setTextColor(Color.WHITE)
+            background = createPillDrawable("#0A84FF", 16f)
+            setPadding(24, 14, 24, 14)
+            paint.isFakeBoldText = true
+            setOnClickListener {
+                ensureLocationPermission()
+                prefs.edit().putString("forced_weather", "").apply()
+                broadcastRefreshWeather()
+                Toast.makeText(this@MainActivity, "Syncing live GPS weather...", Toast.LENGTH_SHORT).show()
+            }
+        }
+        gpsRow.addView(locationStatusText)
+        gpsRow.addView(syncGpsBtn)
+        masterCard.addView(gpsRow)
         mainLayout.addView(masterCard)
 
-        // Card 2: iOS Notch Styles (2x2 Custom Pill Grid)
+        // Card 2: iOS Weather Controls (Golden Hour + Unit Toggle)
+        mainLayout.addView(createSectionHeader("IOS WEATHER CONTROLS"))
+        val weatherCtrlCard = createIosCard()
+
+        val goldenRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val goldenCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
+        }
+        goldenCol.addView(TextView(this).apply {
+            text = "Force Golden Hour Glow"
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            paint.isFakeBoldText = true
+        })
+        goldenCol.addView(TextView(this).apply {
+            text = "Auto-triggers at sunrise/sunset or force warm amber"
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#8E8E93"))
+        })
+        val goldenSwitch = IosToggleSwitch(this).apply {
+            isChecked = prefs.getBoolean("force_golden_hour", false)
+            setOnCheckedChangeListener { active ->
+                prefs.edit().putBoolean("force_golden_hour", active).apply()
+                broadcastUpdate()
+            }
+        }
+        goldenRow.addView(goldenCol)
+        goldenRow.addView(goldenSwitch)
+        weatherCtrlCard.addView(goldenRow)
+
+        weatherCtrlCard.addView(createDivider())
+
+        val unitRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 12, 0, 0)
+        }
+        val unitCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
+        }
+        unitCol.addView(TextView(this).apply {
+            text = "Temperature in Fahrenheit (°F)"
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            paint.isFakeBoldText = true
+        })
+        unitCol.addView(TextView(this).apply {
+            text = "Off = Celsius (°C) • On = Fahrenheit (°F)"
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#8E8E93"))
+        })
+        val unitSwitch = IosToggleSwitch(this).apply {
+            isChecked = prefs.getBoolean("use_fahrenheit", false)
+            setOnCheckedChangeListener { useF ->
+                prefs.edit().putBoolean("use_fahrenheit", useF).apply()
+                broadcastUpdate()
+            }
+        }
+        unitRow.addView(unitCol)
+        unitRow.addView(unitSwitch)
+        weatherCtrlCard.addView(unitRow)
+        mainLayout.addView(weatherCtrlCard)
+
+        // Card 3: Notch Styles
         mainLayout.addView(createSectionHeader("NOTCH STYLE"))
         val styleCard = createIosCard()
         val styleGrid = GridLayout(this).apply { columnCount = 2 }
@@ -143,20 +249,19 @@ class MainActivity : AppCompatActivity() {
                 text = label
                 textSize = 13.5f
                 gravity = Gravity.CENTER
-                setPadding(16, 26, 16, 26)
+                setPadding(16, 24, 16, 24)
                 paint.isFakeBoldText = true
                 setOnClickListener {
                     prefs.edit().putInt("notch_style", index).apply()
                     updateChipSelection(styleButtons, index)
                     if (index == 1) {
-                        // iPhone Classic Notch attaches to top edge
                         prefs.edit().putInt("notch_top_margin", 0).apply()
                         topMarginSeek.progress = 0
                         topMarginValText.text = "0 dp"
-                    } else if (prefs.getInt("notch_top_margin", 10) == 0) {
-                        prefs.edit().putInt("notch_top_margin", 10).apply()
-                        topMarginSeek.progress = 10
-                        topMarginValText.text = "10 dp"
+                    } else if (prefs.getInt("notch_top_margin", 9) == 0) {
+                        prefs.edit().putInt("notch_top_margin", 9).apply()
+                        topMarginSeek.progress = 9
+                        topMarginValText.text = "9 dp"
                     }
                     broadcastUpdate()
                 }
@@ -174,7 +279,7 @@ class MainActivity : AppCompatActivity() {
         styleCard.addView(styleGrid)
         mainLayout.addView(styleCard)
 
-        // Card 3: Phone Cutout Presets (Custom iOS Chips)
+        // Card 4: Phone Cutout Presets
         mainLayout.addView(createSectionHeader("PHONE CUTOUT PRESETS"))
         val presetCard = createIosCard()
         val presetGrid = GridLayout(this).apply { columnCount = 2 }
@@ -196,9 +301,9 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener {
                     updateChipSelection(presetButtons, index)
                     val cfg = when (index) {
-                        0 -> intArrayOf(190, 36, 9, 0)   // S21-S23 Ultra punch-hole aligned
-                        1 -> intArrayOf(180, 34, 10, 0)  // S24-S27 Ultra smaller punch-hole
-                        2 -> intArrayOf(185, 38, 12, 0)  // Pixel Pro lower camera ring
+                        0 -> intArrayOf(196, 36, 9, 0)
+                        1 -> intArrayOf(186, 34, 10, 0)
+                        2 -> intArrayOf(190, 38, 12, 0)
                         else -> intArrayOf(210, 38, 10, 0)
                     }
                     applyCalibration(prefs, index, cfg[0], cfg[1], cfg[2], cfg[3])
@@ -217,12 +322,12 @@ class MainActivity : AppCompatActivity() {
         presetCard.addView(presetGrid)
         mainLayout.addView(presetCard)
 
-        // Card 4: Precision Alignment Sliders (Width, Height, Top Margin, Horizontal Offset)
+        // Card 5: Precision Alignment Sliders
         mainLayout.addView(createSectionHeader("CAMERA ALIGNMENT & SIZE"))
         val dimCard = createIosCard()
 
-        val initW = prefs.getInt("notch_width", 190)
-        val wRow = createIosSliderRow("Width", 110, 340, initW) { v ->
+        val initW = prefs.getInt("notch_width", 196)
+        val wRow = createIosSliderRow("Width", 120, 340, initW) { v ->
             prefs.edit().putInt("notch_width", v).apply()
             broadcastUpdate()
         }
@@ -231,7 +336,7 @@ class MainActivity : AppCompatActivity() {
         dimCard.addView(wRow.third)
 
         val initH = prefs.getInt("notch_height", 36)
-        val hRow = createIosSliderRow("Height", 24, 72, initH) { v ->
+        val hRow = createIosSliderRow("Height", 26, 70, initH) { v ->
             prefs.edit().putInt("notch_height", v).apply()
             broadcastUpdate()
         }
@@ -259,25 +364,33 @@ class MainActivity : AppCompatActivity() {
 
         mainLayout.addView(dimCard)
 
-        // Card 5: Weather Live Activity Simulator
-        mainLayout.addView(createSectionHeader("WEATHER EFFECTS"))
+        // Card 6: Weather Simulator (Test Any Condition)
+        mainLayout.addView(createSectionHeader("TEST WEATHER CONDITIONS"))
         val weatherCard = createIosCard()
         val weatherGrid = GridLayout(this).apply {
             columnCount = 3
             alignmentMode = GridLayout.ALIGN_BOUNDS
         }
-        val weathers = arrayOf("Clear", "Clouds", "Rain", "Thunder", "Snow", "Fog", "Drizzle", "Hail", "Windy", "Dust", "Smoke", "Haze")
+        val weathers = arrayOf("Live GPS", "Clear", "Clouds", "Rain", "Thunder", "Snow", "Fog", "Drizzle", "Hail", "Windy", "Dust", "Smoke")
         weathers.forEach { weatherType ->
+            val isLiveBtn = weatherType == "Live GPS"
             val btn = Button(this).apply {
                 text = weatherType
                 textSize = 12f
                 isAllCaps = false
                 setTextColor(Color.WHITE)
-                background = createPillDrawable("#2C2C2E", 18f)
+                background = createPillDrawable(if (isLiveBtn) "#0A84FF" else "#2C2C2E", 18f)
                 setOnClickListener {
-                    prefs.edit().putString("forced_weather", weatherType.lowercase()).apply()
-                    broadcastUpdate()
-                    Toast.makeText(this@MainActivity, "Weather: $weatherType", Toast.LENGTH_SHORT).show()
+                    if (isLiveBtn) {
+                        ensureLocationPermission()
+                        prefs.edit().putString("forced_weather", "").apply()
+                        broadcastRefreshWeather()
+                        Toast.makeText(this@MainActivity, "Live GPS Weather Active", Toast.LENGTH_SHORT).show()
+                    } else {
+                        prefs.edit().putString("forced_weather", weatherType.lowercase()).apply()
+                        broadcastUpdate()
+                        Toast.makeText(this@MainActivity, "Preview: $weatherType", Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
             val params = GridLayout.LayoutParams().apply {
@@ -290,6 +403,33 @@ class MainActivity : AppCompatActivity() {
         }
         weatherCard.addView(weatherGrid)
         mainLayout.addView(weatherCard)
+
+        ensureLocationPermission()
+    }
+
+    private fun hasLocationPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun ensureLocationPermission() {
+        if (!hasLocationPermission()) {
+            ActivityCompat.requestPermissions(
+                this,
+                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+                locationPermissionReqCode
+            )
+        } else {
+            locationStatusText.text = "GPS Location: Auto Active"
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == locationPermissionReqCode && hasLocationPermission()) {
+            locationStatusText.text = "GPS Location: Auto Active"
+            broadcastRefreshWeather()
+        }
     }
 
     private fun applyCalibration(
@@ -308,8 +448,8 @@ class MainActivity : AppCompatActivity() {
             .putInt("notch_offset_x", offX)
             .apply()
 
-        widthSeek.progress = (w - 110).coerceIn(0, 230)
-        heightSeek.progress = (h - 24).coerceIn(0, 48)
+        widthSeek.progress = (w - 120).coerceIn(0, 220)
+        heightSeek.progress = (h - 26).coerceIn(0, 44)
         topMarginSeek.progress = top.coerceIn(0, 50)
         offsetXSeek.progress = (offX + 60).coerceIn(0, 120)
 
@@ -330,6 +470,15 @@ class MainActivity : AppCompatActivity() {
                 tv.background = createPillDrawable("#2C2C2E", 18f)
                 tv.setTextColor(Color.parseColor("#D1D1D6"))
             }
+        }
+    }
+
+    private fun createDivider(): View {
+        return View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1).apply {
+                setMargins(0, 18, 0, 4)
+            }
+            setBackgroundColor(Color.parseColor("#2C2C2E"))
         }
     }
 
@@ -443,6 +592,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun broadcastUpdate() {
         sendBroadcast(Intent("com.tenzo.notch.UPDATE_CONFIG").setPackage(packageName))
+    }
+
+    private fun broadcastRefreshWeather() {
+        sendBroadcast(Intent("com.tenzo.notch.REFRESH_WEATHER").setPackage(packageName))
     }
 }
 
