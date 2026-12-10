@@ -571,7 +571,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             textSize = 26f
-            paint.isFakeBoldText = true
+            isFakeBoldText = true
         }
         val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#B0B6C3")
@@ -580,7 +580,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         val batteryPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = if (level <= 20) Color.parseColor("#FF453A") else Color.parseColor("#32D74B")
             textSize = 17f
-            paint.isFakeBoldText = true
+            isFakeBoldText = true
         }
 
         canvas.drawText("Tenzo Live Island", 32f, h - 82f, textPaint)
