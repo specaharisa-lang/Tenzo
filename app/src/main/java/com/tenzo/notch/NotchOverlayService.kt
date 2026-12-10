@@ -2,9 +2,22 @@ package com.tenzo.notch
 
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
-import android.app.*
-import android.content.*
-import android.graphics.*
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.RadialGradient
+import android.graphics.RectF
+import android.graphics.Shader
 import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
@@ -14,12 +27,20 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
-import kotlinx.coroutines.*
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Calendar
-import kotlin.math.*
+import kotlin.math.PI
+import kotlin.math.sin
 import kotlin.random.Random
 
 class NotchOverlayService : Service() {
@@ -36,23 +57,34 @@ class NotchOverlayService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    @SuppressLint("UnspecifiedRegisterReceiverFlag")
     override fun onCreate() {
         super.onCreate()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         createForegroundNotification()
-        registerReceiver(receiver, IntentFilter("com.tenzo.notch.UPDATE_CONFIG"), RECEIVER_NOT_EXPORTED_COMPAT)
+
+        val filter = IntentFilter("com.tenzo.notch.UPDATE_CONFIG")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(receiver, filter)
+        }
 
         overlayView = AnimatedNotchWeatherView(this)
+        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_SYSTEM_ALERT
+        }
+
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-            else
-                @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_SYSTEM_ALERT,
+            overlayType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
@@ -68,7 +100,8 @@ class NotchOverlayService : Service() {
         val channelId = "tenzo_notch_service"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
-                channelId, "Tenzo Notch Active",
+                channelId,
+                "Tenzo Notch Active",
                 NotificationManager.IMPORTANCE_MIN
             )
             val manager = getSystemService(NotificationManager::class.java)
@@ -100,7 +133,8 @@ class NotchOverlayService : Service() {
                         withContext(Dispatchers.Main) {
                             overlayView?.setWeatherByCode(code, temp)
                         }
-                    } catch (_: Exception) {}
+                    } catch (_: Exception) {
+                    }
                 } else {
                     withContext(Dispatchers.Main) {
                         overlayView?.setForcedWeather(forced)
@@ -117,10 +151,6 @@ class NotchOverlayService : Service() {
         scope.cancel()
         overlayView?.let { windowManager.removeView(it) }
     }
-
-    companion object {
-        const val RECEIVER_NOT_EXPORTED_COMPAT = 2
-    }
 }
 
 class AnimatedNotchWeatherView(context: Context) : View(context) {
@@ -133,7 +163,6 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
     private var batteryOptEnabled = true
     private var adaptiveOutlineEnabled = true
 
-    // True OLED Black Core for maximum battery savings
     private val notchBasePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.BLACK
         style = Paint.Style.FILL
@@ -163,13 +192,11 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             duration = 16
             repeatCount = ValueAnimator.INFINITE
             addUpdateListener {
-                // iOS Smart Battery Optimization: Throttle to 24 FPS when battery <= 20% or Power Saver is active
                 if (shouldThrottleForBattery()) {
                     frameThrottleCounter++
                     if (frameThrottleCounter % 3 != 0) return@addUpdateListener
                 }
 
-                // Slow, calm volumetric cloud drift (reduced from 0.35f to 0.08f)
                 cloudOffsetX += 0.08f
                 if (cloudOffsetX > 400f) cloudOffsetX = 0f
 
@@ -273,37 +300,34 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         val notchRect = RectF(inset, inset, w - inset, h - inset)
         val cornerRadius = if (notchStyle == 1) 28f else (h - inset * 2) / 2f
 
-        // 1. Pure OLED Black Base (Saves battery on AMOLED displays)
         canvas.drawRoundRect(notchRect, cornerRadius, cornerRadius, notchBasePaint)
-
-        // Note: iPhone Earpiece Speaker Grille removed for a clean, seamless look
-
-        // 2. Weather Atmospheric Layer
         drawWeatherLayer(canvas, notchRect, cornerRadius)
-
-        // 3. Liquid Glass Sheen & Phone-Matched Adaptive Side Outline
         drawPhoneMatchedBezelAndGlass(canvas, notchRect, cornerRadius)
 
-        // 4. Compact iOS Battery Pill Badge (when not expanded) or Full Live Activity
         if (isExpanded) {
-            drawExpandedActivity(canvas, w, h)
+            drawExpandedActivity(canvas, h)
         } else {
             drawCompactIosBatteryBadge(canvas, notchRect)
         }
     }
 
     private fun drawPhoneMatchedBezelAndGlass(canvas: Canvas, rect: RectF, radius: Float) {
-        // Top optical liquid glass reflection
         val glassGradient = LinearGradient(
-            rect.left, rect.top, rect.left, rect.centerY(),
-            intArrayOf(Color.parseColor("#32FFFFFF"), Color.parseColor("#06FFFFFF"), Color.TRANSPARENT),
+            rect.left,
+            rect.top,
+            rect.left,
+            rect.centerY(),
+            intArrayOf(
+                Color.parseColor("#32FFFFFF"),
+                Color.parseColor("#06FFFFFF"),
+                Color.TRANSPARENT
+            ),
             floatArrayOf(0f, 0.7f, 1.0f),
             Shader.TileMode.CLAMP
         )
         val glassPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = glassGradient }
         canvas.drawRoundRect(rect, radius, radius, glassPaint)
 
-        // Phone-matched metallic/titanium side outline
         if (adaptiveOutlineEnabled) {
             val ambientAccent = when (currentWeatherType) {
                 "golden hour" -> Color.parseColor("#88FFB347")
@@ -313,11 +337,14 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                 else -> Color.parseColor("#5C616E")
             }
             val sideShader = LinearGradient(
-                rect.left, rect.top, rect.right, rect.bottom,
+                rect.left,
+                rect.top,
+                rect.right,
+                rect.bottom,
                 intArrayOf(
-                    Color.parseColor("#6E7380"), // Titanium metallic edge highlight
-                    ambientAccent,               // Subtle dynamic weather reflection on bezel
-                    Color.parseColor("#2A2D35"), // Deep graphite phone frame blend
+                    Color.parseColor("#6E7380"),
+                    ambientAccent,
+                    Color.parseColor("#2A2D35"),
                     Color.parseColor("#585D69")
                 ),
                 floatArrayOf(0f, 0.35f, 0.75f, 1.0f),
@@ -326,9 +353,9 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             sideBezelPaint.shader = sideShader
             canvas.drawRoundRect(rect, radius, radius, sideBezelPaint)
 
-            // Ultra-fine inner specular rim for seamless hardware cutout integration
             val innerRect = RectF(rect.left + 1.2f, rect.top + 1.2f, rect.right - 1.2f, rect.bottom - 1.2f)
-            canvas.drawRoundRect(innerRect, (radius - 1.2f).coerceAtLeast(4f), (radius - 1.2f).coerceAtLeast(4f), innerRimPaint)
+            val innerRadius = (radius - 1.2f).coerceAtLeast(4f)
+            canvas.drawRoundRect(innerRect, innerRadius, innerRadius, innerRimPaint)
         }
     }
 
@@ -354,14 +381,16 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         val sunCenterX = rect.right - 46f
         val sunCenterY = rect.centerY() + 2f
 
-        // 1. Warm iOS Sunset / Sunrise Horizon Wash across the notch
         val horizonGradient = LinearGradient(
-            rect.left, rect.centerY(), rect.right, rect.centerY(),
+            rect.left,
+            rect.centerY(),
+            rect.right,
+            rect.centerY(),
             intArrayOf(
-                Color.parseColor("#183B1D5E"), // Deep twilight indigo left edge
-                Color.parseColor("#44D97706"), // Warm amber mid
-                Color.parseColor("#77FF9500"), // iOS Golden Orange
-                Color.parseColor("#99FFD60A")  // Radiant Solar Gold right
+                Color.parseColor("#183B1D5E"),
+                Color.parseColor("#44D97706"),
+                Color.parseColor("#77FF9500"),
+                Color.parseColor("#99FFD60A")
             ),
             floatArrayOf(0f, 0.45f, 0.78f, 1.0f),
             Shader.TileMode.CLAMP
@@ -369,11 +398,12 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         val washPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = horizonGradient }
         canvas.drawRoundRect(rect, radius, radius, washPaint)
 
-        // 2. Multi-layered Solar Halo & Crisp Sun Orb
         val outerHaloRadius = 46f * pulse
         val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = RadialGradient(
-                sunCenterX, sunCenterY, outerHaloRadius,
+                sunCenterX,
+                sunCenterY,
+                outerHaloRadius,
                 intArrayOf(
                     Color.parseColor("#CCFFCC00"),
                     Color.parseColor("#66FF9500"),
@@ -385,7 +415,6 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         }
         canvas.drawCircle(sunCenterX, sunCenterY, outerHaloRadius, haloPaint)
 
-        // 3. Diagonal Golden Sunbeams
         val rayPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#38FFE57F")
             strokeWidth = 2.2f
@@ -393,7 +422,6 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         canvas.drawLine(sunCenterX - 10f, sunCenterY - 8f, sunCenterX - 38f, sunCenterY + 14f, rayPaint)
         canvas.drawLine(sunCenterX - 6f, sunCenterY - 12f, sunCenterX - 28f, sunCenterY + 18f, rayPaint)
 
-        // 4. Floating Golden Dust Motes
         weatherParticlePaint.color = Color.parseColor("#AAFFE082")
         particles.take(12).forEach { p ->
             canvas.drawCircle(p.x, p.y, p.size * 0.85f, weatherParticlePaint)
@@ -406,14 +434,17 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             "clear" -> {
                 val sunPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     shader = RadialGradient(
-                        rect.right - 42f, rect.centerY(), 34f,
-                        Color.parseColor("#FFF4A3"), Color.TRANSPARENT, Shader.TileMode.CLAMP
+                        rect.right - 42f,
+                        rect.centerY(),
+                        34f,
+                        Color.parseColor("#FFF4A3"),
+                        Color.TRANSPARENT,
+                        Shader.TileMode.CLAMP
                     )
                 }
                 canvas.drawCircle(rect.right - 42f, rect.centerY(), 34f, sunPaint)
             }
             "clouds" -> {
-                // Smooth, slow drifting volumetric clouds
                 val driftRight = (cloudOffsetX * 0.25f) % (rect.width() * 0.45f)
                 val driftLeft = (cloudOffsetX * 0.18f) % (rect.width() * 0.45f)
                 drawRealisticVolumetricCloud(canvas, rect.right - 46f - driftRight, rect.centerY() - 2f, 1.0f)
@@ -441,8 +472,13 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             "fog", "mist", "smoke" -> {
                 val fogPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     shader = LinearGradient(
-                        rect.left, rect.top, rect.right, rect.bottom,
-                        Color.parseColor("#38CFD8DC"), Color.parseColor("#1890A4AE"), Shader.TileMode.CLAMP
+                        rect.left,
+                        rect.top,
+                        rect.right,
+                        rect.bottom,
+                        Color.parseColor("#38CFD8DC"),
+                        Color.parseColor("#1890A4AE"),
+                        Shader.TileMode.CLAMP
                     )
                 }
                 canvas.drawRoundRect(rect, radius, radius, fogPaint)
@@ -457,8 +493,15 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             "aurora" -> {
                 val auroraPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     shader = LinearGradient(
-                        rect.left, rect.top, rect.right, rect.bottom,
-                        intArrayOf(Color.parseColor("#4410B981"), Color.parseColor("#446366F1"), Color.TRANSPARENT),
+                        rect.left,
+                        rect.top,
+                        rect.right,
+                        rect.bottom,
+                        intArrayOf(
+                            Color.parseColor("#4410B981"),
+                            Color.parseColor("#446366F1"),
+                            Color.TRANSPARENT
+                        ),
                         floatArrayOf(0f, 0.6f, 1f),
                         Shader.TileMode.CLAMP
                     )
@@ -514,7 +557,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         canvas.drawArc(oval, -90f, 360f * (level / 100f), false, arcPaint)
     }
 
-    private fun drawExpandedActivity(canvas: Canvas, w: Float, h: Float) {
+    private fun drawExpandedActivity(canvas: Canvas, h: Float) {
         val (level, isCharging) = getBatteryStatus()
         val fpsMode = if (shouldThrottleForBattery()) "24 FPS OLED Saver" else "60 FPS Adaptive"
 
@@ -563,20 +606,4 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
     }
 
     data class Particle(var x: Float, var y: Float, var speedY: Float, var size: Float)
-}
-
-class BootReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent?) {
-        if (intent?.action == Intent.ACTION_BOOT_COMPLETED) {
-            val prefs = context.getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
-            if (prefs.getBoolean("overlay_enabled", false)) {
-                val serviceIntent = Intent(context, NotchOverlayService::class.java)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(serviceIntent)
-                } else {
-                    context.startService(serviceIntent)
-                }
-            }
-        }
-    }
 }
