@@ -28,9 +28,20 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var overlayBadge: TextView
     private lateinit var locationBadge: TextView
+
     private lateinit var styleClassicBtn: TextView
+    private lateinit var styleIphoneNotchBtn: TextView
     private lateinit var styleSplitBtn: TextView
     private lateinit var styleCapsuleBtn: TextView
+
+    private lateinit var widthSeekBar: SeekBar
+    private lateinit var ySeekBar: SeekBar
+    private lateinit var xSeekBar: SeekBar
+    private lateinit var widthLabel: TextView
+    private lateinit var yLabel: TextView
+    private lateinit var xLabel: TextView
+
+    private val weatherChipViews = mutableMapOf<String, TextView>()
 
     private val prefs by lazy {
         getSharedPreferences("tenzo_prefs", Context.MODE_PRIVATE)
@@ -48,12 +59,13 @@ class MainActivity : AppCompatActivity() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(28), dp(20), dp(36))
+            setPadding(dp(18), dp(26), dp(18), dp(36))
         }
 
+        // Header
         val headerRow = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, 0, 0, dp(20))
+            setPadding(0, 0, 0, dp(18))
         }
 
         val titleText = TextView(this).apply {
@@ -64,7 +76,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val subtitleText = TextView(this).apply {
-            text = "Dynamic Island & Weather Live Activity • Build 2"
+            text = "iOS Notch, Dynamic Island & Animated Weather • Build 3"
             textSize = 13f
             setTextColor(Color.parseColor("#8E8E93"))
             setPadding(0, dp(4), 0, 0)
@@ -74,9 +86,9 @@ class MainActivity : AppCompatActivity() {
         headerRow.addView(subtitleText)
         root.addView(headerRow)
 
-        // Card 1: Permissions & Island Power
+        // Card 1: Control & Permissions
         val powerCard = createIosCard()
-        powerCard.addView(createSectionTitle("DYNAMIC ISLAND CONTROL"))
+        powerCard.addView(createSectionTitle("NOTCH ENGINE CONTROL"))
 
         overlayBadge = TextView(this).apply {
             textSize = 13f
@@ -106,11 +118,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        val startBtn = createIosButton("Start Dynamic Island", "#0A84FF", Color.WHITE).apply {
+        val startBtn = createIosButton("Start Tenzo Notch", "#0A84FF", Color.WHITE).apply {
             setOnClickListener {
                 if (Settings.canDrawOverlays(this@MainActivity)) {
                     startOrUpdateOverlayService()
-                    Toast.makeText(this@MainActivity, "Dynamic Island Started", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@MainActivity, "Tenzo Notch Active", Toast.LENGTH_SHORT).show()
                 } else {
                     Toast.makeText(
                         this@MainActivity,
@@ -121,10 +133,10 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        val stopBtn = createIosButton("Stop Dynamic Island", "#2C2C2E", Color.parseColor("#FF453A")).apply {
+        val stopBtn = createIosButton("Stop Tenzo Notch", "#2C2C2E", Color.parseColor("#FF453A")).apply {
             setOnClickListener {
                 stopService(Intent(this@MainActivity, NotchOverlayService::class.java))
-                Toast.makeText(this@MainActivity, "Dynamic Island Stopped", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@MainActivity, "Tenzo Notch Stopped", Toast.LENGTH_SHORT).show()
             }
         }
 
@@ -138,46 +150,86 @@ class MainActivity : AppCompatActivity() {
         root.addView(powerCard)
         root.addView(createSpacer(16))
 
-        // Card 2: iPhone Notch Design Styles
+        // Card 2: iPhone Notch Design Styles (Includes Classic Top-Bezel Notch)
         val styleCard = createIosCard()
-        styleCard.addView(createSectionTitle("IPHONE NOTCH DESIGN STYLE"))
+        styleCard.addView(createSectionTitle("IPHONE NOTCH DESIGN"))
 
         val styleDesc = TextView(this).apply {
-            text = "Choose how the Dynamic Island sits around your front camera"
+            text = "Select iPhone Classic Top-Bezel Notch or Dynamic Island styles"
             textSize = 12f
             setTextColor(Color.parseColor("#8E8E93"))
             setPadding(0, dp(4), 0, dp(12))
         }
         styleCard.addView(styleDesc)
 
-        val styleRow = LinearLayout(this).apply {
+        val row1 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            weightSum = 3f
+            weightSum = 2f
         }
-
+        styleIphoneNotchBtn = createStyleChip("iPhone Notch (Top)", "iphone_notch")
         styleClassicBtn = createStyleChip("Dynamic Pill", "classic")
+        row1.addView(styleIphoneNotchBtn)
+        row1.addView(styleClassicBtn)
+
+        val row2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            weightSum = 2f
+            setPadding(0, dp(8), 0, 0)
+        }
         styleSplitBtn = createStyleChip("Split Island", "split")
         styleCapsuleBtn = createStyleChip("Mini Capsule", "capsule")
+        row2.addView(styleSplitBtn)
+        row2.addView(styleCapsuleBtn)
 
-        styleRow.addView(styleClassicBtn)
-        styleRow.addView(styleSplitBtn)
-        styleRow.addView(styleCapsuleBtn)
-        styleCard.addView(styleRow)
+        styleCard.addView(row1)
+        styleCard.addView(row2)
         root.addView(styleCard)
         root.addView(createSpacer(16))
 
-        // Card 3: iOS Weather Live Activity Settings
+        // Card 3: Device Presets (S21-S27 Ultra & Google Pixel)
+        val presetCard = createIosCard()
+        presetCard.addView(createSectionTitle("DEVICE CUTOUT PRESETS"))
+
+        val presetDesc = TextView(this).apply {
+            text = "Auto-calibrate for Samsung Ultra series & Google Pixel cameras"
+            textSize = 12f
+            setTextColor(Color.parseColor("#8E8E93"))
+            setPadding(0, dp(4), 0, dp(10))
+        }
+        presetCard.addView(presetDesc)
+
+        val presetRow1 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            weightSum = 2f
+        }
+        presetRow1.addView(createPresetButton("S24 - S27 Ultra", width = 196, yPos = 0, xPos = 0))
+        presetRow1.addView(createPresetButton("S21 - S23 Ultra", width = 188, yPos = 0, xPos = 0))
+
+        val presetRow2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            weightSum = 2f
+            setPadding(0, dp(8), 0, 0)
+        }
+        presetRow2.addView(createPresetButton("Google Pixel Pro", width = 192, yPos = 2, xPos = 0))
+        presetRow2.addView(createPresetButton("Vivo / Infinix", width = 180, yPos = 4, xPos = 0))
+
+        presetCard.addView(presetRow1)
+        presetCard.addView(presetRow2)
+        root.addView(presetCard)
+        root.addView(createSpacer(16))
+
+        // Card 4: iOS Animated Weather & Test Simulator
         val weatherCard = createIosCard()
-        weatherCard.addView(createSectionTitle("IOS WEATHER LIVE ACTIVITY"))
+        weatherCard.addView(createSectionTitle("IOS ANIMATED WEATHER & SIMULATOR"))
 
         val weatherSwitchRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(8), 0, dp(8))
+            setPadding(0, dp(8), 0, dp(6))
         }
 
         val weatherLabel = TextView(this).apply {
-            text = "Show Live Weather in Notch"
+            text = "Enable Animated Weather Effects"
             textSize = 15f
             setTextColor(Color.WHITE)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -194,10 +246,34 @@ class MainActivity : AppCompatActivity() {
         weatherSwitchRow.addView(weatherSwitch)
         weatherCard.addView(weatherSwitchRow)
 
+        val goldenSwitchRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), 0, dp(6))
+        }
+
+        val goldenLabel = TextView(this).apply {
+            text = "Auto Golden Hour Merge (Sunrise / Sunset)"
+            textSize = 14f
+            setTextColor(Color.parseColor("#FFD60A"))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val goldenSwitch = Switch(this).apply {
+            isChecked = prefs.getBoolean("auto_golden_hour", true)
+            setOnCheckedChangeListener { _, isChecked ->
+                prefs.edit().putBoolean("auto_golden_hour", isChecked).apply()
+                notifyOverlayRefresh()
+            }
+        }
+        goldenSwitchRow.addView(goldenLabel)
+        goldenSwitchRow.addView(goldenSwitch)
+        weatherCard.addView(goldenSwitchRow)
+
         val unitSwitchRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(6), 0, dp(12))
+            setPadding(0, dp(4), 0, dp(12))
         }
 
         val unitLabel = TextView(this).apply {
@@ -218,58 +294,114 @@ class MainActivity : AppCompatActivity() {
         unitSwitchRow.addView(unitSwitch)
         weatherCard.addView(unitSwitchRow)
 
-        val refreshWeatherBtn = createIosButton("Sync Live Weather Now", "#1C1C1E", Color.parseColor("#30D158")).apply {
-            setOnClickListener {
-                val intent = Intent(this@MainActivity, NotchOverlayService::class.java).apply {
-                    action = NotchOverlayService.ACTION_REFRESH_WEATHER
-                }
-                if (Settings.canDrawOverlays(this@MainActivity)) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        startForegroundService(intent)
-                    } else {
-                        startService(intent)
-                    }
-                    Toast.makeText(this@MainActivity, "Syncing iOS Weather Live Activity...", Toast.LENGTH_SHORT).show()
-                }
-            }
+        val simTitle = TextView(this).apply {
+            text = "TAP TO TEST SMOOTH WEATHER MERGE TRANSITIONS:"
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#64D2FF"))
+            setPadding(0, dp(4), 0, dp(8))
         }
-        weatherCard.addView(refreshWeatherBtn)
+        weatherCard.addView(simTitle)
+
+        val weatherModes = listOf(
+            listOf("Live Auto" to "auto", "Clear" to "clear", "Golden Hour" to "golden"),
+            listOf("Cloudy" to "cloudy", "Rain" to "rain", "Hail" to "hail"),
+            listOf("Thunderstorm" to "thunder", "Snow" to "snow", "Fog" to "fog"),
+            listOf("Smoke" to "smoke", "Dusty" to "dusty", "Windy" to "windy")
+        )
+
+        for (rowItems in weatherModes) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                weightSum = 3f
+                setPadding(0, 0, 0, dp(6))
+            }
+            for ((label, modeKey) in rowItems) {
+                val chip = createWeatherTestChip(label, modeKey)
+                weatherChipViews[modeKey] = chip
+                row.addView(chip)
+            }
+            weatherCard.addView(row)
+        }
+
         root.addView(weatherCard)
         root.addView(createSpacer(16))
 
-        // Card 4: Camera Cutout Alignment (S21-S27 Ultra, Pixel, Vivo, Infinix)
+        // Card 5: Fine-Tuning Sliders
         val alignCard = createIosCard()
-        alignCard.addView(createSectionTitle("CAMERA CUTOUT ALIGNMENT"))
+        alignCard.addView(createSectionTitle("MANUAL FINE-TUNING"))
 
-        alignCard.addView(
-            createSliderControl(
-                title = "Notch Width",
-                key = "notch_width",
-                defaultVal = 176,
-                minVal = 120,
-                maxVal = 260
-            )
-        )
+        val initW = prefs.getInt("notch_width", 196)
+        widthLabel = TextView(this).apply {
+            text = "Notch Width: $initW"
+            textSize = 13f
+            setTextColor(Color.parseColor("#E5E5EA"))
+            setPadding(0, dp(10), 0, dp(2))
+        }
+        widthSeekBar = SeekBar(this).apply {
+            max = 280 - 120
+            progress = initW - 120
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                    val value = 120 + progress
+                    widthLabel.text = "Notch Width: $value"
+                    prefs.edit().putInt("notch_width", value).apply()
+                    notifyOverlayRefresh()
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
 
-        alignCard.addView(
-            createSliderControl(
-                title = "Vertical Position (Top Margin)",
-                key = "notch_y",
-                defaultVal = 8,
-                minVal = 0,
-                maxVal = 60
-            )
-        )
+        val initY = prefs.getInt("notch_y", 0)
+        yLabel = TextView(this).apply {
+            text = "Vertical Top Margin: $initY"
+            textSize = 13f
+            setTextColor(Color.parseColor("#E5E5EA"))
+            setPadding(0, dp(10), 0, dp(2))
+        }
+        ySeekBar = SeekBar(this).apply {
+            max = 60
+            progress = initY
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                    yLabel.text = "Vertical Top Margin: $progress"
+                    prefs.edit().putInt("notch_y", progress).apply()
+                    notifyOverlayRefresh()
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
 
-        alignCard.addView(
-            createSliderControl(
-                title = "Horizontal Offset (Left / Right)",
-                key = "notch_x",
-                defaultVal = 0,
-                minVal = -80,
-                maxVal = 80
-            )
-        )
+        val initX = prefs.getInt("notch_x", 0)
+        xLabel = TextView(this).apply {
+            text = "Horizontal Offset: $initX"
+            textSize = 13f
+            setTextColor(Color.parseColor("#E5E5EA"))
+            setPadding(0, dp(10), 0, dp(2))
+        }
+        xSeekBar = SeekBar(this).apply {
+            max = 160
+            progress = initX + 80
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                    val value = progress - 80
+                    xLabel.text = "Horizontal Offset: $value"
+                    prefs.edit().putInt("notch_x", value).apply()
+                    notifyOverlayRefresh()
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+
+        alignCard.addView(widthLabel)
+        alignCard.addView(widthSeekBar)
+        alignCard.addView(yLabel)
+        alignCard.addView(ySeekBar)
+        alignCard.addView(xLabel)
+        alignCard.addView(xSeekBar)
 
         root.addView(alignCard)
 
@@ -277,6 +409,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(scrollView)
 
         refreshStyleChips()
+        refreshWeatherChips()
         updateBadges()
     }
 
@@ -307,18 +440,55 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun createPresetButton(label: String, width: Int, yPos: Int, xPos: Int): TextView {
+        return TextView(this).apply {
+            text = label
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(10), dp(8), dp(10))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#242428"))
+                cornerRadius = dp(12).toFloat()
+                setStroke(dp(1), Color.parseColor("#38383D"))
+            }
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(dp(4), 0, dp(4), 0)
+            }
+            setOnClickListener {
+                prefs.edit()
+                    .putInt("notch_width", width)
+                    .putInt("notch_y", yPos)
+                    .putInt("notch_x", xPos)
+                    .apply()
+
+                widthSeekBar.progress = width - 120
+                ySeekBar.progress = yPos
+                xSeekBar.progress = xPos + 80
+                notifyOverlayRefresh()
+                Toast.makeText(this@MainActivity, "Applied $label Preset", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     private fun createStyleChip(label: String, styleKey: String): TextView {
         return TextView(this).apply {
             text = label
             textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            setPadding(dp(8), dp(10), dp(8), dp(10))
+            setPadding(dp(8), dp(11), dp(8), dp(11))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 setMargins(dp(4), 0, dp(4), 0)
             }
             setOnClickListener {
-                prefs.edit().putString("notch_style", styleKey).apply()
+                val editor = prefs.edit().putString("notch_style", styleKey)
+                if (styleKey == "iphone_notch") {
+                    editor.putInt("notch_y", 0)
+                    ySeekBar.progress = 0
+                }
+                editor.apply()
                 refreshStyleChips()
                 notifyOverlayRefresh()
             }
@@ -326,60 +496,61 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshStyleChips() {
-        val selected = prefs.getString("notch_style", "classic") ?: "classic"
+        val selected = prefs.getString("notch_style", "iphone_notch") ?: "iphone_notch"
         val map = listOf(
+            styleIphoneNotchBtn to "iphone_notch",
             styleClassicBtn to "classic",
             styleSplitBtn to "split",
             styleCapsuleBtn to "capsule"
         )
         for ((btn, key) in map) {
             val isSelected = selected == key
-            val bg = GradientDrawable().apply {
+            btn.background = GradientDrawable().apply {
                 cornerRadius = dp(12).toFloat()
                 setColor(if (isSelected) Color.parseColor("#0A84FF") else Color.parseColor("#2C2C2E"))
             }
-            btn.background = bg
             btn.setTextColor(if (isSelected) Color.WHITE else Color.parseColor("#AEAEB2"))
         }
     }
 
-    private fun createSliderControl(
-        title: String,
-        key: String,
-        defaultVal: Int,
-        minVal: Int,
-        maxVal: Int
-    ): LinearLayout {
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(10), 0, dp(6))
-        }
-
-        val currentVal = prefs.getInt(key, defaultVal)
-        val label = TextView(this).apply {
-            text = "$title: $currentVal"
-            textSize = 13f
-            setTextColor(Color.parseColor("#E5E5EA"))
-        }
-
-        val seekBar = SeekBar(this).apply {
-            max = maxVal - minVal
-            progress = currentVal - minVal
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                    val value = minVal + progress
-                    label.text = "$title: $value"
-                    prefs.edit().putInt(key, value).apply()
-                    notifyOverlayRefresh()
+    private fun createWeatherTestChip(label: String, modeKey: String): TextView {
+        return TextView(this).apply {
+            text = label
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(dp(6), dp(10), dp(6), dp(10))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(dp(3), 0, dp(3), 0)
+            }
+            setOnClickListener {
+                prefs.edit().putString("weather_override", modeKey).apply()
+                refreshWeatherChips()
+                if (Settings.canDrawOverlays(this@MainActivity)) {
+                    val intent = Intent(this@MainActivity, NotchOverlayService::class.java).apply {
+                        action = NotchOverlayService.ACTION_SET_WEATHER_MODE
+                        putExtra("mode", modeKey)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        startForegroundService(intent)
+                    } else {
+                        startService(intent)
+                    }
                 }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) {}
-            })
+            }
         }
+    }
 
-        box.addView(label)
-        box.addView(seekBar)
-        return box
+    private fun refreshWeatherChips() {
+        val selected = prefs.getString("weather_override", "auto") ?: "auto"
+        for ((key, btn) in weatherChipViews) {
+            val isSelected = selected == key
+            btn.background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(if (isSelected) Color.parseColor("#30D158") else Color.parseColor("#242428"))
+            }
+            btn.setTextColor(if (isSelected) Color.BLACK else Color.parseColor("#E5E5EA"))
+        }
     }
 
     private fun createIosCard(): LinearLayout {
