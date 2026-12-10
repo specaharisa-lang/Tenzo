@@ -19,6 +19,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.animation.AccelerateDecelerateInterpolator
+import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.GridLayout
@@ -30,11 +31,20 @@ import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 
 class MainActivity : AppCompatActivity() {
 
-    private val overlayPermissionReqCode = 5001
+    private val overlayPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        if (checkOverlayPermission()) {
+            startNotchService()
+        } else {
+            Toast.makeText(this, "Overlay permission required", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     @SuppressLint("SetTextI18n")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -115,18 +125,34 @@ class MainActivity : AppCompatActivity() {
         )
 
         mainLayout.addView(createSectionHeader("HARDWARE CUTOUT PRESETS"))
+        val presets = arrayOf(
+            "Custom Manual Tuned",
+            "Samsung S21/S22/S23 Ultra",
+            "Samsung S24/S25 Ultra",
+            "Samsung S26/S27 Ultra Punch",
+            "Google Pixel 6/7/8 Pro",
+            "Google Pixel 9/10 Dynamic"
+        )
         val presetSpinner = Spinner(this).apply {
-            val presets = arrayOf(
-                "Custom Manual Tuned",
-                "Samsung S21/S22/S23 Ultra",
-                "Samsung S24/S25 Ultra",
-                "Samsung S26/S27 Ultra Punch",
-                "Google Pixel 6/7/8 Pro",
-                "Google Pixel 9/10 Dynamic"
-            )
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, presets)
             setBackgroundColor(Color.parseColor("#181B22"))
             setPadding(24, 24, 24, 24)
+            setSelection(prefs.getInt("preset_index", 0))
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    prefs.edit().putInt("preset_index", position).apply()
+                    when (position) {
+                        1 -> prefs.edit().putInt("notch_width", 220).putInt("notch_height", 64).apply()
+                        2 -> prefs.edit().putInt("notch_width", 210).putInt("notch_height", 60).apply()
+                        3 -> prefs.edit().putInt("notch_width", 195).putInt("notch_height", 56).apply()
+                        4 -> prefs.edit().putInt("notch_width", 240).putInt("notch_height", 68).apply()
+                        5 -> prefs.edit().putInt("notch_width", 260).putInt("notch_height", 72).apply()
+                    }
+                    broadcastUpdate()
+                }
+
+                override fun onNothingSelected(parent: AdapterView<*>?) {}
+            }
         }
         mainLayout.addView(presetSpinner)
 
@@ -269,7 +295,7 @@ class MainActivity : AppCompatActivity() {
         }
         val seekBar = SeekBar(this).apply {
             this.max = max - min
-            progress = initial - min
+            progress = (initial - min).coerceIn(0, max - min)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                     val value = min + progress
@@ -289,17 +315,18 @@ class MainActivity : AppCompatActivity() {
     private fun checkOverlayPermission(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             Settings.canDrawOverlays(this)
-        } else true
+        } else {
+            true
+        }
     }
 
-    @Suppress("DEPRECATION")
     private fun requestOverlayPermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             val intent = Intent(
                 Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                 Uri.parse("package:$packageName")
             )
-            startActivityForResult(intent, overlayPermissionReqCode)
+            overlayPermissionLauncher.launch(intent)
         }
     }
 
@@ -317,7 +344,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun broadcastUpdate() {
-        sendBroadcast(Intent("com.tenzo.notch.UPDATE_CONFIG"))
+        sendBroadcast(Intent("com.tenzo.notch.UPDATE_CONFIG").setPackage(packageName))
     }
 }
 
@@ -335,7 +362,6 @@ class IosToggleSwitch @JvmOverloads constructor(
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
-        setShadowLayer(4f, 0f, 2f, Color.parseColor("#40000000"))
     }
     private val boundsRect = RectF()
 
@@ -350,11 +376,6 @@ class IosToggleSwitch @JvmOverloads constructor(
 
     fun setOnCheckedChangeListener(l: (Boolean) -> Unit) {
         this.listener = l
-    }
-
-    init {
-        @Suppress("DEPRECATION")
-        setLayerType(LAYER_TYPE_SOFTWARE, thumbPaint)
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
