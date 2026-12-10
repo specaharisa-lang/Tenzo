@@ -86,7 +86,7 @@ class MainActivity : AppCompatActivity() {
         mainLayout.addView(titleView)
 
         val subtitleView = TextView(this).apply {
-            text = "iOS Weather • Auto GPS • Golden Hour • Liquid Glass"
+            text = "iOS Weather • Golden Hour • Realistic Clouds • Liquid Glass"
             textSize = 13f
             setTextColor(Color.parseColor("#8E8E93"))
             setPadding(4, 0, 0, 26)
@@ -137,7 +137,6 @@ class MainActivity : AppCompatActivity() {
         switchRow.addView(overlayToggle)
         masterCard.addView(switchRow)
 
-        // Divider + Auto GPS Location Row
         masterCard.addView(createDivider())
         val gpsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -182,13 +181,13 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
         }
         goldenCol.addView(TextView(this).apply {
-            text = "Force Golden Hour Glow"
+            text = "Auto / Force Golden Hour Glow"
             textSize = 15f
             setTextColor(Color.WHITE)
             paint.isFakeBoldText = true
         })
         goldenCol.addView(TextView(this).apply {
-            text = "Auto-triggers at sunrise/sunset or force warm amber"
+            text = "Warm sunrise/sunset horizon glow on notch"
             textSize = 11.5f
             setTextColor(Color.parseColor("#8E8E93"))
         })
@@ -364,22 +363,34 @@ class MainActivity : AppCompatActivity() {
 
         mainLayout.addView(dimCard)
 
-        // Card 6: Weather Simulator (Test Any Condition)
+        // Card 6: All Test Weather Conditions (Including Golden Hour & All Conditions)
         mainLayout.addView(createSectionHeader("TEST WEATHER CONDITIONS"))
         val weatherCard = createIosCard()
         val weatherGrid = GridLayout(this).apply {
             columnCount = 3
             alignmentMode = GridLayout.ALIGN_BOUNDS
         }
-        val weathers = arrayOf("Live GPS", "Clear", "Clouds", "Rain", "Thunder", "Snow", "Fog", "Drizzle", "Hail", "Windy", "Dust", "Smoke")
+        val weathers = arrayOf(
+            "Live GPS", "Golden Hour", "Clear",
+            "Clouds", "Rain", "Thunder",
+            "Snow", "Fog", "Drizzle",
+            "Hail", "Windy", "Dust",
+            "Smoke", "Haze"
+        )
         weathers.forEach { weatherType ->
             val isLiveBtn = weatherType == "Live GPS"
+            val isGoldenBtn = weatherType == "Golden Hour"
+            val bgHex = when {
+                isLiveBtn -> "#0A84FF"
+                isGoldenBtn -> "#5C3D06"
+                else -> "#2C2C2E"
+            }
             val btn = Button(this).apply {
                 text = weatherType
-                textSize = 12f
+                textSize = 11.5f
                 isAllCaps = false
-                setTextColor(Color.WHITE)
-                background = createPillDrawable(if (isLiveBtn) "#0A84FF" else "#2C2C2E", 18f)
+                setTextColor(if (isGoldenBtn) Color.parseColor("#FFD60A") else Color.WHITE)
+                background = createPillDrawable(bgHex, 18f)
                 setOnClickListener {
                     if (isLiveBtn) {
                         ensureLocationPermission()
@@ -387,9 +398,13 @@ class MainActivity : AppCompatActivity() {
                         broadcastRefreshWeather()
                         Toast.makeText(this@MainActivity, "Live GPS Weather Active", Toast.LENGTH_SHORT).show()
                     } else {
-                        prefs.edit().putString("forced_weather", weatherType.lowercase()).apply()
+                        val key = when (weatherType) {
+                            "Golden Hour" -> "golden_hour"
+                            else -> weatherType.lowercase()
+                        }
+                        prefs.edit().putString("forced_weather", key).apply()
                         broadcastUpdate()
-                        Toast.makeText(this@MainActivity, "Preview: $weatherType", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this@MainActivity, "Weather: $weatherType", Toast.LENGTH_SHORT).show()
                     }
                 }
             }
@@ -397,7 +412,7 @@ class MainActivity : AppCompatActivity() {
                 width = 0
                 height = LinearLayout.LayoutParams.WRAP_CONTENT
                 columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
-                setMargins(7, 7, 7, 7)
+                setMargins(6, 6, 6, 6)
             }
             weatherGrid.addView(btn, params)
         }
