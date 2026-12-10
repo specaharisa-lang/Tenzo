@@ -15,6 +15,7 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -57,9 +58,6 @@ class NotchOverlayService : Service() {
     private lateinit var notchSurface: FrameLayout
     private lateinit var weatherCanvas: AnimatedNotchWeatherView
     private lateinit var contentColumn: LinearLayout
-
-    // Top bezel speaker bar for iPhone Classic Notch
-    private lateinit var speakerBar: View
 
     // Compact row
     private lateinit var compactRow: LinearLayout
@@ -132,7 +130,7 @@ class NotchOverlayService : Service() {
 
         val notification: Notification = NotificationCompat.Builder(this, channelId)
             .setContentTitle("Tenzo Notch Active")
-            .setContentText("iOS Notch & Animated Weather active")
+            .setContentText("Clean Glass iOS Notch & Realistic Weather active")
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setOngoing(true)
             .build()
@@ -161,20 +159,8 @@ class NotchOverlayService : Service() {
         contentColumn = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(14), dp(4), dp(14), dp(6))
+            setPadding(dp(14), dp(8), dp(14), dp(6))
         }
-
-        // Speaker grille detail for iPhone Classic Top-Bezel Notch
-        speakerBar = View(this).apply {
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#1F1F23"))
-                cornerRadius = dp(4).toFloat()
-            }
-            layoutParams = LinearLayout.LayoutParams(dp(44), dp(4)).apply {
-                setMargins(0, dp(1), 0, dp(3))
-            }
-        }
-        contentColumn.addView(speakerBar)
 
         // Compact row
         compactRow = LinearLayout(this).apply {
@@ -197,12 +183,12 @@ class NotchOverlayService : Service() {
         }
 
         cameraGapView = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(28), dp(18))
+            layoutParams = LinearLayout.LayoutParams(dp(30), dp(18))
         }
 
         rightConditionText = TextView(this).apply {
             text = "Clear"
-            setTextColor(Color.parseColor("#E5E5EA"))
+            setTextColor(Color.parseColor("#F2F2F7"))
             textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
@@ -239,7 +225,7 @@ class NotchOverlayService : Service() {
         }
 
         val collapseHint = TextView(this).apply {
-            text = "iOS Weather"
+            text = "iOS Glass Weather"
             setTextColor(Color.parseColor("#64D2FF"))
             textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
@@ -354,14 +340,21 @@ class NotchOverlayService : Service() {
         }
 
         val isClassicNotch = style == "iphone_notch" && !isExpanded
-        speakerBar.visibility = if (isClassicNotch) View.VISIBLE else View.GONE
         cameraGapView.visibility = if (style == "split" || isClassicNotch) View.VISIBLE else View.GONE
+
+        contentColumn.setPadding(
+            dp(14),
+            if (isClassicNotch) dp(10) else dp(6),
+            dp(14),
+            dp(6)
+        )
 
         weatherCanvas.setShapeMode(
             isTopBezelNotch = isClassicNotch,
+            showEarpiece = isClassicNotch,
             cornerRadiusPx = when {
                 isExpanded -> dp(28).toFloat()
-                isClassicNotch -> dp(20).toFloat()
+                isClassicNotch -> dp(21).toFloat()
                 style == "capsule" -> dp(16).toFloat()
                 style == "split" -> dp(22).toFloat()
                 else -> dp(26).toFloat()
@@ -374,12 +367,12 @@ class NotchOverlayService : Service() {
         val lp = notchSurface.layoutParams
         if (isExpanded) {
             lp.width = dp(324)
-            lp.height = dp(154)
+            lp.height = dp(156)
             compactRow.visibility = View.GONE
             expandedBox.visibility = View.VISIBLE
         } else {
             val collapsedHeight = when {
-                isClassicNotch -> 38
+                isClassicNotch -> 39
                 style == "capsule" -> 28
                 else -> 34
             }
@@ -463,7 +456,7 @@ class NotchOverlayService : Service() {
     private fun getModeLabels(mode: String): Triple<String, String, String> {
         return when (mode) {
             "golden" -> Triple("🌅", "Golden", "Golden Hour Glow")
-            "cloudy" -> Triple("☁", "Cloudy", "Drifting Clouds")
+            "cloudy" -> Triple("☁", "Cloudy", "Volumetric Clouds")
             "rain" -> Triple("🌧", "Rain", "Live Rain Showers")
             "hail" -> Triple("🧊", "Hail", "Ice Hailstorm")
             "thunder" -> Triple("⛈", "Storm", "Thunderstorm")
@@ -601,10 +594,7 @@ class NotchOverlayService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     /**
-     * Custom iOS Animated Weather & Notch Shape Renderer
-     * Supports smooth 900ms crossfade merging between weather states,
-     * right-to-left spreading clouds, realistic raindrops, hail, lightning,
-     * golden hour sunrise/sunset glow, snow, fog, smoke, dust, and wind streaks.
+     * Build 4 Hyper-Realistic iOS Weather, Recessed iPhone Earpiece & Clean Liquid Glass View
      */
     private class AnimatedNotchWeatherView(context: Context) : View(context) {
 
@@ -614,17 +604,32 @@ class NotchOverlayService : Service() {
         private var blendAnimator: ValueAnimator? = null
 
         private var isTopBezelNotch: Boolean = true
-        private var cornerRadiusPx: Float = 40f
+        private var showEarpiece: Boolean = true
+        private var cornerRadiusPx: Float = 42f
 
         private val clipPath = Path()
         private val rectF = RectF()
+        private val earpieceRect = RectF()
         private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 2f
-            color = Color.parseColor("#33FFFFFF")
-        }
         private val effectPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val glassPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2.2f
+        }
+        private val earpieceSlotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0B0B0D")
+            style = Paint.Style.FILL
+        }
+        private val earpieceBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#38383D")
+            style = Paint.Style.STROKE
+            strokeWidth = 1.4f
+        }
+        private val earpieceMeshPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#2A2A2E")
+            style = Paint.Style.FILL
+        }
 
         private val random = Random()
         private var tick: Float = 0f
@@ -639,25 +644,32 @@ class NotchOverlayService : Service() {
             var alpha: Int
         )
 
-        private val particles = List(34) {
+        private data class VolumetricCloud(
+            var x: Float,
+            var y: Float,
+            var speedX: Float,
+            var scale: Float,
+            var alpha: Int
+        )
+
+        private val particles = List(42) {
             Particle(
                 x = random.nextFloat(),
                 y = random.nextFloat(),
                 speedX = 0.005f + random.nextFloat() * 0.015f,
-                speedY = 0.01f + random.nextFloat() * 0.025f,
-                size = 2f + random.nextFloat() * 6f,
-                alpha = 90 + random.nextInt(140)
+                speedY = 0.012f + random.nextFloat() * 0.028f,
+                size = 2f + random.nextFloat() * 5.5f,
+                alpha = 110 + random.nextInt(135)
             )
         }
 
-        private val clouds = List(7) { idx ->
-            Particle(
-                x = 1.05f + idx * 0.16f,
-                y = 0.18f + (idx % 3) * 0.28f,
-                speedX = 0.0045f + (idx % 3) * 0.0018f,
-                speedY = 0f,
-                size = 26f + (idx % 3) * 14f,
-                alpha = 115 + (idx % 3) * 30
+        private val volumetricClouds = List(6) { idx ->
+            VolumetricCloud(
+                x = 1.05f + idx * 0.22f,
+                y = 0.28f + (idx % 3) * 0.22f,
+                speedX = 0.0038f + (idx % 3) * 0.0014f,
+                scale = 0.85f + (idx % 3) * 0.22f,
+                alpha = 155 + (idx % 2) * 35
             )
         }
 
@@ -667,7 +679,7 @@ class NotchOverlayService : Service() {
                 tick += 0.05f
                 updateParticles()
                 invalidate()
-                postDelayed(this, 32L)
+                postDelayed(this, 28L)
             }
         }
 
@@ -681,8 +693,9 @@ class NotchOverlayService : Service() {
             blendAnimator?.cancel()
         }
 
-        fun setShapeMode(isTopBezelNotch: Boolean, cornerRadiusPx: Float) {
+        fun setShapeMode(isTopBezelNotch: Boolean, showEarpiece: Boolean, cornerRadiusPx: Float) {
             this.isTopBezelNotch = isTopBezelNotch
+            this.showEarpiece = showEarpiece
             this.cornerRadiusPx = cornerRadiusPx
             invalidate()
         }
@@ -692,16 +705,15 @@ class NotchOverlayService : Service() {
             previousMode = currentMode
             currentMode = newMode
 
-            // Reset clouds to right side when entering cloudy/storm so they spread right-to-left
             if (newMode == "cloudy" || newMode == "thunder" || newMode == "fog" || newMode == "smoke") {
-                clouds.forEachIndexed { idx, c ->
-                    c.x = 1.0f + idx * 0.14f
+                volumetricClouds.forEachIndexed { idx, c ->
+                    c.x = 1.0f + idx * 0.18f
                 }
             }
 
             blendAnimator?.cancel()
             blendAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 900L
+                duration = 950L
                 interpolator = DecelerateInterpolator()
                 addUpdateListener { anim ->
                     blendProgress = anim.animatedValue as Float
@@ -712,28 +724,28 @@ class NotchOverlayService : Service() {
         }
 
         private fun updateParticles() {
-            for (c in clouds) {
+            for (c in volumetricClouds) {
                 c.x -= c.speedX
-                if (c.x < -0.35f) {
-                    c.x = 1.25f
+                if (c.x < -0.45f) {
+                    c.x = 1.35f
                 }
             }
             for (p in particles) {
                 when (currentMode) {
                     "rain", "thunder" -> {
-                        p.x -= p.speedX * 0.7f
-                        p.y += p.speedY * 2.4f
+                        p.x -= p.speedX * 0.75f
+                        p.y += p.speedY * 2.6f
                     }
                     "hail" -> {
-                        p.x -= p.speedX * 0.4f
-                        p.y += p.speedY * 2.9f
+                        p.x -= p.speedX * 0.45f
+                        p.y += p.speedY * 3.1f
                     }
                     "snow" -> {
                         p.x += sin((tick + p.y * 6f).toDouble()).toFloat() * 0.004f
-                        p.y += p.speedY * 0.75f
+                        p.y += p.speedY * 0.7f
                     }
                     "windy", "dusty" -> {
-                        p.x -= p.speedX * 3.2f
+                        p.x -= p.speedX * 3.4f
                         p.y += sin((tick + p.x * 5f).toDouble()).toFloat() * 0.005f
                     }
                     "smoke", "fog" -> {
@@ -746,19 +758,13 @@ class NotchOverlayService : Service() {
                     }
                 }
 
-                if (p.y > 1.05f) {
-                    p.y = -0.05f
+                if (p.y > 1.06f) {
+                    p.y = -0.06f
                     p.x = random.nextFloat()
                 }
-                if (p.y < -0.1f) {
-                    p.y = 1.02f
-                }
-                if (p.x < -0.1f) {
-                    p.x = 1.05f
-                }
-                if (p.x > 1.1f) {
-                    p.x = -0.05f
-                }
+                if (p.y < -0.1f) p.y = 1.02f
+                if (p.x < -0.1f) p.x = 1.06f
+                if (p.x > 1.1f) p.x = -0.06f
             }
         }
 
@@ -790,17 +796,113 @@ class NotchOverlayService : Service() {
             canvas.save()
             canvas.clipPath(clipPath)
 
-            // Base OLED pitch-black backing
+            // 1. Deep OLED Black Hardware Base
             canvas.drawColor(Color.BLACK)
 
-            // Smooth merge crossfade: draw outgoing weather fading out + incoming weather fading in
+            // 2. Smooth 950ms Crossfade Realistic Weather Layers
             if (blendProgress < 1f) {
                 drawWeatherLayer(canvas, w, h, previousMode, 1f - blendProgress)
             }
             drawWeatherLayer(canvas, w, h, currentMode, blendProgress)
 
+            // 3. Clean Liquid Glass Optical Sheen Overlay across entire notch
+            drawCleanGlassOverlay(canvas, w, h)
+
+            // 4. Clean Recessed iPhone Earpiece Speaker Grille (Top Bezel)
+            if (showEarpiece) {
+                drawIphoneEarpiece(canvas, w)
+            }
+
             canvas.restore()
-            canvas.drawPath(clipPath, borderPaint)
+
+            // 5. Crisp Specular Glass Edge Rim
+            rimPaint.shader = LinearGradient(
+                0f, 0f, 0f, h,
+                Color.parseColor("#66FFFFFF"),
+                Color.parseColor("#24FFFFFF"),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawPath(clipPath, rimPaint)
+            rimPaint.shader = null
+        }
+
+        private fun drawCleanGlassOverlay(canvas: Canvas, w: Float, h: Float) {
+            // Top-to-center soft curved glass reflection
+            glassPaint.shader = LinearGradient(
+                0f, 0f, 0f, h * 0.56f,
+                Color.parseColor("#38FFFFFF"),
+                Color.parseColor("#04FFFFFF"),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRect(0f, 0f, w, h * 0.56f, glassPaint)
+
+            // Subtle bottom internal glass bounce
+            glassPaint.shader = LinearGradient(
+                0f, h * 0.78f, 0f, h,
+                Color.TRANSPARENT,
+                Color.parseColor("#1CFFFFFF"),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRect(0f, h * 0.78f, w, h, glassPaint)
+            glassPaint.shader = null
+        }
+
+        private fun drawIphoneEarpiece(canvas: Canvas, w: Float) {
+            val slotW = (w * 0.24f).coerceIn(72f, 130f)
+            val slotH = 9f
+            val topY = 5f
+            val leftX = (w - slotW) / 2f
+
+            earpieceRect.set(leftX, topY, leftX + slotW, topY + slotH)
+            canvas.drawRoundRect(earpieceRect, slotH / 2f, slotH / 2f, earpieceSlotPaint)
+            canvas.drawRoundRect(earpieceRect, slotH / 2f, slotH / 2f, earpieceBorderPaint)
+
+            // Fine acoustic micro-mesh dots inside earpiece slot
+            var dotX = leftX + 8f
+            val midY = topY + slotH / 2f
+            while (dotX < leftX + slotW - 6f) {
+                canvas.drawCircle(dotX, midY, 1.1f, earpieceMeshPaint)
+                dotX += 5f
+            }
+        }
+
+        private fun drawRealisticVolumetricCloud(
+            canvas: Canvas,
+            cx: Float,
+            cy: Float,
+            scale: Float,
+            alphaFactor: Float,
+            isStorm: Boolean
+        ) {
+            val baseW = 58f * scale
+            val baseH = 22f * scale
+
+            // Layer 1: Soft ambient underside shadow
+            effectPaint.style = Paint.Style.FILL
+            effectPaint.color = if (isStorm) Color.parseColor("#1E293B") else Color.parseColor("#94A3B8")
+            effectPaint.alpha = (135 * alphaFactor).toInt().coerceIn(0, 255)
+            canvas.drawRoundRect(
+                cx - baseW * 0.52f,
+                cy - baseH * 0.1f,
+                cx + baseW * 0.52f,
+                cy + baseH * 0.58f,
+                baseH * 0.5f,
+                baseH * 0.5f,
+                effectPaint
+            )
+
+            // Layer 2: Multi-puff cumulus body
+            effectPaint.color = if (isStorm) Color.parseColor("#475569") else Color.parseColor("#E2E8F0")
+            effectPaint.alpha = (195 * alphaFactor).toInt().coerceIn(0, 255)
+            canvas.drawCircle(cx - baseW * 0.26f, cy + baseH * 0.08f, baseH * 0.58f, effectPaint)
+            canvas.drawCircle(cx + baseW * 0.26f, cy + baseH * 0.10f, baseH * 0.54f, effectPaint)
+            canvas.drawCircle(cx, cy - baseH * 0.14f, baseH * 0.72f, effectPaint)
+
+            // Layer 3: Sunlit top rim highlight for 3D depth
+            effectPaint.color = if (isStorm) Color.parseColor("#94A3B8") else Color.WHITE
+            effectPaint.alpha = (165 * alphaFactor).toInt().coerceIn(0, 255)
+            canvas.drawCircle(cx - baseW * 0.06f, cy - baseH * 0.22f, baseH * 0.52f, effectPaint)
+            canvas.drawCircle(cx + baseW * 0.20f, cy - baseH * 0.04f, baseH * 0.38f, effectPaint)
         }
 
         private fun drawWeatherLayer(
@@ -814,83 +916,112 @@ class NotchOverlayService : Service() {
 
             val (cStart, cEnd) = getGradientColors(mode)
             bgPaint.shader = LinearGradient(0f, 0f, w, h, cStart, cEnd, Shader.TileMode.CLAMP)
-            bgPaint.alpha = (230 * alphaFactor).toInt().coerceIn(0, 255)
+            bgPaint.alpha = (232 * alphaFactor).toInt().coerceIn(0, 255)
             canvas.drawRect(0f, 0f, w, h, bgPaint)
             bgPaint.shader = null
 
             when (mode) {
                 "clear" -> {
-                    // Warm sun shimmer on left corner
                     effectPaint.style = Paint.Style.FILL
-                    effectPaint.color = Color.parseColor("#FFD60A")
-                    effectPaint.alpha = (55 * alphaFactor).toInt()
-                    canvas.drawCircle(w * 0.14f, h * 0.35f, h * 0.65f, effectPaint)
+                    effectPaint.shader = RadialGradient(
+                        w * 0.16f, h * 0.35f, h * 0.85f,
+                        Color.argb((120 * alphaFactor).toInt().coerceIn(0, 255), 255, 224, 102),
+                        Color.TRANSPARENT,
+                        Shader.TileMode.CLAMP
+                    )
+                    canvas.drawCircle(w * 0.16f, h * 0.35f, h * 0.85f, effectPaint)
+                    effectPaint.shader = null
                 }
 
                 "golden" -> {
-                    // Golden Hour horizon glow
                     effectPaint.style = Paint.Style.FILL
-                    effectPaint.color = Color.parseColor("#FF9F0A")
-                    effectPaint.alpha = (85 * alphaFactor).toInt()
-                    canvas.drawCircle(w * 0.5f, h * 0.95f, w * 0.45f, effectPaint)
+                    effectPaint.shader = RadialGradient(
+                        w * 0.5f, h * 1.05f, w * 0.55f,
+                        Color.argb((175 * alphaFactor).toInt().coerceIn(0, 255), 255, 179, 64),
+                        Color.TRANSPARENT,
+                        Shader.TileMode.CLAMP
+                    )
+                    canvas.drawRect(0f, 0f, w, h, effectPaint)
+                    effectPaint.shader = null
                 }
 
                 "cloudy" -> {
-                    // Soft clouds drifting from right to left across the notch
-                    effectPaint.style = Paint.Style.FILL
-                    for (c in clouds) {
-                        effectPaint.color = Color.parseColor("#E5E5EA")
-                        effectPaint.alpha = (c.alpha * alphaFactor).toInt().coerceIn(0, 255)
-                        val cx = c.x * w
-                        val cy = c.y * h
-                        canvas.drawCircle(cx, cy, c.size, effectPaint)
-                        canvas.drawCircle(cx + c.size * 0.65f, cy + 4f, c.size * 0.8f, effectPaint)
+                    for (c in volumetricClouds) {
+                        drawRealisticVolumetricCloud(
+                            canvas = canvas,
+                            cx = c.x * w,
+                            cy = c.y * h,
+                            scale = c.scale,
+                            alphaFactor = alphaFactor,
+                            isStorm = false
+                        )
                     }
                 }
 
                 "rain" -> {
+                    // Subtle overcast mist + diagonal tapered raindrops
+                    for (c in volumetricClouds.take(3)) {
+                        drawRealisticVolumetricCloud(
+                            canvas = canvas,
+                            cx = c.x * w,
+                            cy = c.y * h * 0.7f,
+                            scale = c.scale * 0.9f,
+                            alphaFactor = alphaFactor * 0.55f,
+                            isStorm = true
+                        )
+                    }
                     effectPaint.style = Paint.Style.STROKE
-                    effectPaint.strokeWidth = 2.2f
-                    effectPaint.color = Color.parseColor("#64D2FF")
+                    effectPaint.strokeCap = Paint.Cap.ROUND
+                    effectPaint.strokeWidth = 2.1f
+                    effectPaint.color = Color.parseColor("#7DD3FC")
                     for (p in particles) {
                         effectPaint.alpha = (p.alpha * alphaFactor).toInt().coerceIn(0, 255)
                         val px = p.x * w
                         val py = p.y * h
-                        canvas.drawLine(px, py, px - 5f, py + 13f, effectPaint)
+                        canvas.drawLine(px, py, px - 5.5f, py + 14f, effectPaint)
                     }
                 }
 
                 "hail" -> {
                     effectPaint.style = Paint.Style.FILL
-                    effectPaint.color = Color.parseColor("#E0F2FE")
                     for (p in particles) {
-                        effectPaint.alpha = (220 * alphaFactor).toInt().coerceIn(0, 255)
-                        canvas.drawCircle(p.x * w, p.y * h, 3.4f, effectPaint)
+                        val px = p.x * w
+                        val py = p.y * h
+                        effectPaint.color = Color.parseColor("#BAE6FD")
+                        effectPaint.alpha = (210 * alphaFactor).toInt().coerceIn(0, 255)
+                        canvas.drawCircle(px, py, 3.6f, effectPaint)
+                        effectPaint.color = Color.WHITE
+                        effectPaint.alpha = (240 * alphaFactor).toInt().coerceIn(0, 255)
+                        canvas.drawCircle(px - 1f, py - 1f, 1.4f, effectPaint)
                     }
                 }
 
                 "thunder" -> {
-                    // Dark clouds + rain + lightning flash
-                    effectPaint.style = Paint.Style.FILL
-                    for (c in clouds) {
-                        effectPaint.color = Color.parseColor("#3A3A3C")
-                        effectPaint.alpha = (160 * alphaFactor).toInt().coerceIn(0, 255)
-                        canvas.drawCircle(c.x * w, c.y * h, c.size, effectPaint)
+                    for (c in volumetricClouds) {
+                        drawRealisticVolumetricCloud(
+                            canvas = canvas,
+                            cx = c.x * w,
+                            cy = c.y * h,
+                            scale = c.scale * 1.05f,
+                            alphaFactor = alphaFactor * 0.9f,
+                            isStorm = true
+                        )
                     }
                     effectPaint.style = Paint.Style.STROKE
+                    effectPaint.strokeCap = Paint.Cap.ROUND
                     effectPaint.strokeWidth = 2f
                     effectPaint.color = Color.parseColor("#64D2FF")
                     for (p in particles) {
-                        effectPaint.alpha = (170 * alphaFactor).toInt().coerceIn(0, 255)
+                        effectPaint.alpha = (180 * alphaFactor).toInt().coerceIn(0, 255)
                         val px = p.x * w
                         val py = p.y * h
-                        canvas.drawLine(px, py, px - 6f, py + 14f, effectPaint)
+                        canvas.drawLine(px, py, px - 6f, py + 15f, effectPaint)
                     }
-                    // Periodic lightning flash
-                    if ((tick * 10).toInt() % 37 == 0) {
+                    val pulse = (tick * 10).toInt() % 41
+                    if (pulse == 0 || pulse == 2) {
                         effectPaint.style = Paint.Style.FILL
-                        effectPaint.color = Color.WHITE
-                        effectPaint.alpha = (150 * alphaFactor).toInt().coerceIn(0, 255)
+                        effectPaint.color = Color.parseColor("#F8FAFC")
+                        effectPaint.alpha = (165 * alphaFactor).toInt().coerceIn(0, 255)
                         canvas.drawRect(0f, 0f, w, h, effectPaint)
                     }
                 }
@@ -906,16 +1037,16 @@ class NotchOverlayService : Service() {
 
                 "fog" -> {
                     effectPaint.style = Paint.Style.FILL
-                    effectPaint.color = Color.parseColor("#D1D5DB")
-                    for (c in clouds) {
-                        effectPaint.alpha = (75 * alphaFactor).toInt().coerceIn(0, 255)
+                    effectPaint.color = Color.parseColor("#E2E8F0")
+                    for (c in volumetricClouds) {
+                        effectPaint.alpha = (68 * alphaFactor).toInt().coerceIn(0, 255)
                         canvas.drawRoundRect(
-                            c.x * w - 40f,
+                            c.x * w - 55f,
                             c.y * h,
-                            c.x * w + 70f,
+                            c.x * w + 85f,
                             c.y * h + 18f,
-                            12f,
-                            12f,
+                            14f,
+                            14f,
                             effectPaint
                         )
                     }
@@ -924,9 +1055,9 @@ class NotchOverlayService : Service() {
                 "smoke" -> {
                     effectPaint.style = Paint.Style.FILL
                     effectPaint.color = Color.parseColor("#78716C")
-                    for (c in clouds) {
+                    for (c in volumetricClouds) {
                         effectPaint.alpha = (105 * alphaFactor).toInt().coerceIn(0, 255)
-                        canvas.drawCircle(c.x * w, c.y * h + 6f, c.size * 1.15f, effectPaint)
+                        canvas.drawCircle(c.x * w, c.y * h + 5f, 28f * c.scale, effectPaint)
                     }
                 }
 
@@ -934,20 +1065,21 @@ class NotchOverlayService : Service() {
                     effectPaint.style = Paint.Style.FILL
                     effectPaint.color = Color.parseColor("#F59E0B")
                     for (p in particles) {
-                        effectPaint.alpha = (145 * alphaFactor).toInt().coerceIn(0, 255)
+                        effectPaint.alpha = (155 * alphaFactor).toInt().coerceIn(0, 255)
                         canvas.drawCircle(p.x * w, p.y * h, p.size * 0.42f, effectPaint)
                     }
                 }
 
                 "windy" -> {
                     effectPaint.style = Paint.Style.STROKE
+                    effectPaint.strokeCap = Paint.Cap.ROUND
                     effectPaint.strokeWidth = 2f
                     effectPaint.color = Color.parseColor("#A5F3FC")
                     for (p in particles) {
-                        effectPaint.alpha = (140 * alphaFactor).toInt().coerceIn(0, 255)
+                        effectPaint.alpha = (145 * alphaFactor).toInt().coerceIn(0, 255)
                         val px = p.x * w
                         val py = p.y * h
-                        canvas.drawLine(px, py, px + 26f, py, effectPaint)
+                        canvas.drawLine(px, py, px + 28f, py, effectPaint)
                     }
                 }
             }
@@ -955,17 +1087,17 @@ class NotchOverlayService : Service() {
 
         private fun getGradientColors(mode: String): Pair<Int, Int> {
             return when (mode) {
-                "clear" -> Color.parseColor("#0B2545") to Color.parseColor("#13315C")
-                "golden" -> Color.parseColor("#7C2D12") to Color.parseColor("#D97706")
+                "clear" -> Color.parseColor("#0A2540") to Color.parseColor("#1D4ED8")
+                "golden" -> Color.parseColor("#7C2D12") to Color.parseColor("#EA580C")
                 "cloudy" -> Color.parseColor("#1E293B") to Color.parseColor("#475569")
-                "rain" -> Color.parseColor("#0F172A") to Color.parseColor("#1D4ED8")
-                "hail" -> Color.parseColor("#1E293B") to Color.parseColor("#0284C7")
+                "rain" -> Color.parseColor("#0F172A") to Color.parseColor("#1E40AF")
+                "hail" -> Color.parseColor("#1E293B") to Color.parseColor("#0369A1")
                 "thunder" -> Color.parseColor("#090D16") to Color.parseColor("#312E81")
                 "snow" -> Color.parseColor("#1E3A5F") to Color.parseColor("#64748B")
-                "fog" -> Color.parseColor("#374151") to Color.parseColor("#6B7280")
+                "fog" -> Color.parseColor("#334155") to Color.parseColor("#64748B")
                 "smoke" -> Color.parseColor("#292524") to Color.parseColor("#57534E")
                 "dusty" -> Color.parseColor("#451A03") to Color.parseColor("#B45309")
-                "windy" -> Color.parseColor("#0F292E") to Color.parseColor("#0D9488")
+                "windy" -> Color.parseColor("#0F292E") to Color.parseColor("#0F766E")
                 else -> Color.BLACK to Color.BLACK
             }
         }
