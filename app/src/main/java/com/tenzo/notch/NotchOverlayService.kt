@@ -222,7 +222,6 @@ class NotchOverlayService : Service() {
                 }
                 val root = JSONObject(conn.inputStream.bufferedReader().readText())
 
-                // Fetch Air Quality (US AQI)
                 var aqiUs = 42
                 try {
                     val aqiUrl = "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=$lat&longitude=$lon&current=us_aqi"
@@ -332,7 +331,6 @@ class NotchOverlayService : Service() {
             }
         }
 
-        // Request a fresh live fix if last location is older than 5 minutes or null
         val isStale = bestLast == null || (System.currentTimeMillis() - bestLast.time) > 300_000L
         if (isStale) {
             val fresh = withContext(Dispatchers.Main) {
@@ -432,6 +430,24 @@ class NotchOverlayService : Service() {
     }
 }
 
+private data class DriftingCloud(
+    var xRatio: Float,
+    val yRatio: Float,
+    val scale: Float,
+    val dir: Float,     // +1f = left-to-right, -1f = right-to-left
+    val speed: Float,
+    val warm: Boolean
+)
+
+private data class WindRibbon(
+    var phaseOffset: Float,
+    val yRatio: Float,
+    val amp: Float,
+    val speed: Float,
+    val alpha: Int,
+    val strokeW: Float
+)
+
 class AnimatedNotchWeatherView(context: Context) : View(context) {
 
     private val prefs = context.getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
@@ -440,7 +456,6 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
     private var notchHeight = 104f
     private var isExpanded = false
 
-    // Pure OLED Hardware Black so edges seamlessly merge with phone bezel & display
     private val oledBlackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.BLACK
         style = Paint.Style.FILL
@@ -455,6 +470,10 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         strokeWidth = 1.0f
     }
     private val weatherParticlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val windRibbonPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
     private val tempPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
@@ -467,6 +486,8 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
     }
 
     private val particles = ArrayList<Particle>()
+    private val driftingClouds = ArrayList<DriftingCloud>()
+    private val windRibbons = ArrayList<WindRibbon>()
     private val clipPath = Path()
     private var animPhase = 0f
 
@@ -495,13 +516,16 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
     )
 
     init {
+        initWindRibbons()
         loadPrefsAndUpdate()
         ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 16
             repeatCount = ValueAnimator.INFINITE
             addUpdateListener {
-                animPhase += 0.016f
+                animPhase += 0.015f
                 if (animPhase > 628f) animPhase = 0f
+                updateCloudsMotion()
+                updateWindRibbons()
                 updateNaturalParticles()
                 invalidate()
             }
@@ -509,12 +533,45 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         }
     }
 
+    private fun initWindRibbons() {
+        windRibbons.clear()
+        windRibbons.add(WindRibbon(0.0f, 0.28f, 4.5f, 0.014f, 165, 2.2f))
+        windRibbons.add(WindRibbon(1.7f, 0.50f, 6.0f, 0.018f, 205, 2.6f))
+        windRibbons.add(WindRibbon(3.4f, 0.72f, 4.0f, 0.012f, 145, 2.0f))
+        windRibbons.add(WindRibbon(4.9f, 0.38f, 5.2f, 0.016f, 175, 2.2f))
+    }
+
+    private fun rebuildCloudDeck(cond: String, warm: Boolean) {
+        driftingClouds.clear()
+        when (cond) {
+            "clouds" -> {
+                // Rich, abundant multi-cloud deck drifting slowly left-to-right and right-to-left
+                driftingClouds.add(DriftingCloud(-0.15f, 0.42f, 1.15f, +1f, 0.0014f, warm))
+                driftingClouds.add(DriftingCloud(0.35f, 0.60f, 1.25f, -1f, 0.0011f, warm))
+                driftingClouds.add(DriftingCloud(0.75f, 0.36f, 1.05f, +1f, 0.0013f, warm))
+                driftingClouds.add(DriftingCloud(1.12f, 0.54f, 1.18f, -1f, 0.0015f, warm))
+                driftingClouds.add(DriftingCloud(0.15f, 0.28f, 0.92f, -1f, 0.0010f, warm))
+            }
+            "partly_cloudy" -> {
+                // Sun + lush clouds drifting gracefully across the scene
+                driftingClouds.add(DriftingCloud(-0.10f, 0.54f, 1.05f, +1f, 0.0013f, true))
+                driftingClouds.add(DriftingCloud(0.88f, 0.44f, 1.12f, -1f, 0.0012f, true))
+                driftingClouds.add(DriftingCloud(0.45f, 0.66f, 0.95f, +1f, 0.0010f, true))
+            }
+            else -> {
+                driftingClouds.add(DriftingCloud(0.10f, 0.35f, 0.88f, +1f, 0.0012f, warm))
+                driftingClouds.add(DriftingCloud(0.85f, 0.45f, 0.85f, -1f, 0.0011f, warm))
+            }
+        }
+    }
+
     fun loadPrefsAndUpdate() {
         val density = resources.displayMetrics.density
         notchStyle = prefs.getInt("notch_style", 0)
-        notchWidth = prefs.getInt("notch_width", 206) * density
+        notchWidth = prefs.getInt("notch_width", 212) * density
         notchHeight = prefs.getInt("notch_height", 38) * density
         particles.clear()
+        rebuildCloudDeck(activeWeatherCondition(), isGoldenHourActive())
         requestLayout()
         invalidate()
     }
@@ -522,6 +579,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
     fun applyWeatherSnapshot(newSnap: WeatherSnapshot) {
         snapshot = newSnap
         particles.clear()
+        rebuildCloudDeck(activeWeatherCondition(), isGoldenHourActive())
         invalidate()
     }
 
@@ -573,7 +631,6 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         clipPath.reset()
         when (notchStyle) {
             1 -> {
-                // iPhone Classic Top Bezel Notch: Seamless black fusion with top phone bezel
                 val r = minOf(48f, h * 0.45f)
                 clipPath.moveTo(0f, 0f)
                 clipPath.lineTo(w, 0f)
@@ -648,16 +705,15 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         val cond = activeWeatherCondition()
         val golden = isGoldenHourActive()
 
-        // Atmospheric glow stays concentrated inside & fades cleanly to pure black at edges
         val centerGlow = when {
             golden -> Color.parseColor("#66FF9F0A")
             cond == "sunny" -> Color.parseColor("#44FFD60A")
-            cond == "partly_cloudy" -> Color.parseColor("#380A84FF")
+            cond == "partly_cloudy" -> Color.parseColor("#3B0A84FF")
             cond == "night_clear" -> Color.parseColor("#331C2B4D")
             cond == "rain" || cond == "drizzle" || cond == "thunder" -> Color.parseColor("#44142842")
             cond == "snow" || cond == "hail" -> Color.parseColor("#3D243B52")
             cond == "dust" -> Color.parseColor("#4DA35E18")
-            else -> Color.parseColor("#2A242933")
+            else -> Color.parseColor("#332A303B")
         }
 
         val bgShader = RadialGradient(
@@ -673,7 +729,6 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
     }
 
     private fun drawNaturalGlassFinish(canvas: Canvas, rect: RectF, radius: Float, isClassicNotch: Boolean) {
-        // Ultra-subtle top optical glass sheen (blends smoothly into OLED black edges without harsh white border)
         val topSheen = LinearGradient(
             rect.left,
             rect.top,
@@ -711,7 +766,6 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             else -> RectF(0f, 0f, w, h)
         }
 
-        // Larger, bold typography calibrated specifically to notch height
         val fontSize = (pillRect.height() * 0.42f).coerceIn(24f, 38f)
         tempPaint.textSize = fontSize
         badgePaint.textSize = fontSize * 0.82f
@@ -845,27 +899,99 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         canvas.drawRoundRect(slotRect, 3.5f, 3.5f, earpieceSlotPaint)
     }
 
-    private fun drawRealisticCloudCluster(canvas: Canvas, cx: Float, cy: Float, scale: Float, warmRim: Boolean) {
+    private fun drawLushCloud(canvas: Canvas, cx: Float, cy: Float, scale: Float, warmRim: Boolean) {
         val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (warmRim) Color.parseColor("#996E4226") else Color.parseColor("#994D586B")
+            color = if (warmRim) Color.parseColor("#AA6E4226") else Color.parseColor("#AA424C5C")
         }
         val midPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (warmRim) Color.parseColor("#D9B88358") else Color.parseColor("#D994A2B5")
+            color = if (warmRim) Color.parseColor("#E6BA8456") else Color.parseColor("#E698A7BA")
         }
         val topRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (warmRim) Color.parseColor("#FFFFE5A8") else Color.parseColor("#FAFFFFFF")
+            color = if (warmRim) Color.parseColor("#FFFFE8B3") else Color.parseColor("#FFFFFF")
         }
 
-        canvas.drawCircle(cx, cy + 3.5f * scale, 12f * scale, shadowPaint)
-        canvas.drawCircle(cx - 9f * scale, cy + 4.5f * scale, 8.5f * scale, shadowPaint)
-        canvas.drawCircle(cx + 9f * scale, cy + 4.5f * scale, 9.5f * scale, shadowPaint)
+        // Rich multi-lobed cumulus volume
+        canvas.drawCircle(cx, cy + 4.5f * scale, 15f * scale, shadowPaint)
+        canvas.drawCircle(cx - 12f * scale, cy + 5.5f * scale, 11f * scale, shadowPaint)
+        canvas.drawCircle(cx + 12f * scale, cy + 5.5f * scale, 12f * scale, shadowPaint)
 
-        canvas.drawCircle(cx, cy + 1f * scale, 11.5f * scale, midPaint)
-        canvas.drawCircle(cx - 8f * scale, cy + 2f * scale, 8f * scale, midPaint)
-        canvas.drawCircle(cx + 8f * scale, cy + 2f * scale, 9f * scale, midPaint)
+        canvas.drawCircle(cx, cy + 1.5f * scale, 14f * scale, midPaint)
+        canvas.drawCircle(cx - 11f * scale, cy + 3f * scale, 10f * scale, midPaint)
+        canvas.drawCircle(cx + 11f * scale, cy + 3f * scale, 11f * scale, midPaint)
+        canvas.drawCircle(cx - 5f * scale, cy - 3f * scale, 10.5f * scale, midPaint)
+        canvas.drawCircle(cx + 6f * scale, cy - 2.5f * scale, 9.5f * scale, midPaint)
 
-        canvas.drawCircle(cx - 2.5f * scale, cy - 2.5f * scale, 8f * scale, topRimPaint)
-        canvas.drawCircle(cx + 4.5f * scale, cy - 1.5f * scale, 7f * scale, topRimPaint)
+        canvas.drawCircle(cx - 4f * scale, cy - 4f * scale, 9.5f * scale, topRimPaint)
+        canvas.drawCircle(cx + 5.5f * scale, cy - 3f * scale, 8.5f * scale, topRimPaint)
+    }
+
+    private fun updateCloudsMotion() {
+        val cond = activeWeatherCondition()
+        val warm = isGoldenHourActive() || cond == "partly_cloudy"
+        if (driftingClouds.isEmpty()) {
+            rebuildCloudDeck(cond, warm)
+        }
+        driftingClouds.forEach { cloud ->
+            cloud.xRatio += cloud.dir * cloud.speed
+            if (cloud.dir > 0f && cloud.xRatio > 1.25f) {
+                cloud.xRatio = -0.25f
+            } else if (cloud.dir < 0f && cloud.xRatio < -0.25f) {
+                cloud.xRatio = 1.25f
+            }
+        }
+    }
+
+    private fun updateWindRibbons() {
+        windRibbons.forEach { ribbon ->
+            ribbon.phaseOffset += ribbon.speed
+            if (ribbon.phaseOffset > 628f) ribbon.phaseOffset = 0f
+        }
+    }
+
+    private fun drawFlowingWind(canvas: Canvas, rect: RectF) {
+        val leftX = rect.left + rect.width() * 0.20f
+        val rightX = rect.left + rect.width() * 0.80f
+        val spanW = (rightX - leftX).coerceAtLeast(40f)
+
+        windRibbons.forEach { ribbon ->
+            val baseY = rect.top + rect.height() * ribbon.yRatio
+            val ribbonPath = Path()
+            val steps = 24
+            for (i in 0..steps) {
+                val t = i.toFloat() / steps
+                val px = leftX + t * spanW
+                val wave = sin((t * Math.PI * 2.2) - ribbon.phaseOffset).toFloat() * ribbon.amp
+                val py = baseY + wave
+                if (i == 0) ribbonPath.moveTo(px, py) else ribbonPath.lineTo(px, py)
+            }
+
+            windRibbonPaint.shader = LinearGradient(
+                leftX,
+                baseY,
+                rightX,
+                baseY,
+                intArrayOf(
+                    Color.TRANSPARENT,
+                    Color.argb(ribbon.alpha, 196, 236, 255),
+                    Color.argb(ribbon.alpha, 255, 255, 255),
+                    Color.TRANSPARENT
+                ),
+                floatArrayOf(0f, 0.30f, 0.72f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            windRibbonPaint.strokeWidth = ribbon.strokeW
+            canvas.drawPath(ribbonPath, windRibbonPaint)
+        }
+        windRibbonPaint.shader = null
+
+        // Soft wind-borne breeze motes drifting smoothly from left to right
+        weatherParticlePaint.style = Paint.Style.FILL
+        particles.take(10).forEach { p ->
+            val moteX = leftX + (((p.x / rect.width().coerceAtLeast(1f)) + animPhase * 0.14f) % 1.0f) * spanW
+            val moteY = rect.top + rect.height() * (0.25f + p.depth * 0.50f) + sin(animPhase * 1.8f + p.swaySeed) * 3f
+            weatherParticlePaint.color = Color.argb(175, 225, 245, 255)
+            canvas.drawCircle(moteX, moteY, 1.5f + p.depth * 1.2f, weatherParticlePaint)
+        }
     }
 
     private fun drawSunnySun(canvas: Canvas, sx: Float, sy: Float, radius: Float) {
@@ -873,7 +999,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             shader = RadialGradient(
                 sx,
                 sy,
-                radius * 1.9f,
+                radius * 2.0f,
                 intArrayOf(
                     Color.parseColor("#FFFFF7C2"),
                     Color.parseColor("#CCFFD60A"),
@@ -884,7 +1010,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                 Shader.TileMode.CLAMP
             )
         }
-        canvas.drawCircle(sx, sy, radius * 1.9f, haloPaint)
+        canvas.drawCircle(sx, sy, radius * 2.0f, haloPaint)
 
         val rayPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#66FFE680")
@@ -895,15 +1021,14 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             val angle = animPhase * 0.45f + (i * Math.PI / 4.0)
             val x1 = sx + (cos(angle) * (radius * 0.75f)).toFloat()
             val y1 = sy + (sin(angle) * (radius * 0.75f)).toFloat()
-            val x2 = sx + (cos(angle) * (radius * 1.45f)).toFloat()
-            val y2 = sy + (sin(angle) * (radius * 1.45f)).toFloat()
+            val x2 = sx + (cos(angle) * (radius * 1.48f)).toFloat()
+            val y2 = sy + (sin(angle) * (radius * 1.48f)).toFloat()
             canvas.drawLine(x1, y1, x2, y2, rayPaint)
         }
     }
 
     private fun drawGoldenHourScene(canvas: Canvas, rect: RectF) {
-        // Positioned off-center so camera punch-hole never blocks the sun or clouds
-        val sunX = rect.left + rect.width() * 0.30f + sin(animPhase * 0.3f) * 8f
+        val sunX = rect.left + rect.width() * 0.28f + sin(animPhase * 0.3f) * 6f
         val sunY = rect.bottom - 2f
 
         val skyWash = LinearGradient(
@@ -958,16 +1083,17 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             )
         }
 
-        // Golden-rimmed cloud placed on the right zone clear of center camera
-        val rightCloudX = rect.left + rect.width() * 0.70f + cos(animPhase * 0.35f) * 10f
-        drawRealisticCloudCluster(canvas, rightCloudX, rect.centerY() - 2f, 0.78f, warmRim = true)
+        driftingClouds.forEach { c ->
+            val cx = rect.left + rect.width() * c.xRatio
+            val cy = rect.top + rect.height() * c.yRatio
+            drawLushCloud(canvas, cx, cy, c.scale * 0.95f, warmRim = true)
+        }
     }
 
     private fun drawWeatherLayer(canvas: Canvas, rect: RectF) {
         val cond = activeWeatherCondition()
         val golden = isGoldenHourActive()
 
-        // Left and right anchors keep center camera punch-hole completely unobstructed
         val leftZoneX = rect.left + rect.width() * 0.28f
         val rightZoneX = rect.left + rect.width() * 0.72f
         val midY = rect.centerY()
@@ -1001,13 +1127,14 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                 drawSunnySun(canvas, leftZoneX, midY, rect.height() * 0.34f * pulse)
             }
             "partly_cloudy" -> {
-                drawSunnySun(canvas, leftZoneX - 6f, midY - 4f, rect.height() * 0.30f)
-                val drift = sin(animPhase * 0.4f) * 10f
-                drawRealisticCloudCluster(canvas, leftZoneX + 10f + drift, midY + 3f, 0.76f, warmRim = true)
-                drawRealisticCloudCluster(canvas, rightZoneX - drift * 0.7f, midY, 0.72f, warmRim = true)
+                drawSunnySun(canvas, leftZoneX - 4f, midY - 3f, rect.height() * 0.30f)
+                driftingClouds.forEach { c ->
+                    val cx = rect.left + rect.width() * c.xRatio
+                    val cy = rect.top + rect.height() * c.yRatio
+                    drawLushCloud(canvas, cx, cy, c.scale, warmRim = true)
+                }
             }
             "night_clear" -> {
-                // Crescent Moon + Twinkling Stars
                 val moonPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#FFF5F5F7") }
                 val cutPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK }
                 val r = rect.height() * 0.26f
@@ -1023,9 +1150,11 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                 canvas.drawCircle(rightZoneX + 14f, midY + 7f, 1.8f, starPaint)
             }
             "clouds", "haze" -> {
-                val drift = sin(animPhase * 0.42f) * 12f
-                drawRealisticCloudCluster(canvas, leftZoneX + drift, midY, 0.82f, warmRim = golden)
-                drawRealisticCloudCluster(canvas, rightZoneX - drift * 0.8f, midY + 2f, 0.76f, warmRim = golden)
+                driftingClouds.forEach { c ->
+                    val cx = rect.left + rect.width() * c.xRatio
+                    val cy = rect.top + rect.height() * c.yRatio
+                    drawLushCloud(canvas, cx, cy, c.scale, warmRim = golden)
+                }
                 if (cond == "haze") {
                     val hazePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         color = Color.parseColor("#55E5E5EA")
@@ -1034,8 +1163,11 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                 }
             }
             "rain", "drizzle" -> {
-                drawRealisticCloudCluster(canvas, leftZoneX, rect.top + 8f, 0.68f, warmRim = false)
-                drawRealisticCloudCluster(canvas, rightZoneX, rect.top + 8f, 0.64f, warmRim = false)
+                driftingClouds.take(3).forEach { c ->
+                    val cx = rect.left + rect.width() * c.xRatio
+                    val cy = rect.top + rect.height() * 0.30f
+                    drawLushCloud(canvas, cx, cy, c.scale * 0.82f, warmRim = false)
+                }
                 weatherParticlePaint.strokeCap = Paint.Cap.ROUND
                 particles.forEach { p ->
                     val alpha = if (p.depth > 0.6f) 240 else 145
@@ -1046,8 +1178,11 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                 }
             }
             "snow", "hail" -> {
-                drawRealisticCloudCluster(canvas, leftZoneX, rect.top + 8f, 0.66f, warmRim = false)
-                drawRealisticCloudCluster(canvas, rightZoneX, rect.top + 8f, 0.62f, warmRim = false)
+                driftingClouds.take(3).forEach { c ->
+                    val cx = rect.left + rect.width() * c.xRatio
+                    val cy = rect.top + rect.height() * 0.30f
+                    drawLushCloud(canvas, cx, cy, c.scale * 0.80f, warmRim = false)
+                }
                 weatherParticlePaint.style = Paint.Style.FILL
                 particles.forEach { p ->
                     val alpha = if (p.depth > 0.6f) 245 else 155
@@ -1061,8 +1196,11 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                 }
             }
             "thunder" -> {
-                drawRealisticCloudCluster(canvas, leftZoneX, midY - 2f, 0.80f, warmRim = false)
-                drawRealisticCloudCluster(canvas, rightZoneX, midY - 2f, 0.76f, warmRim = false)
+                driftingClouds.take(3).forEach { c ->
+                    val cx = rect.left + rect.width() * c.xRatio
+                    val cy = rect.top + rect.height() * 0.36f
+                    drawLushCloud(canvas, cx, cy, c.scale * 0.90f, warmRim = false)
+                }
                 if (Random.nextInt(22) == 1) {
                     val boltX = if (Random.nextBoolean()) leftZoneX else rightZoneX
                     val boltPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1102,13 +1240,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                 weatherParticlePaint.shader = null
             }
             "windy" -> {
-                weatherParticlePaint.color = Color.parseColor("#D9FFFFFF")
-                weatherParticlePaint.strokeWidth = 2.0f
-                weatherParticlePaint.strokeCap = Paint.Cap.ROUND
-                particles.take(14).forEach { p ->
-                    val waveY = p.y + sin(animPhase * 2f + p.swaySeed) * 2.5f
-                    canvas.drawLine(p.x, waveY, p.x + 24f, waveY, weatherParticlePaint)
-                }
+                drawFlowingWind(canvas, rect)
             }
         }
     }
