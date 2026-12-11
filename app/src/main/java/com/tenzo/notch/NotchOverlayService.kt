@@ -1431,8 +1431,8 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             else -> {
                 iconPaint.color = Color.WHITE
                 canvas.drawCircle(cx, cy - radius * 0.05f, radius * 0.52f, iconPaint)
-                iconPaint.drawCircle(cx - radius * 0.38f, cy + radius * 0.08f, radius * 0.38f, iconPaint)
-                iconPaint.drawCircle(cx + radius * 0.38f, cy + radius * 0.08f, radius * 0.38f, iconPaint)
+                canvas.drawCircle(cx - radius * 0.38f, cy + radius * 0.08f, radius * 0.38f, iconPaint)
+                canvas.drawCircle(cx + radius * 0.38f, cy + radius * 0.08f, radius * 0.38f, iconPaint)
             }
         }
     }
