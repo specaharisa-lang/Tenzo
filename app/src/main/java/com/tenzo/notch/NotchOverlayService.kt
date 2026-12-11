@@ -65,6 +65,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -86,6 +87,28 @@ data class HourlySlot(
     val precipProb: Int
 )
 
+data class MinuteRainPoint(
+    val minuteOffset: Int,
+    val precipMm: Double,
+    val precipProb: Int
+)
+
+data class DailyForecastSlot(
+    val dayLabel: String,
+    val condition: String,
+    val highC: Double,
+    val lowC: Double,
+    val precipProb: Int,
+    val precipSumMm: Double
+)
+
+data class QuickLocationItem(
+    val label: String,
+    val lat: Double,
+    val lon: Double,
+    val isCurrentGps: Boolean = false
+)
+
 data class WeatherAlertItem(
     val code: String,
     val title: String,
@@ -102,6 +125,10 @@ data class WeatherSnapshot(
     val lowC: Double,
     val humidity: Int,
     val windKmh: Double,
+    val windGustKmh: Double,
+    val pressureHpa: Double,
+    val dewPointC: Double,
+    val visibilityKm: Double,
     val uvIndex: Double,
     val precipChance: Int,
     val precipSumMm: Double,
@@ -110,8 +137,12 @@ data class WeatherSnapshot(
     val isGoldenHour: Boolean,
     val lunarAgeDays: Double,
     val moonPhaseName: String,
+    val nowcastSummary: String,
     val alerts: List<WeatherAlertItem>,
-    val hourly: List<HourlySlot>
+    val hourly: List<HourlySlot>,
+    val minutely: List<MinuteRainPoint>,
+    val dailyForecast: List<DailyForecastSlot>,
+    val isFromOfflineCache: Boolean = false
 )
 
 data class BatteryTelemetry(
@@ -140,6 +171,7 @@ data class PeekAlert(
     val appLabel: String,
     val title: String,
     val text: String,
+    val signature: String,
     val expiresAtMs: Long
 )
 
@@ -203,13 +235,15 @@ class NotchOverlayService : Service() {
                                 val appLabel = intent.getStringExtra("app_label") ?: "Alert"
                                 val title = intent.getStringExtra("title") ?: ""
                                 val text = intent.getStringExtra("text") ?: ""
-                                overlayView?.showPeekAlert(
+                                val sig = intent.getStringExtra("sig") ?: "$pkg|$title|$text"
+                                overlayView?.showPeekAlertOnce(
                                     PeekAlert(
                                         packageName = pkg,
                                         appLabel = appLabel,
                                         title = title,
                                         text = text,
-                                        expiresAtMs = System.currentTimeMillis() + 5000L
+                                        signature = sig,
+                                        expiresAtMs = System.currentTimeMillis() + 4500L
                                     )
                                 )
                             }
@@ -278,8 +312,15 @@ class NotchOverlayService : Service() {
             )
             isReceiverRegistered = true
 
-            val view = AnimatedNotchWeatherView(this)
+            val view = AnimatedNotchWeatherView(this) {
+                fetchWeatherForecast()
+            }
             overlayView = view
+
+            val cachedSnap = loadOfflineWeatherCache()
+            if (cachedSnap != null) {
+                view.applyWeatherSnapshot(cachedSnap.copy(isFromOfflineCache = true))
+            }
 
             val initialBattery = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
             if (initialBattery != null) {
@@ -320,6 +361,138 @@ class NotchOverlayService : Service() {
             startWeatherAndLiveLoops()
         } catch (_: Exception) {
             stopSelf()
+        }
+    }
+
+    private fun saveOfflineWeatherCache(snap: WeatherSnapshot) {
+        try {
+            val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+            val root = JSONObject().apply {
+                put("areaAndCity", snap.areaAndCity)
+                put("condition", snap.condition)
+                put("tempC", snap.tempC)
+                put("feelsLikeC", snap.feelsLikeC)
+                put("highC", snap.highC)
+                put("lowC", snap.lowC)
+                put("humidity", snap.humidity)
+                put("windKmh", snap.windKmh)
+                put("windGustKmh", snap.windGustKmh)
+                put("pressureHpa", snap.pressureHpa)
+                put("dewPointC", snap.dewPointC)
+                put("visibilityKm", snap.visibilityKm)
+                put("uvIndex", snap.uvIndex)
+                put("precipChance", snap.precipChance)
+                put("precipSumMm", snap.precipSumMm)
+                put("aqiUs", snap.aqiUs)
+                put("isDay", snap.isDay)
+                put("isGoldenHour", snap.isGoldenHour)
+                put("lunarAgeDays", snap.lunarAgeDays)
+                put("moonPhaseName", snap.moonPhaseName)
+                put("nowcastSummary", snap.nowcastSummary)
+                put("cachedAtMs", System.currentTimeMillis())
+
+                val hArr = JSONArray()
+                snap.hourly.forEach {
+                    hArr.put(
+                        JSONObject().apply {
+                            put("hourLabel", it.hourLabel)
+                            put("tempC", it.tempC)
+                            put("condition", it.condition)
+                            put("precipProb", it.precipProb)
+                        }
+                    )
+                }
+                put("hourly", hArr)
+
+                val dArr = JSONArray()
+                snap.dailyForecast.forEach {
+                    dArr.put(
+                        JSONObject().apply {
+                            put("dayLabel", it.dayLabel)
+                            put("condition", it.condition)
+                            put("highC", it.highC)
+                            put("lowC", it.lowC)
+                            put("precipProb", it.precipProb)
+                            put("precipSumMm", it.precipSumMm)
+                        }
+                    )
+                }
+                put("dailyForecast", dArr)
+            }
+            prefs.edit().putString("offline_weather_cache_json", root.toString()).apply()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun loadOfflineWeatherCache(): WeatherSnapshot? {
+        return try {
+            val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+            val raw = prefs.getString("offline_weather_cache_json", null) ?: return null
+            val obj = JSONObject(raw)
+            val hourlyList = ArrayList<HourlySlot>()
+            val hArr = obj.optJSONArray("hourly")
+            if (hArr != null) {
+                for (i in 0 until hArr.length()) {
+                    val item = hArr.getJSONObject(i)
+                    hourlyList.add(
+                        HourlySlot(
+                            hourLabel = item.optString("hourLabel", "+1h"),
+                            tempC = item.optDouble("tempC", 25.0),
+                            condition = item.optString("condition", "sunny"),
+                            precipProb = item.optInt("precipProb", 0)
+                        )
+                    )
+                }
+            }
+
+            val dailyList = ArrayList<DailyForecastSlot>()
+            val dArr = obj.optJSONArray("dailyForecast")
+            if (dArr != null) {
+                for (i in 0 until dArr.length()) {
+                    val item = dArr.getJSONObject(i)
+                    dailyList.add(
+                        DailyForecastSlot(
+                            dayLabel = item.optString("dayLabel", "Day"),
+                            condition = item.optString("condition", "sunny"),
+                            highC = item.optDouble("highC", 28.0),
+                            lowC = item.optDouble("lowC", 18.0),
+                            precipProb = item.optInt("precipProb", 0),
+                            precipSumMm = item.optDouble("precipSumMm", 0.0)
+                        )
+                    )
+                }
+            }
+
+            WeatherSnapshot(
+                areaAndCity = obj.optString("areaAndCity", "Saved Location"),
+                condition = obj.optString("condition", "sunny"),
+                tempC = obj.optDouble("tempC", 25.0),
+                feelsLikeC = obj.optDouble("feelsLikeC", 26.0),
+                highC = obj.optDouble("highC", 29.0),
+                lowC = obj.optDouble("lowC", 18.0),
+                humidity = obj.optInt("humidity", 55),
+                windKmh = obj.optDouble("windKmh", 12.0),
+                windGustKmh = obj.optDouble("windGustKmh", 20.0),
+                pressureHpa = obj.optDouble("pressureHpa", 1013.0),
+                dewPointC = obj.optDouble("dewPointC", 15.0),
+                visibilityKm = obj.optDouble("visibilityKm", 10.0),
+                uvIndex = obj.optDouble("uvIndex", 3.0),
+                precipChance = obj.optInt("precipChance", 10),
+                precipSumMm = obj.optDouble("precipSumMm", 0.0),
+                aqiUs = obj.optInt("aqiUs", 45),
+                isDay = obj.optBoolean("isDay", true),
+                isGoldenHour = obj.optBoolean("isGoldenHour", false),
+                lunarAgeDays = obj.optDouble("lunarAgeDays", 1.5),
+                moonPhaseName = obj.optString("moonPhaseName", "Day 2 • Waxing Crescent"),
+                nowcastSummary = obj.optString("nowcastSummary", "Offline snapshot • Next 60m dry"),
+                alerts = emptyList(),
+                hourly = hourlyList,
+                minutely = emptyList(),
+                dailyForecast = dailyList,
+                isFromOfflineCache = true
+            )
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -392,8 +565,8 @@ class NotchOverlayService : Service() {
                 manager?.createNotificationChannel(channel)
             }
             val notification: Notification = NotificationCompat.Builder(this, channelId)
-                .setContentTitle("Tenzo OS • Auto Weather Sync")
-                .setContentText("Day/Night, Golden Hour, Wind, Mist, Fog, Rain & Alerts synced")
+                .setContentTitle("Tenzo OS • Pro Weather Island")
+                .setContentText("14-Day, Nowcast, Radar, Pressure/Dew/Vis/Gusts & Single-Expand Peek")
                 .setSmallIcon(android.R.drawable.ic_menu_compass)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setOngoing(true)
@@ -737,10 +910,31 @@ class NotchOverlayService : Service() {
         }
     }
 
+    private fun buildNowcastSummary(minutely: List<MinuteRainPoint>, precipChance: Int): String {
+        if (minutely.isEmpty()) {
+            return if (precipChance >= 60) "Rain likely soon (${precipChance}%)" else "Dry next 60m (${precipChance}%)"
+        }
+        val firstWet = minutely.firstOrNull { it.precipMm >= 0.15 || it.precipProb >= 65 }
+        val isRainingNow = (minutely.firstOrNull()?.precipMm ?: 0.0) >= 0.15
+        return when {
+            isRainingNow -> {
+                val firstDry = minutely.firstOrNull { it.precipMm < 0.15 && it.precipProb < 40 }
+                if (firstDry != null) "Raining now • eases in ~${firstDry.minuteOffset}m"
+                else "Active rain across next 60m"
+            }
+            firstWet != null -> "Rain possible in ~${firstWet.minuteOffset}m (${firstWet.precipProb}%)"
+            else -> "Clear / Dry for next 60m"
+        }
+    }
+
     private fun fetchWeatherForecast() {
         scope.launch(Dispatchers.IO) {
             try {
                 val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+                val activeOverrideLat = if (prefs.contains("quick_loc_lat")) prefs.getFloat("quick_loc_lat", 0f).toDouble() else null
+                val activeOverrideLon = if (prefs.contains("quick_loc_lon")) prefs.getFloat("quick_loc_lon", 0f).toDouble() else null
+                val activeOverrideName = prefs.getString("quick_loc_name", null)
+
                 val useCustomCity = prefs.getBoolean("use_custom_city", false)
                 val customName = prefs.getString("custom_city_name", "") ?: ""
                 val customLat = prefs.getString("custom_city_lat", "")?.toDoubleOrNull()
@@ -749,19 +943,31 @@ class NotchOverlayService : Service() {
                 val targetCoords: Pair<Double, Double>?
                 val locationLabel: String
 
-                if (useCustomCity && customLat != null && customLon != null && customName.isNotBlank()) {
+                if (!activeOverrideName.isNullOrBlank() && activeOverrideLat != null && activeOverrideLon != null && (activeOverrideLat != 0.0 || activeOverrideLon != 0.0)) {
+                    targetCoords = Pair(activeOverrideLat, activeOverrideLon)
+                    locationLabel = activeOverrideName
+                } else if (useCustomCity && customLat != null && customLon != null && customName.isNotBlank()) {
                     targetCoords = Pair(customLat, customLon)
                     locationLabel = customName
                 } else {
                     targetCoords = resolveFreshDeviceCoordinates()
                     if (targetCoords == null) {
+                        val fallback = loadOfflineWeatherCache()
                         withContext(Dispatchers.Main) {
-                            overlayView?.setStatusNote("Location Off / Permission Needed")
+                            if (fallback != null) {
+                                overlayView?.applyWeatherSnapshot(fallback.copy(isFromOfflineCache = true))
+                            } else {
+                                overlayView?.setStatusNote("Location Off / Permission Needed")
+                            }
                         }
                         return@launch
                     }
                     locationLabel = resolveExactAreaAndCity(targetCoords.first, targetCoords.second)
-                    prefs.edit().putString("detected_location_label", locationLabel).apply()
+                    prefs.edit()
+                        .putString("detected_location_label", locationLabel)
+                        .putFloat("gps_cached_lat", targetCoords.first.toFloat())
+                        .putFloat("gps_cached_lon", targetCoords.second.toFloat())
+                        .apply()
                 }
 
                 val lat = targetCoords.first
@@ -769,14 +975,15 @@ class NotchOverlayService : Service() {
 
                 val weatherUrl =
                     "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon" +
-                        "&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m,uv_index,cloud_cover" +
+                        "&current=temperature_2m,relative_humidity_2m,apparent_temperature,dew_point_2m,surface_pressure,visibility,is_day,weather_code,wind_speed_10m,wind_gusts_10m,uv_index,cloud_cover" +
+                        "&minutely_15=precipitation,precipitation_probability" +
                         "&hourly=temperature_2m,weather_code,precipitation_probability,cloud_cover" +
-                        "&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max,precipitation_sum" +
-                        "&timezone=auto&forecast_days=2"
+                        "&daily=temperature_2m_max,temperature_2m_min,weather_code,sunrise,sunset,precipitation_probability_max,precipitation_sum" +
+                        "&timezone=auto&forecast_days=14"
 
                 val conn = (URL(weatherUrl).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 8000
-                    readTimeout = 8000
+                    connectTimeout = 8500
+                    readTimeout = 8500
                 }
                 val root = JSONObject(conn.inputStream.bufferedReader().readText())
                 conn.disconnect()
@@ -797,8 +1004,12 @@ class NotchOverlayService : Service() {
                 val current = root.getJSONObject("current")
                 val tempC = current.getDouble("temperature_2m")
                 val feelsC = current.getDouble("apparent_temperature")
+                val dewPointC = current.optDouble("dew_point_2m", tempC - ((100 - current.getInt("relative_humidity_2m")) / 5.0))
+                val pressureHpa = current.optDouble("surface_pressure", 1013.0)
+                val visibilityKm = (current.optDouble("visibility", 10000.0) / 1000.0).coerceIn(0.1, 50.0)
                 val humidity = current.getInt("relative_humidity_2m")
                 val windKmh = current.getDouble("wind_speed_10m")
+                val windGustKmh = current.optDouble("wind_gusts_10m", windKmh * 1.35)
                 val uvIndex = current.optDouble("uv_index", 3.0)
                 val cloudCover = current.optInt("cloud_cover", 25)
                 val apiIsDay = current.optInt("is_day", 1) == 1
@@ -811,6 +1022,68 @@ class NotchOverlayService : Service() {
                 val sunsetIso = daily.getJSONArray("sunset").getString(0)
                 val precipChance = daily.getJSONArray("precipitation_probability_max").optInt(0, 0)
                 val precipSumMm = daily.optJSONArray("precipitation_sum")?.optDouble(0, 0.0) ?: 0.0
+
+                val dailyCodesArr = daily.optJSONArray("weather_code")
+                val dailyMaxArr = daily.getJSONArray("temperature_2m_max")
+                val dailyMinArr = daily.getJSONArray("temperature_2m_min")
+                val dailyProbArr = daily.optJSONArray("precipitation_probability_max")
+                val dailySumArr = daily.optJSONArray("precipitation_sum")
+                val dailyTimeArr = daily.optJSONArray("time")
+
+                val dayFmtIn = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+                val dayFmtOut = SimpleDateFormat("EEE", Locale.US)
+                val dailyForecast = ArrayList<DailyForecastSlot>()
+                val dayCount = minOf(14, dailyMaxArr.length())
+                for (d in 0 until dayCount) {
+                    val dLabel = if (d == 0) {
+                        "Today"
+                    } else if (d == 1) {
+                        "Tom"
+                    } else {
+                        try {
+                            val parsed = dayFmtIn.parse(dailyTimeArr?.optString(d, "") ?: "")
+                            if (parsed != null) dayFmtOut.format(parsed) else "D${d + 1}"
+                        } catch (_: Exception) {
+                            "D${d + 1}"
+                        }
+                    }
+                    val dCode = dailyCodesArr?.optInt(d, code) ?: code
+                    dailyForecast.add(
+                        DailyForecastSlot(
+                            dayLabel = dLabel,
+                            condition = mapWmoCode(
+                                code = dCode,
+                                isDay = true,
+                                humidity = humidity,
+                                windKmh = windKmh,
+                                cloudCover = cloudCover,
+                                aqiUs = aqiUs
+                            ),
+                            highC = dailyMaxArr.getDouble(d),
+                            lowC = dailyMinArr.getDouble(d),
+                            precipProb = dailyProbArr?.optInt(d, 0) ?: 0,
+                            precipSumMm = dailySumArr?.optDouble(d, 0.0) ?: 0.0
+                        )
+                    )
+                }
+
+                val minutelyList = ArrayList<MinuteRainPoint>()
+                val m15Obj = root.optJSONObject("minutely_15")
+                if (m15Obj != null) {
+                    val mPrecip = m15Obj.optJSONArray("precipitation")
+                    val mProb = m15Obj.optJSONArray("precipitation_probability")
+                    val mLen = minOf(8, mPrecip?.length() ?: 0)
+                    for (i in 0 until mLen) {
+                        minutelyList.add(
+                            MinuteRainPoint(
+                                minuteOffset = (i + 1) * 15,
+                                precipMm = mPrecip?.optDouble(i, 0.0) ?: 0.0,
+                                precipProb = mProb?.optInt(i, precipChance) ?: precipChance
+                            )
+                        )
+                    }
+                }
+                val nowcastText = buildNowcastSummary(minutelyList, precipChance)
 
                 val isDay = resolveSyncedDaylight(apiIsDay, sunriseIso, sunsetIso)
                 val golden = checkIsGoldenHour(sunriseIso, sunsetIso)
@@ -889,6 +1162,10 @@ class NotchOverlayService : Service() {
                     lowC = lowC,
                     humidity = humidity,
                     windKmh = windKmh,
+                    windGustKmh = windGustKmh,
+                    pressureHpa = pressureHpa,
+                    dewPointC = dewPointC,
+                    visibilityKm = visibilityKm,
                     uvIndex = uvIndex,
                     precipChance = precipChance,
                     precipSumMm = precipSumMm,
@@ -897,16 +1174,27 @@ class NotchOverlayService : Service() {
                     isGoldenHour = golden,
                     lunarAgeDays = lunarAge,
                     moonPhaseName = moonPhaseName,
+                    nowcastSummary = nowcastText,
                     alerts = alerts,
-                    hourly = slots
+                    hourly = slots,
+                    minutely = minutelyList,
+                    dailyForecast = dailyForecast,
+                    isFromOfflineCache = false
                 )
+
+                saveOfflineWeatherCache(snapshot)
 
                 withContext(Dispatchers.Main) {
                     overlayView?.applyWeatherSnapshot(snapshot)
                 }
             } catch (_: Exception) {
+                val cached = loadOfflineWeatherCache()
                 withContext(Dispatchers.Main) {
-                    overlayView?.setStatusNote("Sync Retry Pending")
+                    if (cached != null) {
+                        overlayView?.applyWeatherSnapshot(cached.copy(isFromOfflineCache = true))
+                    } else {
+                        overlayView?.setStatusNote("Sync Retry Pending")
+                    }
                 }
             }
         }
@@ -1088,6 +1376,8 @@ class NotchOverlayService : Service() {
 }
 
 class NotchNotificationListenerService : NotificationListenerService() {
+    private val lastSeenBySig = HashMap<String, Long>()
+
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         try {
             val item = sbn ?: return
@@ -1096,6 +1386,19 @@ class NotchNotificationListenerService : NotificationListenerService() {
             val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim() ?: ""
             val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim() ?: ""
             if (title.isEmpty() && text.isEmpty()) return
+
+            val sig = "${item.packageName}|${title.lowercase(Locale.US)}|${text.lowercase(Locale.US)}"
+            val now = System.currentTimeMillis()
+            val prevAt = lastSeenBySig[sig] ?: 0L
+            // Prevent repeated expansion on identical/charging notifications within 3 minutes
+            if (now - prevAt < 180_000L) {
+                return
+            }
+            lastSeenBySig[sig] = now
+            if (lastSeenBySig.size > 120) {
+                val cutoff = now - 600_000L
+                lastSeenBySig.entries.removeAll { it.value < cutoff }
+            }
 
             val appLabel = try {
                 val info = packageManager.getApplicationInfo(item.packageName, 0)
@@ -1111,6 +1414,7 @@ class NotchNotificationListenerService : NotificationListenerService() {
                     .putExtra("app_label", appLabel)
                     .putExtra("title", title)
                     .putExtra("text", text)
+                    .putExtra("sig", sig)
             )
         } catch (_: Exception) {
         }
@@ -1135,7 +1439,10 @@ private data class WindRibbon(
     val strokeW: Float
 )
 
-class AnimatedNotchWeatherView(context: Context) : View(context) {
+class AnimatedNotchWeatherView(
+    context: Context,
+    private val onRequestRefresh: (() -> Unit)? = null
+) : View(context) {
 
     private val prefs = context.getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
     private var notchStyle = 0
@@ -1149,8 +1456,21 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
     private var mediaState = MediaState()
     private var activeMediaController: MediaController? = null
     private var peekAlert: PeekAlert? = null
+    private val shownNotificationSignatures = HashMap<String, Long>()
     private var callState: Int = TelephonyManager.CALL_STATE_IDLE
     private var callStartMs: Long? = null
+
+    // 0 = Overview + Extra Metrics, 1 = 14-Day Forecast, 2 = Radar + Nowcast + Actionable Tips, 3 = Multi-Location Quick Switch
+    private var cardTabIndex = 0
+    private var tipIndex = 0
+    private var dailyPageOffset = 0
+
+    private val tabOverviewRect = RectF()
+    private val tabDailyRect = RectF()
+    private val tabRadarTipsRect = RectF()
+    private val tabPlacesRect = RectF()
+    private val tipBoxRect = RectF()
+    private val locationChipRects = ArrayList<Pair<RectF, QuickLocationItem>>()
 
     private var downRawX = 0f
     private var downRawY = 0f
@@ -1171,7 +1491,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         style = Paint.Style.FILL
     }
     private val expandedClearCardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(216, 10, 14, 22)
+        color = Color.argb(222, 10, 14, 22)
         style = Paint.Style.FILL
     }
     private val earpieceSlotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1224,6 +1544,10 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         lowC = 17.0,
         humidity = 54,
         windKmh = 12.0,
+        windGustKmh = 18.0,
+        pressureHpa = 1013.0,
+        dewPointC = 15.0,
+        visibilityKm = 10.0,
         uvIndex = 4.0,
         precipChance = 10,
         precipSumMm = 0.0,
@@ -1232,6 +1556,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         isGoldenHour = false,
         lunarAgeDays = 1.4,
         moonPhaseName = "Day 2 • Waxing Crescent",
+        nowcastSummary = "Dry next 60m (10%)",
         alerts = emptyList(),
         hourly = listOf(
             HourlySlot("Now", 25.0, "sunny", 10),
@@ -1240,7 +1565,10 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             HourlySlot("+3h", 23.0, "clouds", 20),
             HourlySlot("+4h", 21.0, "night_clear", 5),
             HourlySlot("+5h", 19.0, "night_clear", 5)
-        )
+        ),
+        minutely = emptyList(),
+        dailyForecast = emptyList(),
+        isFromOfflineCache = false
     )
 
     init {
@@ -1370,7 +1698,19 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         invalidate()
     }
 
-    fun showPeekAlert(alert: PeekAlert) {
+    fun showPeekAlertOnce(alert: PeekAlert) {
+        val now = System.currentTimeMillis()
+        val lastShownAt = shownNotificationSignatures[alert.signature] ?: 0L
+        // Expand ONLY ONCE per notification signature within 3 minutes
+        if (now - lastShownAt < 180_000L) {
+            return
+        }
+        shownNotificationSignatures[alert.signature] = now
+        if (shownNotificationSignatures.size > 150) {
+            val cutoff = now - 600_000L
+            shownNotificationSignatures.entries.removeAll { it.value < cutoff }
+        }
+
         val prev = peekAlert
         peekAlert = alert
         if (prev == null && !isExpanded) {
@@ -1526,6 +1866,60 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         return "${value.toInt()}°"
     }
 
+    private fun buildActionableTips(): List<String> {
+        val tips = ArrayList<String>()
+        if (snapshot.alerts.isNotEmpty()) {
+            val topAlert = snapshot.alerts.first()
+            when (topAlert.code) {
+                "FLOOD" -> tips.add("Tip: Avoid underpasses, nullahs & waterlogged roads; keep powerbank charged.")
+                "SLIDE" -> tips.add("Tip: Watch mountain slopes & rockfall zones; avoid night hill travel.")
+                "STORM" -> tips.add("Tip: Stay indoors away from tall trees, poles & open metal structures.")
+                "HEAT", "WARM" -> tips.add("Tip: Drink water regularly, wear light breathable clothes & avoid peak sun.")
+                "WIND" -> tips.add("Tip: Secure loose outdoor items & drive carefully in crosswind gusts.")
+                else -> tips.add("Tip: ${topAlert.title} — ${topAlert.detail}")
+            }
+        }
+        tips.add("Nowcast: ${snapshot.nowcastSummary}")
+        tips.add("Air & Vis: Press ${snapshot.pressureHpa.toInt()} hPa • Dew ${formatTemp(snapshot.dewPointC)} • Vis ${String.format(Locale.US, "%.1f", snapshot.visibilityKm)} km")
+        tips.add("Gusts: Up to ${snapshot.windGustKmh.toInt()} km/h • UV ${snapshot.uvIndex.toInt()} • ${snapshot.moonPhaseName}")
+        return tips
+    }
+
+    private fun buildQuickLocations(): List<QuickLocationItem> {
+        val list = ArrayList<QuickLocationItem>()
+        val gpsLat = prefs.getFloat("gps_cached_lat", 0f).toDouble()
+        val gpsLon = prefs.getFloat("gps_cached_lon", 0f).toDouble()
+        val gpsLabel = prefs.getString("detected_location_label", "Current GPS") ?: "Current GPS"
+        if (gpsLat != 0.0 || gpsLon != 0.0) {
+            list.add(QuickLocationItem("GPS: ${gpsLabel.take(14)}", gpsLat, gpsLon, isCurrentGps = true))
+        }
+        list.add(QuickLocationItem("Karachi", 24.8607, 67.0011))
+        list.add(QuickLocationItem("Islamabad", 33.6844, 73.0479))
+        list.add(QuickLocationItem("Nathia Gali", 34.0736, 73.3834))
+        list.add(QuickLocationItem("Muzaffarabad", 34.3700, 73.4711))
+        list.add(QuickLocationItem("Lahore", 31.5204, 74.3587))
+        return list.take(6)
+    }
+
+    private fun selectQuickLocation(item: QuickLocationItem) {
+        if (item.isCurrentGps) {
+            prefs.edit()
+                .remove("quick_loc_name")
+                .remove("quick_loc_lat")
+                .remove("quick_loc_lon")
+                .apply()
+        } else {
+            prefs.edit()
+                .putString("quick_loc_name", item.label)
+                .putFloat("quick_loc_lat", item.lat.toFloat())
+                .putFloat("quick_loc_lon", item.lon.toFloat())
+                .apply()
+        }
+        setStatusNote("Switching to ${item.label}...")
+        onRequestRefresh?.invoke()
+        invalidate()
+    }
+
     private fun resolveEdgeGlowColor(): Int? {
         if (!prefs.getBoolean("battery_edge_glow", true)) return null
         val pulse = 0.72f + 0.28f * sin(animPhase * 3.0f)
@@ -1568,7 +1962,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         val hasPeek = peekAlert != null && prefs.getBoolean("smart_peek_enabled", true)
 
         val w = if (isExpanded) {
-            maxOf(notchWidth * 1.92f, 396f * density).toInt().coerceAtLeast(120)
+            maxOf(notchWidth * 1.96f, 404f * density).toInt().coerceAtLeast(120)
         } else if (hasPeek) {
             maxOf(notchWidth * 1.24f, 240f * density).toInt().coerceAtLeast(120)
         } else {
@@ -1576,7 +1970,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         }
 
         val h = if (isExpanded) {
-            maxOf(notchHeight * 8.2f, 368f * density).toInt().coerceAtLeast(48)
+            maxOf(notchHeight * 8.6f, 388f * density).toInt().coerceAtLeast(48)
         } else if (hasPeek) {
             maxOf(notchHeight * 1.38f, 64f * density).toInt().coerceAtLeast(48)
         } else {
@@ -1635,6 +2029,46 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                 val dx = abs(event.rawX - downRawX)
                 val dy = abs(event.rawY - downRawY)
                 if (dx <= touchSlopPx && dy <= touchSlopPx) {
+                    if (isExpanded) {
+                        when {
+                            tabOverviewRect.contains(tx, ty) -> {
+                                cardTabIndex = 0
+                                invalidate()
+                                return true
+                            }
+                            tabDailyRect.contains(tx, ty) -> {
+                                if (cardTabIndex == 1 && snapshot.dailyForecast.size > 6) {
+                                    dailyPageOffset = if (dailyPageOffset == 0) 6 else 0
+                                } else {
+                                    cardTabIndex = 1
+                                    dailyPageOffset = 0
+                                }
+                                invalidate()
+                                return true
+                            }
+                            tabRadarTipsRect.contains(tx, ty) -> {
+                                cardTabIndex = 2
+                                invalidate()
+                                return true
+                            }
+                            tabPlacesRect.contains(tx, ty) -> {
+                                cardTabIndex = 3
+                                invalidate()
+                                return true
+                            }
+                            tipBoxRect.contains(tx, ty) -> {
+                                tipIndex++
+                                invalidate()
+                                return true
+                            }
+                        }
+
+                        locationChipRects.firstOrNull { it.first.contains(tx, ty) }?.let {
+                            selectQuickLocation(it.second)
+                            return true
+                        }
+                    }
+
                     if (isExpanded && mediaState.active) {
                         val ctrl = activeMediaController
                         val tc = ctrl?.transportControls
@@ -2065,38 +2499,274 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         return String.format(Locale.US, "%d:%02d", mins, secs)
     }
 
+    private fun drawCardTabs(canvas: Canvas, pad: Float, w: Float, topY: Float) {
+        val totalW = w - pad * 2f
+        val gap = 8f
+        val tabW = (totalW - gap * 3f) / 4f
+        val tabH = 30f
+
+        val labels = listOf("Now", "14-Day", "Radar/Tip", "Places")
+        val rects = listOf(tabOverviewRect, tabDailyRect, tabRadarTipsRect, tabPlacesRect)
+
+        labels.forEachIndexed { i, label ->
+            val l = pad + i * (tabW + gap)
+            val r = RectF(l, topY, l + tabW, topY + tabH)
+            rects[i].set(r)
+
+            val selected = cardTabIndex == i
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (selected) Color.argb(190, 10, 132, 255) else Color.argb(75, 255, 255, 255)
+            }
+            val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (selected) Color.parseColor("#64D2FF") else Color.argb(90, 255, 255, 255)
+                style = Paint.Style.STROKE
+                strokeWidth = 1.4f
+            }
+            canvas.drawRoundRect(r, 12f, 12f, bgPaint)
+            canvas.drawRoundRect(r, 12f, 12f, borderPaint)
+
+            val txtPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = 13.5f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                textAlign = Paint.Align.CENTER
+            }
+            val fm = txtPaint.fontMetrics
+            val ty = r.centerY() - (fm.ascent + fm.descent) / 2f
+            canvas.drawText(label, r.centerX(), ty, txtPaint)
+        }
+    }
+
+    private fun drawRadarAndNowcastView(canvas: Canvas, pad: Float, w: Float, topY: Float) {
+        val radarRect = RectF(pad, topY, w - pad, topY + 96f)
+        val radarBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(145, 14, 24, 38)
+        }
+        val radarBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#64D2FF")
+            style = Paint.Style.STROKE
+            strokeWidth = 1.6f
+        }
+        canvas.drawRoundRect(radarRect, 16f, 16f, radarBg)
+        canvas.drawRoundRect(radarRect, 16f, 16f, radarBorder)
+
+        canvas.save()
+        val rClip = Path().apply { addRoundRect(radarRect, 16f, 16f, Path.Direction.CW) }
+        canvas.clipPath(rClip)
+
+        val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(55, 100, 210, 255)
+            strokeWidth = 1f
+        }
+        for (g in 1..3) {
+            val gx = radarRect.left + (radarRect.width() * g) / 4f
+            canvas.drawLine(gx, radarRect.top, gx, radarRect.bottom, gridPaint)
+        }
+        val gy = radarRect.centerY()
+        canvas.drawLine(radarRect.left, gy, radarRect.right, gy, gridPaint)
+
+        val cellCount = if (snapshot.minutely.isNotEmpty()) snapshot.minutely.size else 6
+        val rainIntensity = maxOf(snapshot.precipChance / 100f, (snapshot.precipSumMm / 25f).toFloat()).coerceIn(0.15f, 1.0f)
+        for (i in 0 until cellCount) {
+            val mPt = snapshot.minutely.getOrNull(i)
+            val intensity = if (mPt != null) {
+                maxOf(mPt.precipProb / 100f, (mPt.precipMm * 4f).toFloat()).coerceIn(0.12f, 1.0f)
+            } else {
+                rainIntensity
+            }
+            val driftX = sin(animPhase * 1.2f + i) * 14f
+            val driftY = cos(animPhase * 0.9f + i * 1.3f) * 8f
+            val cx = radarRect.left + radarRect.width() * ((i + 0.7f) / (cellCount + 0.5f)) + driftX
+            val cy = radarRect.top + radarRect.height() * (0.35f + (i % 2) * 0.30f) + driftY
+            val rad = 16f + intensity * 22f
+            val blobPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = RadialGradient(
+                    cx, cy, rad,
+                    intArrayOf(
+                        Color.argb((95 + intensity * 120).toInt().coerceIn(80, 220), 50, 195, 255),
+                        Color.argb((45 + intensity * 70).toInt().coerceIn(40, 140), 10, 132, 255),
+                        Color.TRANSPARENT
+                    ),
+                    floatArrayOf(0f, 0.65f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawCircle(cx, cy, rad, blobPaint)
+        }
+
+        val sweepX = radarRect.left + (((animPhase * 0.25f) % 1.0f) * radarRect.width())
+        val sweepPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(150, 130, 240, 255)
+            strokeWidth = 2.4f
+        }
+        canvas.drawLine(sweepX, radarRect.top, sweepX, radarRect.bottom, sweepPaint)
+
+        val rTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 14.5f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val rSubPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#8CE8FF")
+            textSize = 13.5f
+        }
+        canvas.drawText("LIVE RADAR & NOWCAST", radarRect.left + 12f, radarRect.top + 20f, rTitlePaint)
+        canvas.drawText(snapshot.nowcastSummary.take(44), radarRect.left + 12f, radarRect.top + 40f, rSubPaint)
+        canvas.restore()
+
+        val tips = buildActionableTips()
+        val activeTip = tips[tipIndex % tips.size]
+        val tipTop = radarRect.bottom + 8f
+        tipBoxRect.set(pad, tipTop, w - pad, tipTop + 52f)
+        val tipBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(72, 255, 214, 10)
+        }
+        val tipBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#FFD60A")
+            style = Paint.Style.STROKE
+            strokeWidth = 1.5f
+        }
+        canvas.drawRoundRect(tipBoxRect, 14f, 14f, tipBg)
+        canvas.drawRoundRect(tipBoxRect, 14f, 14f, tipBorder)
+
+        val tipPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 14f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val tapHintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#FFD60A")
+            textSize = 12.5f
+        }
+        canvas.drawText(activeTip.take(48), tipBoxRect.left + 12f, tipBoxRect.top + 22f, tipPaint)
+        canvas.drawText("Tap tip for next (${(tipIndex % tips.size) + 1}/${tips.size})", tipBoxRect.left + 12f, tipBoxRect.top + 42f, tapHintPaint)
+    }
+
+    private fun drawDaily14ForecastView(canvas: Canvas, pad: Float, w: Float, topY: Float) {
+        val list = snapshot.dailyForecast
+        if (list.isEmpty()) return
+        val start = dailyPageOffset.coerceIn(0, max(0, list.size - 1))
+        val slice = list.drop(start).take(6)
+
+        val colW = (w - pad * 2f) / slice.size.coerceAtLeast(1)
+        val dayPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#8CE8FF")
+            textSize = 15f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        val condPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#E5E5EA")
+            textSize = 13.5f
+            textAlign = Paint.Align.CENTER
+        }
+        val hiPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 17f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        val loPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#A1A1AA")
+            textSize = 14.5f
+            textAlign = Paint.Align.CENTER
+        }
+
+        slice.forEachIndexed { idx, d ->
+            val cx = pad + colW * idx + colW / 2f
+            canvas.drawText(d.dayLabel, cx, topY + 20f, dayPaint)
+            val tag = when (d.condition) {
+                "sunny" -> "SUN"
+                "partly_cloudy" -> "PCLD"
+                "rain", "drizzle" -> "${d.precipProb}%"
+                "thunder" -> "STRM"
+                "windy" -> "WIND"
+                else -> "CLD"
+            }
+            canvas.drawText(tag, cx, topY + 42f, condPaint)
+            canvas.drawText(formatTemp(d.highC), cx, topY + 66f, hiPaint)
+            canvas.drawText(formatTemp(d.lowC), cx, topY + 86f, loPaint)
+        }
+
+        val pageNotePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#D1D1D6")
+            textSize = 13.5f
+        }
+        val rangeLabel = if (start == 0) "Days 1–6 of ${list.size} • Tap '14-Day' for Days 7+" else "Days ${start + 1}–${start + slice.size} of ${list.size} • Tap '14-Day' for Days 1–6"
+        canvas.drawText(rangeLabel.take(50), pad, topY + 114f, pageNotePaint)
+    }
+
+    private fun drawQuickLocationsView(canvas: Canvas, pad: Float, w: Float, topY: Float) {
+        locationChipRects.clear()
+        val locs = buildQuickLocations()
+        val gap = 10f
+        val cols = 2
+        val chipW = (w - pad * 2f - gap) / cols
+        val chipH = 42f
+
+        locs.forEachIndexed { idx, item ->
+            val rIdx = idx / cols
+            val cIdx = idx % cols
+            val l = pad + cIdx * (chipW + gap)
+            val t = topY + rIdx * (chipH + 8f)
+            val rect = RectF(l, t, l + chipW, t + chipH)
+            locationChipRects.add(Pair(rect, item))
+
+            val active = snapshot.areaAndCity.contains(item.label.removePrefix("GPS: "), ignoreCase = true)
+            val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (active) Color.argb(185, 48, 209, 88) else Color.argb(85, 255, 255, 255)
+            }
+            val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (active) Color.parseColor("#30D158") else Color.argb(120, 255, 255, 255)
+                style = Paint.Style.STROKE
+                strokeWidth = 1.4f
+            }
+            canvas.drawRoundRect(rect, 14f, 14f, bg)
+            canvas.drawRoundRect(rect, 14f, 14f, border)
+
+            val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = 15f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                textAlign = Paint.Align.CENTER
+            }
+            val fm = p.fontMetrics
+            canvas.drawText(item.label.take(18), rect.centerX(), rect.centerY() - (fm.ascent + fm.descent) / 2f, p)
+        }
+    }
+
     private fun drawFullIosWeatherCard(canvas: Canvas, w: Float, h: Float) {
         val cond = activeWeatherCondition()
         val golden = isGoldenHourActive()
 
         val cityPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = 27f
+            textSize = 25f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setShadowLayer(5f, 0f, 1.5f, Color.BLACK)
         }
         val condPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = if (golden || cond == "sunny") Color.parseColor("#FFD60A") else Color.parseColor("#8CE8FF")
-            textSize = 18.5f
+            textSize = 17.5f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setShadowLayer(4f, 0f, 1.5f, Color.BLACK)
         }
         val bigTempPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = 48f
+            textSize = 46f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textAlign = Paint.Align.RIGHT
             setShadowLayer(5f, 0f, 2f, Color.BLACK)
         }
         val metaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#F2F2F7")
-            textSize = 17f
+            textSize = 15.5f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setShadowLayer(3f, 0f, 1f, Color.BLACK)
         }
         val moonPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#D896FF")
-            textSize = 16.5f
+            textSize = 15.5f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setShadowLayer(3f, 0f, 1f, Color.BLACK)
         }
@@ -2107,7 +2777,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         }
         val battPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = battColor
-            textSize = 17f
+            textSize = 15.5f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setShadowLayer(3f, 0f, 1f, Color.BLACK)
         }
@@ -2116,9 +2786,10 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             strokeWidth = 2f
         }
 
-        val pad = 30f
-        val titleLabel = statusNote ?: snapshot.areaAndCity
-        canvas.drawText(titleLabel.take(28), pad, 42f, cityPaint)
+        val pad = 28f
+        val cacheBadge = if (snapshot.isFromOfflineCache) " [Cache]" else ""
+        val titleLabel = (statusNote ?: snapshot.areaAndCity) + cacheBadge
+        canvas.drawText(titleLabel.take(30), pad, 38f, cityPaint)
 
         val prettyCond = when (cond) {
             "golden_hour" -> "Golden Hour"
@@ -2130,14 +2801,14 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         }
         val periodTag = if (snapshot.isDay) "Day" else "Night"
         val statusLine = if (golden) "Golden Hour • $prettyCond" else "$prettyCond • $periodTag"
-        canvas.drawText(statusLine, pad, 66f, condPaint)
-        canvas.drawText(formatTemp(snapshot.tempC), w - pad, 64f, bigTempPaint)
+        canvas.drawText(statusLine.take(34), pad, 60f, condPaint)
+        canvas.drawText(formatTemp(snapshot.tempC), w - pad, 62f, bigTempPaint)
 
-        val hlText = "H:${formatTemp(snapshot.highC)}  L:${formatTemp(snapshot.lowC)}  •  Feels ${formatTemp(snapshot.feelsLikeC)}  •  Rain ${snapshot.precipChance}% (${String.format(Locale.US, "%.0f", snapshot.precipSumMm)}mm)"
-        canvas.drawText(hlText.take(48), pad, 92f, metaPaint)
+        val hlText = "H:${formatTemp(snapshot.highC)} L:${formatTemp(snapshot.lowC)} • Feels ${formatTemp(snapshot.feelsLikeC)} • Rain ${snapshot.precipChance}%"
+        canvas.drawText(hlText.take(48), pad, 86f, metaPaint)
 
-        val envText = "AQI ${snapshot.aqiUs}  •  Hum ${snapshot.humidity}%  •  Wind ${snapshot.windKmh.toInt()} km/h  •  UV ${snapshot.uvIndex.toInt()}"
-        canvas.drawText(envText, pad, 114f, metaPaint)
+        val extraMetricsText = "Press ${snapshot.pressureHpa.toInt()}hPa • Dew ${formatTemp(snapshot.dewPointC)} • Vis ${String.format(Locale.US, "%.1f", snapshot.visibilityKm)}km • Gust ${snapshot.windGustKmh.toInt()}"
+        canvas.drawText(extraMetricsText.take(50), pad, 108f, metaPaint)
 
         val primaryAlert = if (snapshot.alerts.isNotEmpty()) {
             val idx = ((System.currentTimeMillis() / 3500L) % snapshot.alerts.size).toInt()
@@ -2147,29 +2818,27 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         }
         val alertCountSuffix = if (snapshot.alerts.size > 1) " [${((System.currentTimeMillis() / 3500L) % snapshot.alerts.size).toInt() + 1}/${snapshot.alerts.size}]" else ""
         val moonAndAlertLine = if (primaryAlert != null) {
-            "☾ ${snapshot.moonPhaseName}  •  ⚠ ${primaryAlert.title}$alertCountSuffix"
+            "☾ ${snapshot.moonPhaseName} • ⚠ ${primaryAlert.title}$alertCountSuffix"
         } else {
-            "☾ ${snapshot.moonPhaseName}  •  No Severe Weather Alerts"
+            "☾ ${snapshot.moonPhaseName} • ${snapshot.nowcastSummary}"
         }
-        if (primaryAlert != null) {
-            moonPaint.color = primaryAlert.severityColor
-        }
-        canvas.drawText(moonAndAlertLine.take(48), pad, 136f, moonPaint)
+        moonPaint.color = primaryAlert?.severityColor ?: Color.parseColor("#D896FF")
+        canvas.drawText(moonAndAlertLine.take(50), pad, 130f, moonPaint)
 
         val limit80 = prefs.getBoolean("charge_limit_80", false)
         val optOn = prefs.getBoolean("optimized_battery_charging", true)
         val modeLabel = if (limit80) "80% Limit" else if (optOn) "Optimized" else "Standard"
         val activityTag = if (callState == TelephonyManager.CALL_STATE_OFFHOOK) " • Call ${formatCallDuration()}" else ""
-        val battLine = "Bat ${battery.percentage}% • $modeLabel$activityTag"
-        canvas.drawText(battLine, pad, 158f, battPaint)
+        val battLine = "Bat ${battery.percentage}% • $modeLabel • AQI ${snapshot.aqiUs}$activityTag"
+        canvas.drawText(battLine.take(48), pad, 152f, battPaint)
 
         val mediaActive = prefs.getBoolean("media_pill_enabled", true) && mediaState.active
 
         if (mediaActive) {
             val accent = resolveSyncedAccentColor()
-            val artSize = 72f
+            val artSize = 68f
             val artLeft = pad
-            val artTop = 170f
+            val artTop = 162f
             val artRect = RectF(artLeft, artTop, artLeft + artSize, artTop + artSize)
 
             val artOrIcon = mediaState.artwork ?: mediaState.appIcon
@@ -2193,38 +2862,38 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             val infoLeft = artLeft + artSize + 16f
             val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.WHITE
-                textSize = 21.5f
+                textSize = 20.5f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 setShadowLayer(4f, 0f, 1f, Color.BLACK)
             }
             val artistPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = accent
-                textSize = 18.5f
+                textSize = 17.5f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 setShadowLayer(3f, 0f, 1f, Color.BLACK)
             }
             val subInfoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.parseColor("#D1D1D6")
-                textSize = 15.5f
+                textSize = 15f
                 setShadowLayer(3f, 0f, 1f, Color.BLACK)
             }
 
             val trackName = if (mediaState.title.isNotBlank()) mediaState.title else "Now Playing"
             val artistName = if (mediaState.artist.isNotBlank()) mediaState.artist else mediaState.appLabel
-            canvas.drawText(trackName.take(26), infoLeft, artTop + 24f, trackPaint)
-            canvas.drawText(artistName.take(28), infoLeft, artTop + 48f, artistPaint)
+            canvas.drawText(trackName.take(26), infoLeft, artTop + 22f, trackPaint)
+            canvas.drawText(artistName.take(28), infoLeft, artTop + 45f, artistPaint)
             val subLine = if (mediaState.album.isNotBlank()) {
                 "${mediaState.appLabel} • ${mediaState.album}"
             } else {
                 mediaState.appLabel
             }
-            canvas.drawText(subLine.take(32), infoLeft, artTop + 69f, subInfoPaint)
+            canvas.drawText(subLine.take(32), infoLeft, artTop + 65f, subInfoPaint)
 
-            val btnH = 56f
-            val btnBottom = h - 20f
+            val btnH = 54f
+            val btnBottom = h - 18f
             val btnTop = btnBottom - btnH
 
-            val barBottom = btnTop - 22f
+            val barBottom = btnTop - 20f
             val barH = if (isScrubbingTimeline) 16f else 12f
             val barTop = barBottom - barH
 
@@ -2233,12 +2902,12 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
 
             val timePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = if (isScrubbingTimeline) accent else Color.WHITE
-                textSize = 17f
+                textSize = 16.5f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             }
             val durPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.WHITE
-                textSize = 17f
+                textSize = 16.5f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             }
             val posText = formatTimeMs(livePosMs)
@@ -2321,83 +2990,105 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             nextBtnRect.setEmpty()
             seekBarRect.setEmpty()
 
-            val divY = 176f
+            val divY = 164f
             canvas.drawLine(pad, divY, w - pad, divY, dividerPaint)
 
-            val slots = snapshot.hourly
-            if (slots.isNotEmpty()) {
-                val colWidth = (w - pad * 2f) / slots.size
-                val hrPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.parseColor("#E5E5EA")
-                    textSize = 18.5f
-                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                    textAlign = Paint.Align.CENTER
-                }
-                val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    textSize = 17f
-                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                    textAlign = Paint.Align.CENTER
-                }
-                val slotTempPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.WHITE
-                    textSize = 22f
-                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                    textAlign = Paint.Align.CENTER
-                }
+            val tabTopY = divY + 8f
+            drawCardTabs(canvas, pad, w, tabTopY)
 
-                slots.forEachIndexed { idx, slot ->
-                    val cx = pad + colWidth * idx + (colWidth / 2f)
-                    canvas.drawText(slot.hourLabel, cx, divY + 25f, hrPaint)
-                    val shortCond = when (slot.condition) {
-                        "sunny" -> "SUN"
-                        "partly_cloudy" -> "PCLD"
-                        "grey_sky" -> "GREY"
-                        "night_clear" -> "MOON"
-                        "clouds" -> "CLD"
-                        "rain", "drizzle" -> "${slot.precipProb}%"
-                        "snow", "hail" -> "SNOW"
-                        "thunder" -> "STRM"
-                        "windy" -> "WIND"
-                        "mist" -> "MIST"
-                        "haze" -> "HAZE"
-                        else -> "FOG"
+            val contentTopY = tabTopY + 38f
+            when (cardTabIndex) {
+                1 -> drawDaily14ForecastView(canvas, pad, w, contentTopY)
+                2 -> drawRadarAndNowcastView(canvas, pad, w, contentTopY)
+                3 -> drawQuickLocationsView(canvas, pad, w, contentTopY)
+                else -> {
+                    val slots = snapshot.hourly
+                    if (slots.isNotEmpty()) {
+                        val colWidth = (w - pad * 2f) / slots.size
+                        val hrPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = Color.parseColor("#E5E5EA")
+                            textSize = 17.5f
+                            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                            textAlign = Paint.Align.CENTER
+                        }
+                        val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            textSize = 16f
+                            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                            textAlign = Paint.Align.CENTER
+                        }
+                        val slotTempPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = Color.WHITE
+                            textSize = 21f
+                            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                            textAlign = Paint.Align.CENTER
+                        }
+
+                        slots.forEachIndexed { idx, slot ->
+                            val cx = pad + colWidth * idx + (colWidth / 2f)
+                            canvas.drawText(slot.hourLabel, cx, contentTopY + 20f, hrPaint)
+                            val shortCond = when (slot.condition) {
+                                "sunny" -> "SUN"
+                                "partly_cloudy" -> "PCLD"
+                                "grey_sky" -> "GREY"
+                                "night_clear" -> "MOON"
+                                "clouds" -> "CLD"
+                                "rain", "drizzle" -> "${slot.precipProb}%"
+                                "snow", "hail" -> "SNOW"
+                                "thunder" -> "STRM"
+                                "windy" -> "WIND"
+                                "mist" -> "MIST"
+                                "haze" -> "HAZE"
+                                else -> "FOG"
+                            }
+                            iconPaint.color = when (slot.condition) {
+                                "sunny", "partly_cloudy" -> Color.parseColor("#FFD60A")
+                                "night_clear" -> Color.parseColor("#D896FF")
+                                else -> Color.parseColor("#64D2FF")
+                            }
+                            canvas.drawText(shortCond, cx, contentTopY + 42f, iconPaint)
+                            canvas.drawText(formatTemp(slot.tempC), cx, contentTopY + 65f, slotTempPaint)
+                        }
                     }
-                    iconPaint.color = when (slot.condition) {
-                        "sunny", "partly_cloudy" -> Color.parseColor("#FFD60A")
-                        "night_clear" -> Color.parseColor("#D896FF")
-                        "windy" -> Color.parseColor("#64D2FF")
-                        else -> Color.parseColor("#64D2FF")
+
+                    val bannerTop = contentTopY + 78f
+                    if (primaryAlert != null) {
+                        val bannerRect = RectF(pad, bannerTop, w - pad, bannerTop + 52f)
+                        val bannerBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = Color.argb(58, Color.red(primaryAlert.severityColor), Color.green(primaryAlert.severityColor), Color.blue(primaryAlert.severityColor))
+                        }
+                        val bannerBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = primaryAlert.severityColor
+                            style = Paint.Style.STROKE
+                            strokeWidth = 2f
+                        }
+                        canvas.drawRoundRect(bannerRect, 16f, 16f, bannerBg)
+                        canvas.drawRoundRect(bannerRect, 16f, 16f, bannerBorder)
+
+                        val alertTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = primaryAlert.severityColor
+                            textSize = 16.5f
+                            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                        }
+                        val alertDetailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = Color.WHITE
+                            textSize = 14.5f
+                        }
+                        canvas.drawText("⚠ ${primaryAlert.title}$alertCountSuffix", pad + 14f, bannerTop + 21f, alertTitlePaint)
+                        canvas.drawText(primaryAlert.detail.take(46), pad + 14f, bannerTop + 42f, alertDetailPaint)
+                    } else {
+                        val tips = buildActionableTips()
+                        val tipLine = tips[tipIndex % tips.size]
+                        tipBoxRect.set(pad, bannerTop, w - pad, bannerTop + 44f)
+                        val tipBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(65, 100, 210, 255) }
+                        canvas.drawRoundRect(tipBoxRect, 14f, 14f, tipBg)
+                        val tipPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = Color.WHITE
+                            textSize = 14f
+                            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                        }
+                        canvas.drawText(tipLine.take(50), pad + 12f, bannerTop + 27f, tipPaint)
                     }
-                    canvas.drawText(shortCond, cx, divY + 49f, iconPaint)
-                    canvas.drawText(formatTemp(slot.tempC), cx, divY + 73f, slotTempPaint)
                 }
-            }
-
-            if (primaryAlert != null) {
-                val bannerTop = divY + 92f
-                val bannerRect = RectF(pad, bannerTop, w - pad, bannerTop + 56f)
-                val bannerBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(58, Color.red(primaryAlert.severityColor), Color.green(primaryAlert.severityColor), Color.blue(primaryAlert.severityColor))
-                }
-                val bannerBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = primaryAlert.severityColor
-                    style = Paint.Style.STROKE
-                    strokeWidth = 2f
-                }
-                canvas.drawRoundRect(bannerRect, 18f, 18f, bannerBg)
-                canvas.drawRoundRect(bannerRect, 18f, 18f, bannerBorder)
-
-                val alertTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = primaryAlert.severityColor
-                    textSize = 17.5f
-                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                }
-                val alertDetailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.WHITE
-                    textSize = 15.5f
-                }
-                canvas.drawText("⚠ ${primaryAlert.title}$alertCountSuffix", pad + 16f, bannerTop + 23f, alertTitlePaint)
-                canvas.drawText(primaryAlert.detail.take(44), pad + 16f, bannerTop + 45f, alertDetailPaint)
             }
         }
     }
