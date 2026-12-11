@@ -83,6 +83,9 @@ data class WeatherSnapshot(
     val pressureHpa: Int = 1013,
     val visibilityKm: Double = 10.0,
     val cloudCoverPct: Int = 15,
+    val sunriseTime: String = "06:45",
+    val sunsetTime: String = "17:40",
+    val moonPhaseLabel: String = "Waxing",
     val isDay: Boolean,
     val isGoldenHour: Boolean,
     val isStarGazingPossible: Boolean = false,
@@ -325,6 +328,9 @@ class NotchOverlayService : Service() {
                 val golden = checkIsGoldenHour(sunriseIso, sunsetIso)
                 val starGazingLive = !isDay && cloudCover <= 25 && (code == 0 || code == 1)
                 val heatWaveLive = tempC >= 38.0 || feelsC >= 40.0 || highC >= 40.0
+                val sunriseShort = sunriseIso.substringAfter("T").take(5)
+                val sunsetShort = sunsetIso.substringAfter("T").take(5)
+                val moonPhase = computeMoonPhaseLabel()
 
                 val hourlyObj = root.getJSONObject("hourly")
                 val timesArr = hourlyObj.getJSONArray("time")
@@ -374,6 +380,9 @@ class NotchOverlayService : Service() {
                     pressureHpa = pressureHpa,
                     visibilityKm = visibilityKm,
                     cloudCoverPct = cloudCover,
+                    sunriseTime = sunriseShort,
+                    sunsetTime = sunsetShort,
+                    moonPhaseLabel = moonPhase,
                     isDay = isDay,
                     isGoldenHour = golden,
                     isStarGazingPossible = starGazingLive,
@@ -389,6 +398,23 @@ class NotchOverlayService : Service() {
                     overlayView?.setStatusNote("Sync Retry Pending")
                 }
             }
+        }
+    }
+
+    private fun computeMoonPhaseLabel(): String {
+        val synodicDays = 29.53058867
+        val knownNewMoonMs = 947182440000L // Jan 6, 2000 reference
+        val daysSince = ((System.currentTimeMillis() - knownNewMoonMs) / 86_400_000.0) % synodicDays
+        val age = if (daysSince < 0) daysSince + synodicDays else daysSince
+        return when {
+            age < 1.85 -> "New Moon"
+            age < 7.38 -> "Waxing Crescent"
+            age < 9.23 -> "First Quarter"
+            age < 14.77 -> "Waxing Gibbous"
+            age < 16.61 -> "Full Moon"
+            age < 22.15 -> "Waning Gibbous"
+            age < 23.99 -> "Last Quarter"
+            else -> "Waning Crescent"
         }
     }
 
@@ -585,13 +611,12 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
     private var frameAnimator: ValueAnimator? = null
     private var battery = BatteryTelemetry()
 
-    // Stronger dark-glass base so weather colours stand out clearly against any wallpaper
     private val clearSurfacePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(148, 12, 17, 26)
+        color = Color.argb(152, 12, 17, 26)
         style = Paint.Style.FILL
     }
     private val expandedClearCardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(224, 11, 16, 25)
+        color = Color.argb(226, 11, 16, 25)
         style = Paint.Style.FILL
     }
     private val earpieceSlotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -599,7 +624,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         style = Paint.Style.FILL
     }
     private val borderOutlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(145, 255, 255, 255)
+        color = Color.argb(150, 255, 255, 255)
         style = Paint.Style.STROKE
         strokeWidth = 1.7f
     }
@@ -647,6 +672,9 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         pressureHpa = 1013,
         visibilityKm = 10.0,
         cloudCoverPct = 15,
+        sunriseTime = "06:45",
+        sunsetTime = "17:40",
+        moonPhaseLabel = "Waxing",
         isDay = true,
         isGoldenHour = false,
         isStarGazingPossible = false,
@@ -835,7 +863,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val density = resources.displayMetrics.density
         val w = (if (isExpanded) maxOf(notchWidth * 1.72f, 356f * density) else notchWidth).toInt().coerceAtLeast(120)
-        val h = (if (isExpanded) maxOf(notchHeight * 5.2f, 224f * density) else notchHeight).toInt().coerceAtLeast(48)
+        val h = (if (isExpanded) maxOf(notchHeight * 5.35f, 232f * density) else notchHeight).toInt().coerceAtLeast(48)
         setMeasuredDimension(w, h)
     }
 
@@ -1038,7 +1066,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
 
         val cityPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = 34f
+            textSize = 33f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setShadowLayer(5f, 0f, 1.5f, Color.BLACK)
         }
@@ -1049,20 +1077,20 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                 golden || cond == "sunny" -> Color.parseColor("#FFD60A")
                 else -> Color.parseColor("#8CE8FF")
             }
-            textSize = 24.5f
+            textSize = 23.5f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setShadowLayer(4f, 0f, 1.5f, Color.BLACK)
         }
         val bigTempPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = if (heatWave) Color.parseColor("#FF9F0A") else Color.WHITE
-            textSize = 62f
+            textSize = 60f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textAlign = Paint.Align.RIGHT
             setShadowLayer(5f, 0f, 2f, Color.BLACK)
         }
         val metaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#F2F2F7")
-            textSize = 20f
+            textSize = 19.5f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setShadowLayer(3f, 0f, 1f, Color.BLACK)
         }
@@ -1073,7 +1101,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         }
         val battPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = battColor
-            textSize = 20.5f
+            textSize = 20f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setShadowLayer(3f, 0f, 1f, Color.BLACK)
         }
@@ -1084,7 +1112,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
 
         val pad = 34f
         val titleLabel = statusNote ?: snapshot.areaAndCity
-        canvas.drawText(titleLabel, pad, 56f, cityPaint)
+        canvas.drawText(titleLabel, pad, 54f, cityPaint)
 
         val baseCondName = when (cond) {
             "golden_hour" -> "Golden Hour"
@@ -1101,21 +1129,30 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             golden && cond == "sunny" -> "Golden Hour • $baseCondName"
             else -> baseCondName
         }
-        canvas.drawText(statusLine, pad, 90f, condPaint)
-        canvas.drawText(formatTemp(snapshot.tempC), w - pad, 82f, bigTempPaint)
+        canvas.drawText(statusLine, pad, 86f, condPaint)
+        canvas.drawText(formatTemp(snapshot.tempC), w - pad, 80f, bigTempPaint)
 
         val hlText = "H:${formatTemp(snapshot.highC)} L:${formatTemp(snapshot.lowC)} • Feels ${formatTemp(snapshot.feelsLikeC)} • Dew ${formatTemp(snapshot.dewPointC)}"
-        canvas.drawText(hlText, pad, 123f, metaPaint)
+        canvas.drawText(hlText, pad, 118f, metaPaint)
 
-        val envText = "AQI ${snapshot.aqiUs} • Hum ${snapshot.humidity}% • UV ${snapshot.uvIndex.toInt()} • Vis ${String.format(Locale.US, "%.1f", snapshot.visibilityKm)}km • ${snapshot.pressureHpa}hPa"
-        canvas.drawText(envText, pad, 150f, metaPaint)
+        val astroText = "↑ ${snapshot.sunriseTime}  ↓ ${snapshot.sunsetTime}  •  Moon: ${snapshot.moonPhaseLabel}  •  UV ${snapshot.uvIndex.toInt()}"
+        canvas.drawText(astroText, pad, 145f, metaPaint)
+
+        val envText = "AQI ${snapshot.aqiUs} • Hum ${snapshot.humidity}% • Wind ${snapshot.windKmh.toInt()}km/h • Vis ${String.format(Locale.US, "%.1f", snapshot.visibilityKm)}km • ${snapshot.pressureHpa}hPa"
+        canvas.drawText(envText, pad, 171f, metaPaint)
 
         val chargeStateLabel = if (battery.isCharging) "Charging" else if (battery.percentage <= 20) "Low Battery" else "Normal"
-        val skyNote = if (starGazing) "Star Gazing Clear" else if (heatWave) "Heat Alert Active" else "Wind ${snapshot.windKmh.toInt()}km/h • Rain ${snapshot.precipChance}%"
-        val battLine = "Battery ${battery.percentage}% ($chargeStateLabel) • $skyNote"
-        canvas.drawText(battLine, pad, 177f, battPaint)
+        val alertNote = when {
+            heatWave -> "Alert: Extreme Heat"
+            snapshot.precipChance >= 60 -> "Alert: Rain ${snapshot.precipChance}%"
+            snapshot.uvIndex >= 8.0 -> "Alert: High UV"
+            starGazing -> "Sky: Star Gazing Ready"
+            else -> "Rain ${snapshot.precipChance}%"
+        }
+        val battLine = "Battery ${battery.percentage}% ($chargeStateLabel) • $alertNote"
+        canvas.drawText(battLine, pad, 196f, battPaint)
 
-        val divY = 194f
+        val divY = 210f
         canvas.drawLine(pad, divY, w - pad, divY, dividerPaint)
 
         val slots = snapshot.hourly
@@ -1123,25 +1160,25 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             val colWidth = (w - pad * 2f) / slots.size
             val hrPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.parseColor("#E5E5EA")
-                textSize = 20.5f
+                textSize = 20f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 textAlign = Paint.Align.CENTER
             }
             val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                textSize = 18.5f
+                textSize = 18f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 textAlign = Paint.Align.CENTER
             }
             val slotTempPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.WHITE
-                textSize = 24.5f
+                textSize = 24f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 textAlign = Paint.Align.CENTER
             }
 
             slots.forEachIndexed { idx, slot ->
                 val cx = pad + colWidth * idx + (colWidth / 2f)
-                canvas.drawText(slot.hourLabel, cx, divY + 32f, hrPaint)
+                canvas.drawText(slot.hourLabel, cx, divY + 30f, hrPaint)
                 val shortCond = when (slot.condition) {
                     "sunny" -> "SUN"
                     "partly_cloudy" -> "PCLD"
@@ -1158,8 +1195,8 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                     "night_clear", "star_gazing" -> Color.parseColor("#A5C8FF")
                     else -> Color.parseColor("#64D2FF")
                 }
-                canvas.drawText(shortCond, cx, divY + 60f, iconPaint)
-                canvas.drawText(formatTemp(slot.tempC), cx, divY + 90f, slotTempPaint)
+                canvas.drawText(shortCond, cx, divY + 56f, iconPaint)
+                canvas.drawText(formatTemp(slot.tempC), cx, divY + 84f, slotTempPaint)
             }
         }
     }
@@ -1173,7 +1210,6 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         canvas.drawRoundRect(slotRect, 3.5f, 3.5f, earpieceSlotPaint)
     }
 
-    // Multi-puff organic cloud silhouette with shaded base, soft belly, and sunlit top puffs
     private fun drawNaturalCloud(canvas: Canvas, cx: Float, cy: Float, scale: Float, stormTone: Boolean) {
         val driftX = sin(animPhase * 0.85f + cx * 0.02f) * 3f
         val x = cx + driftX
@@ -1187,7 +1223,6 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bodyColor }
         val hiPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = highlightColor }
 
-        // Flat-ish shaded bottom base
         canvas.drawRoundRect(
             RectF(x - 22f * s, cy + 2f * s, x + 22f * s, cy + 12f * s),
             7f * s,
@@ -1195,14 +1230,12 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             basePaint
         )
 
-        // Fluffy cloud body puffs
         canvas.drawCircle(x - 15f * s, cy + 2f * s, 9.5f * s, bodyPaint)
         canvas.drawCircle(x + 15f * s, cy + 2.5f * s, 9f * s, bodyPaint)
         canvas.drawCircle(x - 5f * s, cy - 3.5f * s, 12.5f * s, bodyPaint)
         canvas.drawCircle(x + 7f * s, cy - 2.5f * s, 11f * s, bodyPaint)
         canvas.drawCircle(x, cy + 3f * s, 11.5f * s, bodyPaint)
 
-        // Soft sunlit top rim puffs
         canvas.drawCircle(x - 6f * s, cy - 5.5f * s, 9.5f * s, hiPaint)
         canvas.drawCircle(x + 6.5f * s, cy - 4.5f * s, 8.2f * s, hiPaint)
         canvas.drawCircle(x - 15.5f * s, cy + 0.5f * s, 6.8f * s, hiPaint)
