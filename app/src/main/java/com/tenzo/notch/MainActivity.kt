@@ -181,7 +181,6 @@ class MainActivity : AppCompatActivity() {
             masterCard.addView(gpsRow)
             mainLayout.addView(masterCard)
 
-            // iPhone Battery Optimization & Edge Glow Section
             mainLayout.addView(createSectionHeader("IPHONE BATTERY OPTIMIZATION & EDGE GLOW"))
             val batteryCard = createIosCard()
 
@@ -200,7 +199,7 @@ class MainActivity : AppCompatActivity() {
                 paint.isFakeBoldText = true
             })
             glowCol.addView(TextView(this).apply {
-                text = "Red glow <= 20% • Green glow > 20% & charging"
+                text = "Green glow while charging • Red glow <= 20%"
                 textSize = 11.5f
                 setTextColor(Color.parseColor("#8E8E93"))
             })
