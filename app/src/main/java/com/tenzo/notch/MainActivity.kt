@@ -185,7 +185,6 @@ class MainActivity : AppCompatActivity() {
             masterCard.addView(gpsRow)
             mainLayout.addView(masterCard)
 
-            // Feature 1, 2 & 3: Live Media, Call/Timer & Smart Notification Peek
             mainLayout.addView(createSectionHeader("LIVE MEDIA, CALL/TIMER & SMART PEEK"))
             val liveCard = createIosCard()
 
@@ -273,7 +272,7 @@ class MainActivity : AppCompatActivity() {
                 text = if (isNotificationListenerEnabled()) {
                     "Notification Access: Granted"
                 } else {
-                    "Notification Access: Tap Grant to enable"
+                    "Notification Access: Tap Access to enable"
                 }
                 textSize = 11.5f
                 setTextColor(
@@ -367,7 +366,6 @@ class MainActivity : AppCompatActivity() {
 
             mainLayout.addView(liveCard)
 
-            // Feature 4 & 5: Touch / Screen Compatibility & Battery / Thermal Guards
             mainLayout.addView(createSectionHeader("SCREEN COMPATIBILITY & BATTERY GUARD"))
             val guardCard = createIosCard()
 
