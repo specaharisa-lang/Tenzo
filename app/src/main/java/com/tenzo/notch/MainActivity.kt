@@ -16,6 +16,8 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.text.TextUtils
 import android.util.AttributeSet
@@ -34,7 +36,37 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 import java.util.Locale
+import java.util.concurrent.Executors
+import kotlin.math.max
+import kotlin.math.min
+
+data class CityCandidate(
+    val name: String,
+    val region: String,
+    val country: String,
+    val lat: Double,
+    val lon: Double,
+    val population: Long,
+    val score: Int
+) {
+    fun displayLabel(): String {
+        val parts = ArrayList<String>()
+        parts.add(name)
+        if (region.isNotBlank() && !region.equals(name, ignoreCase = true)) parts.add(region)
+        if (country.isNotBlank()) parts.add(country)
+        return parts.joinToString(", ")
+    }
+
+    fun shortLocationText(): String {
+        return if (country.isNotBlank()) "$name, $country" else name
+    }
+}
 
 class MainActivity : AppCompatActivity() {
 
@@ -50,13 +82,20 @@ class MainActivity : AppCompatActivity() {
     private var heightValText: TextView? = null
     private var topMarginValText: TextView? = null
     private var offsetXValText: TextView? = null
+
     private var locationStatusText: TextView? = null
+    private var cityModeStatusText: TextView? = null
+    private var suggestionsContainer: LinearLayout? = null
     private var notifAccessStatusText: TextView? = null
-    private var savedPlacesContainer: LinearLayout? = null
 
     private val styleButtons = ArrayList<TextView>()
     private val presetButtons = ArrayList<TextView>()
     private val chargeModeButtons = ArrayList<TextView>()
+
+    private val searchExecutor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingSearchRunnable: Runnable? = null
+    private val searchCache = HashMap<String, List<CityCandidate>>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -98,7 +137,7 @@ class MainActivity : AppCompatActivity() {
             mainLayout.addView(titleView)
 
             val subtitleView = TextView(this).apply {
-                text = "Heat Wave • Rain Countdown • Sunrise/Sunset • Media Pill • Battery Care"
+                text = "Locked Notch Width • Smart City Search • Grey Sky Overcast • Media & Battery Care"
                 textSize = 12.5f
                 setTextColor(Color.parseColor("#8E8E93"))
                 setPadding(4, 0, 0, 26)
@@ -121,7 +160,7 @@ class MainActivity : AppCompatActivity() {
                 paint.isFakeBoldText = true
             }
             val switchHint = TextView(this).apply {
-                text = "Tap notch for media controls, live activity, weather & AQI"
+                text = "Tap notch to expand • Unexpanded width stays strictly locked"
                 textSize = 12f
                 setTextColor(Color.parseColor("#8E8E93"))
             }
@@ -135,7 +174,9 @@ class MainActivity : AppCompatActivity() {
                     if (enabled) {
                         if (checkOverlayPermission()) {
                             startNotchService()
-                            ensureLocationPermission()
+                            if (!prefs.getBoolean("use_custom_city", false)) {
+                                ensureLocationPermission()
+                            }
                         } else {
                             requestOverlayPermission()
                         }
@@ -149,20 +190,14 @@ class MainActivity : AppCompatActivity() {
             masterCard.addView(switchRow)
 
             masterCard.addView(createDivider())
+
             val gpsRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(0, 12, 0, 0)
             }
-            val activePlace = prefs.getString("manual_location_label", "") ?: ""
-            val savedArea = prefs.getString("detected_location_label", "") ?: ""
             val locTv = TextView(this).apply {
-                text = when {
-                    activePlace.isNotEmpty() -> "Location: $activePlace (Pinned)"
-                    savedArea.isNotEmpty() -> "Location: $savedArea"
-                    hasLocationPermission() -> "GPS: Detecting Area..."
-                    else -> "GPS: Tap Sync to Allow"
-                }
+                text = buildLocationSummary(prefs)
                 textSize = 13f
                 setTextColor(Color.parseColor("#30D158"))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
@@ -170,7 +205,7 @@ class MainActivity : AppCompatActivity() {
             locationStatusText = locTv
 
             val syncGpsBtn = TextView(this).apply {
-                text = "Sync GPS"
+                text = "Live GPS"
                 textSize = 12.5f
                 setTextColor(Color.WHITE)
                 background = createPillDrawable("#0A84FF", 16f)
@@ -178,19 +213,123 @@ class MainActivity : AppCompatActivity() {
                 paint.isFakeBoldText = true
                 setOnClickListener {
                     prefs.edit()
+                        .putBoolean("use_custom_city", false)
                         .putString("forced_weather", "")
-                        .putString("manual_location_label", "")
                         .apply()
-                    rebuildSavedPlacesChips(prefs)
+                    refreshLocationStatusUi(prefs)
                     ensureLocationPermission()
                     broadcastRefreshWeather()
-                    Toast.makeText(this@MainActivity, "Syncing exact area weather...", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@MainActivity, "Switched to Live GPS weather", Toast.LENGTH_SHORT).show()
                 }
             }
             gpsRow.addView(locTv)
             gpsRow.addView(syncGpsBtn)
             masterCard.addView(gpsRow)
+
             mainLayout.addView(masterCard)
+
+            // Smart City Search & Forecast Card
+            mainLayout.addView(createSectionHeader("SMART WORLDWIDE CITY SEARCH & FORECAST"))
+            val citySearchCard = createIosCard()
+
+            val modeTv = TextView(this).apply {
+                text = buildCityModeText(prefs)
+                textSize = 12.5f
+                setTextColor(Color.parseColor("#64D2FF"))
+                paint.isFakeBoldText = true
+                setPadding(0, 0, 0, 8)
+            }
+            cityModeStatusText = modeTv
+            citySearchCard.addView(modeTv)
+
+            val searchInput = EditText(this).apply {
+                hint = "Search any city (e.g. Karchi, Islambad, London, Tokyo)"
+                setText(if (prefs.getBoolean("use_custom_city", false)) prefs.getString("custom_city_name", "") ?: "" else "")
+                setTextColor(Color.WHITE)
+                setHintTextColor(Color.parseColor("#636366"))
+                textSize = 13.5f
+                background = createPillDrawable("#2C2C2E", 16f)
+                setPadding(22, 16, 22, 16)
+                addTextChangedListener(object : TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                        scheduleCitySearch(s?.toString() ?: "")
+                    }
+                    override fun afterTextChanged(s: Editable?) {}
+                })
+            }
+            citySearchCard.addView(searchInput)
+
+            val actionRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    topMargin = 10
+                }
+            }
+
+            val findCityBtn = TextView(this).apply {
+                text = "Find & Forecast"
+                textSize = 12.5f
+                setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+                background = createPillDrawable("#0A84FF", 16f)
+                setPadding(16, 14, 16, 14)
+                paint.isFakeBoldText = true
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f).apply {
+                    rightMargin = 8
+                }
+                setOnClickListener {
+                    val q = searchInput.text.toString().trim()
+                    if (q.length < 2) {
+                        Toast.makeText(this@MainActivity, "Type at least 2 letters", Toast.LENGTH_SHORT).show()
+                    } else {
+                        performSmartCitySearch(q, autoSelectBestIfNeeded = true)
+                    }
+                }
+            }
+
+            val useGpsBtn = TextView(this).apply {
+                text = "Use GPS"
+                textSize = 12.5f
+                setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+                background = createPillDrawable("#2C2C2E", 16f)
+                setPadding(16, 14, 16, 14)
+                paint.isFakeBoldText = true
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f).apply {
+                    leftMargin = 8
+                }
+                setOnClickListener {
+                    prefs.edit().putBoolean("use_custom_city", false).apply()
+                    searchInput.setText("")
+                    suggestionsContainer?.removeAllViews()
+                    refreshLocationStatusUi(prefs)
+                    ensureLocationPermission()
+                    broadcastRefreshWeather()
+                    Toast.makeText(this@MainActivity, "Live GPS forecast active", Toast.LENGTH_SHORT).show()
+                }
+            }
+
+            actionRow.addView(findCityBtn)
+            actionRow.addView(useGpsBtn)
+            citySearchCard.addView(actionRow)
+
+            val sugLayout = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    topMargin = 10
+                }
+            }
+            suggestionsContainer = sugLayout
+            citySearchCard.addView(sugLayout)
+
+            mainLayout.addView(citySearchCard)
 
             mainLayout.addView(createSectionHeader("LIVE MEDIA, CALL/TIMER & SMART PEEK"))
             val liveCard = createIosCard()
@@ -560,7 +699,7 @@ class MainActivity : AppCompatActivity() {
 
             mainLayout.addView(batteryCard)
 
-            mainLayout.addView(createSectionHeader("WEATHER PREFERENCES & SAVED PLACES"))
+            mainLayout.addView(createSectionHeader("WEATHER PREFERENCES"))
             val weatherCtrlCard = createIosCard()
             val unitRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -591,63 +730,6 @@ class MainActivity : AppCompatActivity() {
             unitRow.addView(unitCol)
             unitRow.addView(unitSwitch)
             weatherCtrlCard.addView(unitRow)
-
-            weatherCtrlCard.addView(createDivider())
-
-            weatherCtrlCard.addView(TextView(this).apply {
-                text = "Saved Locations (comma-separated, e.g. Islamabad, Nathia Gali)"
-                textSize = 12f
-                setTextColor(Color.parseColor("#8E8E93"))
-                setPadding(0, 12, 0, 6)
-            })
-
-            val placesInput = EditText(this).apply {
-                setText(prefs.getString("saved_weather_places", "Islamabad, Nathia Gali") ?: "")
-                hint = "e.g. Islamabad, Nathia Gali, Lahore"
-                setTextColor(Color.WHITE)
-                setHintTextColor(Color.parseColor("#636366"))
-                textSize = 13f
-                background = createPillDrawable("#2C2C2E", 16f)
-                setPadding(20, 14, 20, 14)
-            }
-            weatherCtrlCard.addView(placesInput)
-
-            val savePlacesBtn = TextView(this).apply {
-                text = "Save Places"
-                textSize = 12.5f
-                setTextColor(Color.WHITE)
-                gravity = Gravity.CENTER
-                background = createPillDrawable("#2C2C2E", 16f)
-                setPadding(18, 14, 18, 14)
-                paint.isFakeBoldText = true
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    topMargin = 10
-                }
-                setOnClickListener {
-                    val cleanedPlaces = placesInput.text.toString().trim()
-                    prefs.edit().putString("saved_weather_places", cleanedPlaces).apply()
-                    rebuildSavedPlacesChips(prefs)
-                    Toast.makeText(this@MainActivity, "Saved places updated", Toast.LENGTH_SHORT).show()
-                }
-            }
-            weatherCtrlCard.addView(savePlacesBtn)
-
-            val placesBox = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    topMargin = 10
-                }
-            }
-            savedPlacesContainer = placesBox
-            weatherCtrlCard.addView(placesBox)
-            rebuildSavedPlacesChips(prefs)
-
             mainLayout.addView(weatherCtrlCard)
 
             mainLayout.addView(createSectionHeader("NOTCH STYLE"))
@@ -739,7 +821,7 @@ class MainActivity : AppCompatActivity() {
             val dimCard = createIosCard()
 
             val initW = prefs.getInt("notch_width", 225)
-            val wRow = createIosSliderRow("Width", 130, 340, initW) { v ->
+            val wRow = createIosSliderRow("Width (Locked Unexpanded)", 130, 340, initW) { v ->
                 prefs.edit().putInt("notch_width", v).apply()
                 broadcastUpdate()
             }
@@ -784,26 +866,22 @@ class MainActivity : AppCompatActivity() {
             }
             val weathers = arrayOf(
                 "Live GPS", "Sunny", "Partly Cloudy",
-                "Golden Hour", "Night Clear", "Heat Wave",
-                "Clouds", "Rain", "Thunder",
-                "Snow", "Drizzle", "Hail",
-                "Fog", "Mist", "Windy",
-                "Dust"
+                "Golden Hour", "Night Clear", "Clouds",
+                "Rain", "Thunder", "Snow",
+                "Drizzle", "Hail", "Fog",
+                "Mist", "Windy", "Dust"
             )
             weathers.forEach { weatherType ->
                 val isLiveBtn = weatherType == "Live GPS"
                 val isGoldenBtn = weatherType == "Golden Hour"
                 val isSunnyBtn = weatherType == "Sunny"
-                val isHeatBtn = weatherType == "Heat Wave"
                 val bgHex = when {
                     isLiveBtn -> "#0A84FF"
-                    isHeatBtn -> "#691B09"
                     isGoldenBtn -> "#5C3D06"
                     isSunnyBtn -> "#4D3B00"
                     else -> "#2C2C2E"
                 }
                 val txtColor = when {
-                    isHeatBtn -> Color.parseColor("#FF6B4A")
                     isGoldenBtn || isSunnyBtn -> Color.parseColor("#FFD60A")
                     else -> Color.WHITE
                 }
@@ -815,7 +893,11 @@ class MainActivity : AppCompatActivity() {
                     background = createPillDrawable(bgHex, 18f)
                     setOnClickListener {
                         if (isLiveBtn) {
-                            prefs.edit().putString("forced_weather", "").apply()
+                            prefs.edit()
+                                .putString("forced_weather", "")
+                                .putBoolean("use_custom_city", false)
+                                .apply()
+                            refreshLocationStatusUi(prefs)
                             ensureLocationPermission()
                             broadcastRefreshWeather()
                             Toast.makeText(this@MainActivity, "Live GPS Weather Active", Toast.LENGTH_SHORT).show()
@@ -824,7 +906,6 @@ class MainActivity : AppCompatActivity() {
                                 "Golden Hour" -> "golden_hour"
                                 "Partly Cloudy" -> "partly_cloudy"
                                 "Night Clear" -> "night_clear"
-                                "Heat Wave" -> "heat_wave"
                                 else -> weatherType.lowercase(Locale.US)
                             }
                             prefs.edit().putString("forced_weather", key).apply()
@@ -848,83 +929,332 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun rebuildSavedPlacesChips(prefs: SharedPreferences) {
-        val box = savedPlacesContainer ?: return
-        box.removeAllViews()
-
-        val pinned = prefs.getString("manual_location_label", "") ?: ""
-        val rawPlaces = prefs.getString("saved_weather_places", "Islamabad, Nathia Gali") ?: ""
-        val places = rawPlaces.split(",")
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .distinct()
-
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+    private fun buildLocationSummary(prefs: SharedPreferences): String {
+        val useCustom = prefs.getBoolean("use_custom_city", false)
+        val customName = prefs.getString("custom_city_name", "") ?: ""
+        val savedArea = prefs.getString("detected_location_label", "") ?: ""
+        return when {
+            useCustom && customName.isNotEmpty() -> "City Forecast: $customName"
+            savedArea.isNotEmpty() -> "GPS Location: $savedArea"
+            hasLocationPermission() -> "GPS: Detecting Area..."
+            else -> "GPS: Tap Live GPS to Allow"
         }
+    }
 
-        val gpsChip = TextView(this).apply {
-            val selected = pinned.isEmpty()
-            text = "Live GPS"
-            textSize = 12f
-            gravity = Gravity.CENTER
-            setPadding(16, 12, 16, 12)
-            paint.isFakeBoldText = true
-            setTextColor(Color.WHITE)
-            background = createPillDrawable(if (selected) "#0A84FF" else "#2C2C2E", 15f)
-            setOnClickListener {
-                prefs.edit().putString("manual_location_label", "").apply()
-                rebuildSavedPlacesChips(prefs)
-                onResume()
-                broadcastRefreshWeather()
-                Toast.makeText(this@MainActivity, "Switched to Live GPS", Toast.LENGTH_SHORT).show()
+    private fun buildCityModeText(prefs: SharedPreferences): String {
+        val useCustom = prefs.getBoolean("use_custom_city", false)
+        val customName = prefs.getString("custom_city_name", "") ?: ""
+        return if (useCustom && customName.isNotEmpty()) {
+            "Active Forecast Mode: Searched City ($customName)"
+        } else {
+            "Active Forecast Mode: Live GPS (Search any city with typo suggestions)"
+        }
+    }
+
+    private fun refreshLocationStatusUi(prefs: SharedPreferences) {
+        locationStatusText?.text = buildLocationSummary(prefs)
+        cityModeStatusText?.text = buildCityModeText(prefs)
+    }
+
+    private fun scheduleCitySearch(rawQuery: String) {
+        pendingSearchRunnable?.let { mainHandler.removeCallbacks(it) }
+        val trimmed = rawQuery.trim()
+        if (trimmed.length < 2) {
+            suggestionsContainer?.removeAllViews()
+            return
+        }
+        val r = Runnable {
+            performSmartCitySearch(trimmed, autoSelectBestIfNeeded = false)
+        }
+        pendingSearchRunnable = r
+        mainHandler.postDelayed(r, 320L)
+    }
+
+    private fun normalizeQuery(input: String): String {
+        return input.lowercase(Locale.US)
+            .replace("aa", "a")
+            .replace("ee", "i")
+            .replace("oo", "u")
+            .replace("ph", "f")
+            .replace("kh", "k")
+            .replace("gh", "g")
+            .replace("sh", "s")
+            .replace(Regex("[^a-z0-9 ]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    private fun levenshteinDistance(a: String, b: String): Int {
+        if (a == b) return 0
+        if (a.isEmpty()) return b.length
+        if (b.isEmpty()) return a.length
+        val dp = IntArray(b.length + 1) { it }
+        for (i in 1..a.length) {
+            var prev = dp[0]
+            dp[0] = i
+            for (j in 1..b.length) {
+                val temp = dp[j]
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                dp[j] = min(min(dp[j] + 1, dp[j - 1] + 1), prev + cost)
+                prev = temp
             }
         }
-        row.addView(gpsChip)
+        return dp[b.length]
+    }
 
-        places.take(2).forEach { placeName ->
-            val selected = pinned.equals(placeName, ignoreCase = true)
-            val placeChip = TextView(this).apply {
-                text = placeName
-                textSize = 12f
-                gravity = Gravity.CENTER
-                setPadding(16, 12, 16, 12)
-                paint.isFakeBoldText = true
-                setTextColor(Color.WHITE)
-                background = createPillDrawable(if (selected) "#0A84FF" else "#2C2C2E", 15f)
+    private fun generateFallbackSpellingVariants(query: String): List<String> {
+        val variants = LinkedHashSet<String>()
+        val clean = query.trim()
+        if (clean.length >= 2) variants.add(clean)
+
+        val norm = normalizeQuery(clean)
+        if (norm.length >= 2) variants.add(norm)
+
+        // Common typo/spelling repairs (missing vowels or swapped adjacent characters)
+        if (norm.length >= 4) {
+            for (i in 0 until norm.length - 1) {
+                val chars = norm.toCharArray()
+                val tmp = chars[i]
+                chars[i] = chars[i + 1]
+                chars[i + 1] = tmp
+                variants.add(String(chars))
+            }
+            for (v in listOf('a', 'i', 'u', 'e', 'o')) {
+                for (i in 1..norm.length) {
+                    variants.add(norm.substring(0, i) + v + norm.substring(i))
+                }
+            }
+        }
+
+        // Known popular city typo hints for fast suggestions
+        val typoHints = mapOf(
+            "karchi" to "Karachi",
+            "krachi" to "Karachi",
+            "karach" to "Karachi",
+            "islambad" to "Islamabad",
+            "islamabd" to "Islamabad",
+            "isb" to "Islamabad",
+            "lahor" to "Lahore",
+            "lhr" to "Lahore",
+            "rawalpndi" to "Rawalpindi",
+            "pindi" to "Rawalpindi",
+            "peshawr" to "Peshawar",
+            "quetta" to "Quetta",
+            "multn" to "Multan",
+            "faisalabd" to "Faisalabad",
+            "dubai" to "Dubai",
+            "abudhabi" to "Abu Dhabi",
+            "riyadh" to "Riyadh",
+            "jeddah" to "Jeddah",
+            "makkah" to "Mecca",
+            "madinah" to "Medina",
+            "istnbul" to "Istanbul",
+            "londn" to "London",
+            "newyork" to "New York",
+            "losangeles" to "Los Angeles",
+            "sanfrancisco" to "San Francisco",
+            "tornto" to "Toronto",
+            "sydny" to "Sydney"
+        )
+        typoHints.forEach { (k, v) ->
+            if (norm.contains(k) || k.contains(norm) || levenshteinDistance(norm, k) <= 2) {
+                variants.add(v)
+            }
+        }
+
+        return variants.take(6)
+    }
+
+    private fun scoreCandidate(query: String, name: String, region: String, country: String, pop: Long): Int {
+        val qNorm = normalizeQuery(query)
+        val nNorm = normalizeQuery(name)
+        val fullNorm = normalizeQuery("$name $region $country")
+
+        var score = 0
+        if (nNorm == qNorm) score += 120
+        else if (nNorm.startsWith(qNorm)) score += 90
+        else if (nNorm.contains(qNorm)) score += 65
+        else if (fullNorm.contains(qNorm)) score += 45
+
+        val dist = levenshteinDistance(qNorm, nNorm.take(max(qNorm.length, nNorm.length)))
+        score += when (dist) {
+            0 -> 50
+            1 -> 35
+            2 -> 20
+            3 -> 10
+            else -> 0
+        }
+
+        if (pop > 2_000_000L) score += 18
+        else if (pop > 500_000L) score += 12
+        else if (pop > 100_000L) score += 6
+
+        return score
+    }
+
+    private fun fetchGeocodingForTerm(term: String): List<CityCandidate> {
+        return try {
+            val encoded = URLEncoder.encode(term, "UTF-8")
+            val urlStr = "https://geocoding-api.open-meteo.com/v1/search?name=$encoded&count=8&language=en&format=json"
+            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 5500
+                readTimeout = 5500
+                requestMethod = "GET"
+            }
+            if (conn.responseCode != 200) {
+                conn.disconnect()
+                return emptyList()
+            }
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            conn.disconnect()
+
+            val root = JSONObject(body)
+            val arr: JSONArray = root.optJSONArray("results") ?: return emptyList()
+            val out = ArrayList<CityCandidate>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val name = obj.optString("name", "").trim()
+                if (name.isEmpty()) continue
+                val lat = obj.optDouble("latitude", Double.NaN)
+                val lon = obj.optDouble("longitude", Double.NaN)
+                if (lat.isNaN() || lon.isNaN()) continue
+                val region = obj.optString("admin1", "").trim()
+                val country = obj.optString("country", "").trim()
+                val pop = obj.optLong("population", 0L)
+                val sc = scoreCandidate(term, name, region, country, pop)
+                out.add(CityCandidate(name, region, country, lat, lon, pop, sc))
+            }
+            out
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun performSmartCitySearch(rawQuery: String, autoSelectBestIfNeeded: Boolean) {
+        val cleaned = rawQuery.trim()
+        if (cleaned.length < 2) return
+
+        val cacheKey = normalizeQuery(cleaned)
+        searchCache[cacheKey]?.let { cached ->
+            renderCitySuggestions(cached)
+            if (autoSelectBestIfNeeded && cached.isNotEmpty()) {
+                selectCityCandidate(cached.first())
+            }
+            return
+        }
+
+        mainHandler.post {
+            suggestionsContainer?.removeAllViews()
+            suggestionsContainer?.addView(createStatusSuggestionRow("Searching & checking spelling suggestions..."))
+        }
+
+        searchExecutor.execute {
+            val combinedMap = LinkedHashMap<String, CityCandidate>()
+            val variants = generateFallbackSpellingVariants(cleaned)
+
+            for (v in variants) {
+                val found = fetchGeocodingForTerm(v)
+                for (c in found) {
+                    val key = "${c.name.lowercase(Locale.US)}_${c.country.lowercase(Locale.US)}_${String.format(Locale.US, "%.2f", c.lat)}"
+                    val rescored = c.copy(score = max(c.score, scoreCandidate(cleaned, c.name, c.region, c.country, c.population)))
+                    val existing = combinedMap[key]
+                    if (existing == null || rescored.score > existing.score) {
+                        combinedMap[key] = rescored
+                    }
+                }
+                if (combinedMap.size >= 8 && v == variants.first()) break
+            }
+
+            val ranked = combinedMap.values
+                .sortedWith(compareByDescending<CityCandidate> { it.score }.thenByDescending { it.population })
+                .take(6)
+
+            searchCache[cacheKey] = ranked
+
+            mainHandler.post {
+                renderCitySuggestions(ranked)
+                if (autoSelectBestIfNeeded) {
+                    if (ranked.isNotEmpty()) {
+                        selectCityCandidate(ranked.first())
+                    } else {
+                        Toast.makeText(this@MainActivity, "No matching city found. Try another spelling.", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun createStatusSuggestionRow(text: String): TextView {
+        return TextView(this).apply {
+            this.text = text
+            textSize = 12f
+            setTextColor(Color.parseColor("#8E8E93"))
+            setPadding(12, 10, 12, 10)
+        }
+    }
+
+    private fun renderCitySuggestions(list: List<CityCandidate>) {
+        val container = suggestionsContainer ?: return
+        container.removeAllViews()
+
+        if (list.isEmpty()) {
+            container.addView(createStatusSuggestionRow("No city match found. Check spelling or try nearby city name."))
+            return
+        }
+
+        val header = TextView(this).apply {
+            text = "Suggestions (Tap to set city & load forecast):"
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#A1A1AA"))
+            paint.isFakeBoldText = true
+            setPadding(4, 2, 0, 6)
+        }
+        container.addView(header)
+
+        list.forEachIndexed { index, candidate ->
+            val chip = TextView(this).apply {
+                val tag = if (index == 0) "★ Best Match • " else "• "
+                text = "$tag${candidate.displayLabel()}"
+                textSize = 12.5f
+                setTextColor(if (index == 0) Color.WHITE else Color.parseColor("#E5E5EA"))
+                background = createPillDrawable(if (index == 0) "#233A5A" else "#2C2C2E", 16f)
+                setPadding(18, 14, 18, 14)
                 layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply {
-                    leftMargin = 10
+                    bottomMargin = 6
                 }
                 setOnClickListener {
-                    prefs.edit().putString("manual_location_label", placeName).apply()
-                    locationStatusText?.text = "Location: $placeName (Pinned)"
-                    locationStatusText?.setTextColor(Color.parseColor("#30D158"))
-                    rebuildSavedPlacesChips(prefs)
-                    broadcastRefreshWeather()
-                    Toast.makeText(this@MainActivity, "Pinned location: $placeName", Toast.LENGTH_SHORT).show()
+                    selectCityCandidate(candidate)
                 }
             }
-            row.addView(placeChip)
+            container.addView(chip)
         }
-        box.addView(row)
+    }
+
+    private fun selectCityCandidate(candidate: CityCandidate) {
+        val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+        val shortName = candidate.shortLocationText()
+        prefs.edit()
+            .putBoolean("use_custom_city", true)
+            .putString("custom_city_name", shortName)
+            .putString("custom_city_lat", candidate.lat.toString())
+            .putString("custom_city_lon", candidate.lon.toString())
+            .putString("detected_location_label", shortName)
+            .putString("forced_weather", "")
+            .apply()
+
+        refreshLocationStatusUi(prefs)
+        broadcastRefreshWeather()
+        Toast.makeText(this, "Forecast synced for $shortName", Toast.LENGTH_SHORT).show()
     }
 
     override fun onResume() {
         super.onResume()
         try {
             val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
-            val pinned = prefs.getString("manual_location_label", "") ?: ""
-            val savedArea = prefs.getString("detected_location_label", "") ?: ""
-            if (pinned.isNotEmpty()) {
-                locationStatusText?.text = "Location: $pinned (Pinned)"
-            } else if (savedArea.isNotEmpty()) {
-                locationStatusText?.text = "Location: $savedArea"
-            }
-            rebuildSavedPlacesChips(prefs)
+            refreshLocationStatusUi(prefs)
             val granted = isNotificationListenerEnabled()
             notifAccessStatusText?.text = if (granted) {
                 "Notification Access: Granted"
@@ -936,6 +1266,12 @@ class MainActivity : AppCompatActivity() {
             )
         } catch (_: Exception) {
         }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        pendingSearchRunnable?.let { mainHandler.removeCallbacks(it) }
+        searchExecutor.shutdown()
     }
 
     private fun isNotificationListenerEnabled(): Boolean {
@@ -970,8 +1306,9 @@ class MainActivity : AppCompatActivity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         try {
+            val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
             if (requestCode == locationPermissionReqCode && hasLocationPermission()) {
-                locationStatusText?.text = "GPS: Detecting Area..."
+                refreshLocationStatusUi(prefs)
                 broadcastRefreshWeather()
             }
         } catch (_: Exception) {
