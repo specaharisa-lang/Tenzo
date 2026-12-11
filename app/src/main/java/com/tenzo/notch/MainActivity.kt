@@ -75,7 +75,7 @@ class MainActivity : AppCompatActivity() {
             setContentView(rootScrollView)
 
             val headerBadge = TextView(this).apply {
-                text = "TENZO OS • BUILD 8"
+                text = "TENZO OS • BUILD 9"
                 textSize = 11f
                 setTextColor(Color.parseColor("#30D158"))
                 paint.isFakeBoldText = true
@@ -93,7 +93,7 @@ class MainActivity : AppCompatActivity() {
             mainLayout.addView(titleView)
 
             val subtitleView = TextView(this).apply {
-                text = "iPhone Battery Care • 80% Limit • Edge Glow • Live Weather"
+                text = "Star Gazing • Heat Wave Alert • Realistic Sky • Live Weather"
                 textSize = 13f
                 setTextColor(Color.parseColor("#8E8E93"))
                 setPadding(4, 0, 0, 26)
@@ -116,7 +116,7 @@ class MainActivity : AppCompatActivity() {
                 paint.isFakeBoldText = true
             }
             val switchHint = TextView(this).apply {
-                text = "Tap notch on screen for hourly forecast, AQI & battery care"
+                text = "Tap notch on screen for hourly forecast, AQI, pressure & alerts"
                 textSize = 12f
                 setTextColor(Color.parseColor("#8E8E93"))
             }
@@ -181,7 +181,7 @@ class MainActivity : AppCompatActivity() {
             masterCard.addView(gpsRow)
             mainLayout.addView(masterCard)
 
-            mainLayout.addView(createSectionHeader("IPHONE BATTERY OPTIMIZATION & EDGE GLOW"))
+            mainLayout.addView(createSectionHeader("BATTERY OPTIMIZATION & EDGE GLOW"))
             val batteryCard = createIosCard()
 
             val glowRow = LinearLayout(this).apply {
@@ -250,7 +250,7 @@ class MainActivity : AppCompatActivity() {
             batteryCard.addView(createDivider())
 
             val limitTitle = TextView(this).apply {
-                text = "Charging Optimization Mode (iPhone Style)"
+                text = "Charging Optimization Mode"
                 textSize = 13.5f
                 setTextColor(Color.WHITE)
                 paint.isFakeBoldText = true
@@ -467,23 +467,30 @@ class MainActivity : AppCompatActivity() {
             }
             val weathers = arrayOf(
                 "Live GPS", "Sunny", "Partly Cloudy",
-                "Golden Hour", "Night Clear", "Clouds",
-                "Rain", "Thunder", "Snow",
-                "Drizzle", "Hail", "Fog",
-                "Mist", "Windy", "Dust"
+                "Golden Hour", "Night Clear", "Star Gazing",
+                "Clouds", "Rain", "Thunder",
+                "Snow", "Drizzle", "Hail",
+                "Fog", "Mist", "Windy",
+                "Dust", "Heat Wave"
             )
             weathers.forEach { weatherType ->
                 val isLiveBtn = weatherType == "Live GPS"
                 val isGoldenBtn = weatherType == "Golden Hour"
                 val isSunnyBtn = weatherType == "Sunny"
+                val isStarBtn = weatherType == "Star Gazing"
+                val isHeatBtn = weatherType == "Heat Wave"
                 val bgHex = when {
                     isLiveBtn -> "#0A84FF"
                     isGoldenBtn -> "#5C3D06"
                     isSunnyBtn -> "#4D3B00"
+                    isStarBtn -> "#1E2248"
+                    isHeatBtn -> "#5A1A14"
                     else -> "#2C2C2E"
                 }
                 val txtColor = when {
                     isGoldenBtn || isSunnyBtn -> Color.parseColor("#FFD60A")
+                    isStarBtn -> Color.parseColor("#A5C8FF")
+                    isHeatBtn -> Color.parseColor("#FF6961")
                     else -> Color.WHITE
                 }
                 val btn = Button(this).apply {
@@ -503,6 +510,8 @@ class MainActivity : AppCompatActivity() {
                                 "Golden Hour" -> "golden_hour"
                                 "Partly Cloudy" -> "partly_cloudy"
                                 "Night Clear" -> "night_clear"
+                                "Star Gazing" -> "star_gazing"
+                                "Heat Wave" -> "heat_wave"
                                 else -> weatherType.lowercase(Locale.US)
                             }
                             prefs.edit().putString("forced_weather", key).apply()
