@@ -1043,6 +1043,20 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         return if (overrideAge >= 0f) overrideAge.toDouble() else snapshot.moonAgeDays
     }
 
+    private fun moonAgeToLabel(age: Double): String {
+        val d = age.toInt()
+        return when {
+            age < 1.85 -> "Day $d • New"
+            age < 7.38 -> "Day $d • Crescent"
+            age < 9.23 -> "Day $d • 1st Qtr"
+            age < 14.77 -> "Day $d • Gibbous"
+            age < 16.61 -> "Day $d • Full"
+            age < 22.15 -> "Day $d • Waning Gib"
+            age < 23.99 -> "Day $d • Last Qtr"
+            else -> "Day $d • Waning"
+        }
+    }
+
     private fun isGoldenHourActive(): Boolean {
         val cond = activeWeatherCondition()
         return cond == "golden_hour" || (cond == "sunny" && snapshot.isGoldenHour)
@@ -1333,7 +1347,6 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         val cond = activeWeatherCondition()
         val golden = isGoldenHourActive()
         val heatWave = isHeatWaveActive()
-        val starGazing = isStarGazingActive()
 
         val cityPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
@@ -1393,7 +1406,11 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         canvas.drawText("$clockTag$baseCondName (${snapshot.cloudCoverPct}%)", pad, 74f, clockPaint)
         canvas.drawText(formatTemp(snapshot.tempC), w - pad, 76f, bigTempPaint)
 
-        val adviceLine = if (snapshot.alertBannerText.isNotEmpty()) snapshot.alertBannerText else "${snapshot.comfortNote} • ${snapshot.smartAdviceText}"
+        val adviceLine = if (snapshot.alertBannerText.isNotEmpty()) {
+            snapshot.alertBannerText
+        } else {
+            "${snapshot.comfortNote} • ${snapshot.smartAdviceText}"
+        }
         val advicePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = if (snapshot.alertBannerText.isNotEmpty()) Color.parseColor("#FF6961") else Color.parseColor("#FFD60A")
             textSize = 18.5f
@@ -1631,10 +1648,6 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         }
     }
 
-    /**
-     * Phase-accurate, bright glowing moon with rich maria patches and realistic craters
-     * matching the real moon age (1-day crescent, 2-day crescent, quarter, gibbous, full).
-     */
     private fun drawRealisticMoon(canvas: Canvas, mx: Float, my: Float, radius: Float) {
         val moonAge = effectiveMoonAgeDays().coerceIn(0.0, 29.53)
         val synodic = 29.53058867
@@ -1646,7 +1659,6 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         val floatY = my + sin(animPhase * 1.1f) * 1.6f
         val r = radius * 1.12f
 
-        // Bright multi-layered outer lunar glow
         val outerGlowRadius = r * (2.55f + illumination * 0.55f) * glowPulse
         val outerGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = RadialGradient(
@@ -1671,7 +1683,6 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         }
         canvas.clipPath(moonClip)
 
-        // Luminous lunar surface gradient
         val discPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = RadialGradient(
                 mx - r * 0.24f,
@@ -1689,7 +1700,6 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         }
         canvas.drawCircle(mx, floatY, r, discPaint)
 
-        // Realistic dark grey lunar maria (seas)
         val mariaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.argb(122, 128, 136, 150)
         }
@@ -1698,7 +1708,6 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         canvas.drawCircle(mx + r * 0.24f, floatY + r * 0.14f, r * 0.26f, mariaPaint)
         canvas.drawCircle(mx - r * 0.14f, floatY + r * 0.28f, r * 0.21f, mariaPaint)
 
-        // Detailed craters (gadday) with inner shadow and bright sunward rim
         val craterFloor = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(158, 104, 112, 126) }
         val craterWall = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(132, 124, 132, 146) }
         val craterRim = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(165, 255, 255, 255) }
@@ -1722,7 +1731,6 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             canvas.drawCircle(cx - cr * 0.10f, cy - cr * 0.08f, cr * 0.78f, craterFloor)
         }
 
-        // Phase shadow overlay so 1-day, 2-day, quarter, gibbous & full match real moon age
         if (illumination < 0.96f) {
             val shadowAmount = (1.0f - illumination).coerceIn(0.0f, 1.0f)
             val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1730,17 +1738,14 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                 style = Paint.Style.FILL
             }
             if (isWaxing) {
-                // Darken left side, keep right crescent/lit side bright
                 val litWidth = r * 2.0f * illumination
                 val darkRightEdge = (mx + r) - litWidth
                 canvas.drawRect(mx - r - 2f, floatY - r - 2f, darkRightEdge, floatY + r + 2f, shadowPaint)
             } else {
-                // Darken right side, keep left waning side bright
                 val litWidth = r * 2.0f * illumination
                 val darkLeftEdge = (mx - r) + litWidth
                 canvas.drawRect(darkLeftEdge, floatY - r - 2f, mx + r + 2f, floatY + r + 2f, shadowPaint)
             }
-            // Soft terminator blend
             val terminatorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.argb((95 * shadowAmount).toInt().coerceIn(20, 120), 28, 38, 58)
             }
@@ -1750,7 +1755,6 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
 
         canvas.restore()
 
-        // Crisp luminous rim around the visible moon
         val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.argb((130 + (illumination * 105).toInt()).coerceIn(90, 240), 235, 245, 255)
             style = Paint.Style.STROKE
