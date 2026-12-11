@@ -3,6 +3,7 @@ package com.tenzo.notch
 import android.Manifest
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -16,12 +17,14 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.text.TextUtils
 import android.util.AttributeSet
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.widget.Button
+import android.widget.EditText
 import android.widget.GridLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -48,6 +51,7 @@ class MainActivity : AppCompatActivity() {
     private var topMarginValText: TextView? = null
     private var offsetXValText: TextView? = null
     private var locationStatusText: TextView? = null
+    private var notifAccessStatusText: TextView? = null
 
     private val styleButtons = ArrayList<TextView>()
     private val presetButtons = ArrayList<TextView>()
@@ -75,7 +79,7 @@ class MainActivity : AppCompatActivity() {
             setContentView(rootScrollView)
 
             val headerBadge = TextView(this).apply {
-                text = "TENZO OS • BUILD 8"
+                text = "TENZO OS • BUILD 9"
                 textSize = 11f
                 setTextColor(Color.parseColor("#30D158"))
                 paint.isFakeBoldText = true
@@ -93,8 +97,8 @@ class MainActivity : AppCompatActivity() {
             mainLayout.addView(titleView)
 
             val subtitleView = TextView(this).apply {
-                text = "iPhone Battery Care • 80% Limit • Edge Glow • Live Weather"
-                textSize = 13f
+                text = "Media Pill • Call/Timer • Smart Peek • Battery Care • Screen-Off Guard"
+                textSize = 12.5f
                 setTextColor(Color.parseColor("#8E8E93"))
                 setPadding(4, 0, 0, 26)
             }
@@ -116,7 +120,7 @@ class MainActivity : AppCompatActivity() {
                 paint.isFakeBoldText = true
             }
             val switchHint = TextView(this).apply {
-                text = "Tap notch on screen for hourly forecast, AQI & battery care"
+                text = "Tap notch for media controls, live activity, weather & AQI"
                 textSize = 12f
                 setTextColor(Color.parseColor("#8E8E93"))
             }
@@ -180,6 +184,257 @@ class MainActivity : AppCompatActivity() {
             gpsRow.addView(syncGpsBtn)
             masterCard.addView(gpsRow)
             mainLayout.addView(masterCard)
+
+            // Feature 1, 2 & 3: Live Media, Call/Timer & Smart Notification Peek
+            mainLayout.addView(createSectionHeader("LIVE MEDIA, CALL/TIMER & SMART PEEK"))
+            val liveCard = createIosCard()
+
+            val mediaRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val mediaCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
+            }
+            mediaCol.addView(TextView(this).apply {
+                text = "Live Music / Media Pill"
+                textSize = 15f
+                setTextColor(Color.WHITE)
+                paint.isFakeBoldText = true
+            })
+            mediaCol.addView(TextView(this).apply {
+                text = "Shows active track + Prev / Play-Pause / Next controls"
+                textSize = 11.5f
+                setTextColor(Color.parseColor("#8E8E93"))
+            })
+            val mediaToggle = IosToggleSwitch(this).apply {
+                isChecked = prefs.getBoolean("media_pill_enabled", true)
+                setOnCheckedChangeListener { enabled ->
+                    prefs.edit().putBoolean("media_pill_enabled", enabled).apply()
+                    broadcastUpdate()
+                }
+            }
+            mediaRow.addView(mediaCol)
+            mediaRow.addView(mediaToggle)
+            liveCard.addView(mediaRow)
+
+            liveCard.addView(createDivider())
+
+            val callRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, 12, 0, 0)
+            }
+            val callCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
+            }
+            callCol.addView(TextView(this).apply {
+                text = "Call & Timer Live Activity"
+                textSize = 15f
+                setTextColor(Color.WHITE)
+                paint.isFakeBoldText = true
+            })
+            callCol.addView(TextView(this).apply {
+                text = "Displays active call / charging / timer badge in island"
+                textSize = 11.5f
+                setTextColor(Color.parseColor("#8E8E93"))
+            })
+            val callToggle = IosToggleSwitch(this).apply {
+                isChecked = prefs.getBoolean("live_activity_enabled", true)
+                setOnCheckedChangeListener { enabled ->
+                    prefs.edit().putBoolean("live_activity_enabled", enabled).apply()
+                    broadcastUpdate()
+                }
+            }
+            callRow.addView(callCol)
+            callRow.addView(callToggle)
+            liveCard.addView(callRow)
+
+            liveCard.addView(createDivider())
+
+            val peekRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, 12, 0, 0)
+            }
+            val peekCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
+            }
+            peekCol.addView(TextView(this).apply {
+                text = "Smart Notification Peek"
+                textSize = 15f
+                setTextColor(Color.WHITE)
+                paint.isFakeBoldText = true
+            })
+            val peekStatusTv = TextView(this).apply {
+                text = if (isNotificationListenerEnabled()) {
+                    "Notification Access: Granted"
+                } else {
+                    "Notification Access: Tap Grant to enable"
+                }
+                textSize = 11.5f
+                setTextColor(
+                    if (isNotificationListenerEnabled()) Color.parseColor("#30D158")
+                    else Color.parseColor("#FF9F0A")
+                )
+            }
+            notifAccessStatusText = peekStatusTv
+            peekCol.addView(peekStatusTv)
+
+            val peekRightCol = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val grantBtn = TextView(this).apply {
+                text = "Access"
+                textSize = 12f
+                setTextColor(Color.WHITE)
+                background = createPillDrawable("#0A84FF", 15f)
+                setPadding(18, 12, 18, 12)
+                paint.isFakeBoldText = true
+                setOnClickListener {
+                    try {
+                        startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            val peekToggle = IosToggleSwitch(this).apply {
+                isChecked = prefs.getBoolean("smart_peek_enabled", true)
+                setOnCheckedChangeListener { enabled ->
+                    prefs.edit().putBoolean("smart_peek_enabled", enabled).apply()
+                    broadcastUpdate()
+                }
+            }
+            peekRightCol.addView(grantBtn)
+            peekRightCol.addView(View(this@MainActivity).apply {
+                layoutParams = LinearLayout.LayoutParams(14, 1)
+            })
+            peekRightCol.addView(peekToggle)
+
+            peekRow.addView(peekCol)
+            peekRow.addView(peekRightCol)
+            liveCard.addView(peekRow)
+
+            val filterLabel = TextView(this).apply {
+                text = "Allowed Peek Apps (package keywords, comma-separated; blank = all)"
+                textSize = 12f
+                setTextColor(Color.parseColor("#8E8E93"))
+                setPadding(0, 14, 0, 6)
+            }
+            liveCard.addView(filterLabel)
+
+            val filterInput = EditText(this).apply {
+                setText(prefs.getString("peek_allowed_apps", "") ?: "")
+                hint = "e.g. whatsapp, gmail, messages"
+                setTextColor(Color.WHITE)
+                setHintTextColor(Color.parseColor("#636366"))
+                textSize = 13f
+                background = createPillDrawable("#2C2C2E", 16f)
+                setPadding(20, 14, 20, 14)
+            }
+            liveCard.addView(filterInput)
+
+            val saveFilterBtn = TextView(this).apply {
+                text = "Save Peek App Filter"
+                textSize = 12.5f
+                setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+                background = createPillDrawable("#2C2C2E", 16f)
+                setPadding(18, 14, 18, 14)
+                paint.isFakeBoldText = true
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    topMargin = 10
+                }
+                setOnClickListener {
+                    val cleaned = filterInput.text.toString().trim()
+                    prefs.edit().putString("peek_allowed_apps", cleaned).apply()
+                    broadcastUpdate()
+                    Toast.makeText(
+                        this@MainActivity,
+                        if (cleaned.isEmpty()) "Peek enabled for all apps" else "Saved peek filter: $cleaned",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+            liveCard.addView(saveFilterBtn)
+
+            mainLayout.addView(liveCard)
+
+            // Feature 4 & 5: Touch / Screen Compatibility & Battery / Thermal Guards
+            mainLayout.addView(createSectionHeader("SCREEN COMPATIBILITY & BATTERY GUARD"))
+            val guardCard = createIosCard()
+
+            val screenGuardRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val screenGuardCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
+            }
+            screenGuardCol.addView(TextView(this).apply {
+                text = "Pause Animation When Screen Off"
+                textSize = 15f
+                setTextColor(Color.WHITE)
+                paint.isFakeBoldText = true
+            })
+            screenGuardCol.addView(TextView(this).apply {
+                text = "Stops animator loop when display turns off to save battery & heat"
+                textSize = 11.5f
+                setTextColor(Color.parseColor("#8E8E93"))
+            })
+            val screenGuardToggle = IosToggleSwitch(this).apply {
+                isChecked = prefs.getBoolean("pause_when_screen_off", true)
+                setOnCheckedChangeListener { enabled ->
+                    prefs.edit().putBoolean("pause_when_screen_off", enabled).apply()
+                    broadcastUpdate()
+                }
+            }
+            screenGuardRow.addView(screenGuardCol)
+            screenGuardRow.addView(screenGuardToggle)
+            guardCard.addView(screenGuardRow)
+
+            guardCard.addView(createDivider())
+
+            val landscapeRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, 12, 0, 0)
+            }
+            val landscapeCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
+            }
+            landscapeCol.addView(TextView(this).apply {
+                text = "Auto-Hide in Landscape Mode"
+                textSize = 15f
+                setTextColor(Color.WHITE)
+                paint.isFakeBoldText = true
+            })
+            landscapeCol.addView(TextView(this).apply {
+                text = "Prevents overlap during landscape videos or gaming"
+                textSize = 11.5f
+                setTextColor(Color.parseColor("#8E8E93"))
+            })
+            val landscapeToggle = IosToggleSwitch(this).apply {
+                isChecked = prefs.getBoolean("hide_in_landscape", true)
+                setOnCheckedChangeListener { enabled ->
+                    prefs.edit().putBoolean("hide_in_landscape", enabled).apply()
+                    broadcastUpdate()
+                }
+            }
+            landscapeRow.addView(landscapeCol)
+            landscapeRow.addView(landscapeToggle)
+            guardCard.addView(landscapeRow)
+
+            mainLayout.addView(guardCard)
 
             mainLayout.addView(createSectionHeader("IPHONE BATTERY OPTIMIZATION & EDGE GLOW"))
             val batteryCard = createIosCard()
@@ -534,7 +789,27 @@ class MainActivity : AppCompatActivity() {
             if (savedArea.isNotEmpty()) {
                 locationStatusText?.text = "Location: $savedArea"
             }
+            val granted = isNotificationListenerEnabled()
+            notifAccessStatusText?.text = if (granted) {
+                "Notification Access: Granted"
+            } else {
+                "Notification Access: Tap Access to enable"
+            }
+            notifAccessStatusText?.setTextColor(
+                if (granted) Color.parseColor("#30D158") else Color.parseColor("#FF9F0A")
+            )
         } catch (_: Exception) {
+        }
+    }
+
+    private fun isNotificationListenerEnabled(): Boolean {
+        return try {
+            val flat = Settings.Secure.getString(contentResolver, "enabled_notification_listeners")
+            if (TextUtils.isEmpty(flat)) return false
+            val target = ComponentName(this, NotchNotificationListenerService::class.java).flattenToString()
+            flat.split(":").any { it.equals(target, ignoreCase = true) }
+        } catch (_: Exception) {
+            false
         }
     }
 
