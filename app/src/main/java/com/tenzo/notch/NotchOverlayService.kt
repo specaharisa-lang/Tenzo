@@ -35,7 +35,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
-import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
@@ -824,21 +824,26 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
     private var battery = BatteryTelemetry()
 
     private val clearSurfacePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(152, 12, 17, 26)
+        color = Color.argb(168, 10, 15, 24)
         style = Paint.Style.FILL
     }
     private val expandedClearCardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(235, 11, 16, 25)
+        color = Color.argb(242, 10, 15, 24)
         style = Paint.Style.FILL
     }
     private val earpieceSlotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(150, 34, 38, 48)
+        color = Color.argb(165, 36, 42, 54)
         style = Paint.Style.FILL
     }
     private val borderOutlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(150, 255, 255, 255)
+        color = Color.argb(175, 255, 255, 255)
         style = Paint.Style.STROKE
-        strokeWidth = 1.7f
+        strokeWidth = 1.8f
+    }
+    private val innerRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(55, 190, 220, 255)
+        style = Paint.Style.STROKE
+        strokeWidth = 1.0f
     }
     private val batteryEdgeGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -955,12 +960,12 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
 
     private fun initStarField() {
         starField.clear()
-        for (i in 0 until 24) {
+        for (i in 0 until 26) {
             starField.add(
                 StarNode(
-                    xRatio = Random.nextFloat() * 0.84f + 0.08f,
-                    yRatio = Random.nextFloat() * 0.72f + 0.14f,
-                    radius = 1.1f + Random.nextFloat() * 1.9f,
+                    xRatio = Random.nextFloat() * 0.86f + 0.07f,
+                    yRatio = Random.nextFloat() * 0.76f + 0.12f,
+                    radius = 1.05f + Random.nextFloat() * 1.85f,
                     phase = Random.nextFloat() * 6.28f,
                     speed = 1.6f + Random.nextFloat() * 2.4f
                 )
@@ -1149,8 +1154,8 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             expandAnimator?.cancel()
             val target = if (isExpanded) 1f else 0f
             expandAnimator = ValueAnimator.ofFloat(expandAnimProgress, target).apply {
-                duration = 230
-                interpolator = DecelerateInterpolator()
+                duration = 280
+                interpolator = OvershootInterpolator(0.55f)
                 addUpdateListener {
                     expandAnimProgress = it.animatedValue as Float
                     requestLayout()
@@ -1263,8 +1268,8 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             golden -> Color.argb(135, 255, 158, 16)
             cond == "sunny" -> Color.argb(115, 255, 210, 12)
             cond == "partly_cloudy" -> Color.argb(115, 64, 156, 255)
-            cond == "star_gazing" -> Color.argb(145, 32, 52, 118)
-            cond == "night_clear" -> Color.argb(130, 42, 68, 138)
+            cond == "star_gazing" -> Color.argb(150, 28, 48, 114)
+            cond == "night_clear" -> Color.argb(135, 36, 62, 132)
             cond == "clouds" -> Color.argb(115, 118, 136, 162)
             cond == "rain" || cond == "drizzle" -> Color.argb(125, 42, 128, 214)
             cond == "thunder" -> Color.argb(140, 88, 54, 148)
@@ -1294,19 +1299,23 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             rect.left,
             rect.top,
             rect.left,
-            rect.top + rect.height() * 0.36f,
+            rect.top + rect.height() * 0.42f,
             intArrayOf(
-                Color.argb(54, 255, 255, 255),
+                Color.argb(66, 255, 255, 255),
+                Color.argb(18, 210, 232, 255),
                 Color.TRANSPARENT
             ),
-            floatArrayOf(0f, 1.0f),
+            floatArrayOf(0f, 0.55f, 1.0f),
             Shader.TileMode.CLAMP
         )
         val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = topSheen }
         if (isClassicNotch) {
-            canvas.drawRect(rect.left, rect.top, rect.right, rect.top + rect.height() * 0.36f, sheenPaint)
+            canvas.drawRect(rect.left, rect.top, rect.right, rect.top + rect.height() * 0.42f, sheenPaint)
         } else {
             canvas.drawRoundRect(rect, radius, radius, sheenPaint)
+            val insetRect = RectF(rect.left + 2f, rect.top + 2f, rect.right - 2f, rect.bottom - 2f)
+            val innerR = (radius - 2f).coerceAtLeast(0f)
+            canvas.drawRoundRect(insetRect, innerR, innerR, innerRimPaint)
         }
     }
 
@@ -1659,16 +1668,16 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         val floatY = my + sin(animPhase * 1.1f) * 1.6f
         val r = radius * 1.12f
 
-        val outerGlowRadius = r * (2.55f + illumination * 0.55f) * glowPulse
+        val outerGlowRadius = r * (2.6f + illumination * 0.55f) * glowPulse
         val outerGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = RadialGradient(
                 mx,
                 floatY,
                 outerGlowRadius,
                 intArrayOf(
-                    Color.argb((175 + (illumination * 65).toInt()).coerceIn(0, 245), 240, 248, 255),
-                    Color.argb((105 + (illumination * 45).toInt()).coerceIn(0, 175), 175, 210, 255),
-                    Color.argb(48, 120, 165, 235),
+                    Color.argb((180 + (illumination * 65).toInt()).coerceIn(0, 248), 242, 250, 255),
+                    Color.argb((110 + (illumination * 45).toInt()).coerceIn(0, 180), 178, 214, 255),
+                    Color.argb(52, 124, 170, 240),
                     Color.TRANSPARENT
                 ),
                 floatArrayOf(0f, 0.34f, 0.68f, 1f),
@@ -1685,14 +1694,14 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
 
         val discPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = RadialGradient(
-                mx - r * 0.24f,
-                floatY - r * 0.24f,
-                r * 1.25f,
+                mx - r * 0.26f,
+                floatY - r * 0.26f,
+                r * 1.28f,
                 intArrayOf(
                     Color.parseColor("#FFFFFF"),
-                    Color.parseColor("#E6ECF5"),
-                    Color.parseColor("#C5CEDB"),
-                    Color.parseColor("#9AA6B8")
+                    Color.parseColor("#E8EEF6"),
+                    Color.parseColor("#C8D1DE"),
+                    Color.parseColor("#9DA9BA")
                 ),
                 floatArrayOf(0f, 0.42f, 0.78f, 1f),
                 Shader.TileMode.CLAMP
@@ -1701,34 +1710,65 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         canvas.drawCircle(mx, floatY, r, discPaint)
 
         val mariaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(122, 128, 136, 150)
+            color = Color.argb(108, 126, 136, 152)
         }
-        canvas.drawCircle(mx - r * 0.24f, floatY - r * 0.12f, r * 0.30f, mariaPaint)
-        canvas.drawCircle(mx - r * 0.05f, floatY - r * 0.28f, r * 0.22f, mariaPaint)
-        canvas.drawCircle(mx + r * 0.24f, floatY + r * 0.14f, r * 0.26f, mariaPaint)
-        canvas.drawCircle(mx - r * 0.14f, floatY + r * 0.28f, r * 0.21f, mariaPaint)
+        canvas.drawCircle(mx - r * 0.42f, floatY - r * 0.22f, r * 0.24f, mariaPaint)
+        canvas.drawCircle(mx + r * 0.38f, floatY - r * 0.32f, r * 0.20f, mariaPaint)
+        canvas.drawCircle(mx + r * 0.44f, floatY + r * 0.28f, r * 0.23f, mariaPaint)
+        canvas.drawCircle(mx - r * 0.36f, floatY + r * 0.38f, r * 0.19f, mariaPaint)
+        canvas.drawCircle(mx + r * 0.04f, floatY + r * 0.44f, r * 0.17f, mariaPaint)
 
-        val craterFloor = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(158, 104, 112, 126) }
-        val craterWall = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(132, 124, 132, 146) }
-        val craterRim = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(165, 255, 255, 255) }
-
+        // Well-spaced realistic craters across the entire lunar disc (no clumping in center)
+        // Format: [xRatio, yRatio, radiusRatio, angleOffset]
         val craters = arrayOf(
-            floatArrayOf(-0.34f, -0.18f, 0.21f),
-            floatArrayOf(-0.12f, 0.04f, 0.15f),
-            floatArrayOf(0.18f, -0.26f, 0.17f),
-            floatArrayOf(0.28f, 0.18f, 0.19f),
-            floatArrayOf(-0.04f, 0.34f, 0.14f),
-            floatArrayOf(0.36f, -0.06f, 0.11f),
-            floatArrayOf(-0.28f, 0.22f, 0.12f),
-            floatArrayOf(0.05f, -0.06f, 0.09f)
+            floatArrayOf(-0.56f, -0.34f, 0.14f, 0.3f),
+            floatArrayOf(-0.18f, -0.58f, 0.13f, 1.1f),
+            floatArrayOf(0.26f, -0.54f, 0.15f, 2.0f),
+            floatArrayOf(0.60f, -0.22f, 0.14f, 2.8f),
+            floatArrayOf(-0.62f, 0.14f, 0.15f, 0.7f),
+            floatArrayOf(-0.28f, 0.22f, 0.16f, 1.7f),
+            floatArrayOf(0.14f, -0.14f, 0.13f, 2.4f),
+            floatArrayOf(0.48f, 0.24f, 0.15f, 3.2f),
+            floatArrayOf(-0.38f, 0.54f, 0.12f, 4.1f),
+            floatArrayOf(0.08f, 0.56f, 0.14f, 4.8f),
+            floatArrayOf(0.42f, 0.52f, 0.11f, 5.5f)
         )
+
+        val floorPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val wallPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val rimPaintLight = Paint(Paint.ANTI_ALIAS_FLAG)
+
         craters.forEach { c ->
             val cx = mx + r * c[0]
             val cy = floatY + r * c[1]
             val cr = r * c[2]
-            canvas.drawCircle(cx + cr * 0.14f, cy + cr * 0.12f, cr * 1.06f, craterRim)
-            canvas.drawCircle(cx, cy, cr, craterWall)
-            canvas.drawCircle(cx - cr * 0.10f, cy - cr * 0.08f, cr * 0.78f, craterFloor)
+
+            // Bright sunlit rim opposite to light source (top-left light -> bottom-right bright rim)
+            rimPaintLight.color = Color.argb(175, 255, 255, 255)
+            canvas.drawCircle(cx + cr * 0.16f, cy + cr * 0.16f, cr * 1.05f, rimPaintLight)
+
+            // Sloped crater wall with radial shading
+            wallPaint.shader = RadialGradient(
+                cx - cr * 0.15f,
+                cy - cr * 0.15f,
+                cr * 1.1f,
+                intArrayOf(
+                    Color.argb(120, 142, 150, 164),
+                    Color.argb(165, 106, 115, 130)
+                ),
+                floatArrayOf(0.2f, 1.0f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(cx, cy, cr, wallPaint)
+            wallPaint.shader = null
+
+            // Deep shadowed crater bowl shifted slightly toward top-left light
+            floorPaint.color = Color.argb(182, 86, 95, 110)
+            canvas.drawCircle(cx - cr * 0.09f, cy - cr * 0.09f, cr * 0.74f, floorPaint)
+
+            // Tiny inner highlight speck on crater floor
+            rimPaintLight.color = Color.argb(95, 235, 242, 252)
+            canvas.drawCircle(cx + cr * 0.22f, cy + cr * 0.22f, cr * 0.22f, rimPaintLight)
         }
 
         if (illumination < 0.96f) {
@@ -1755,12 +1795,12 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
 
         canvas.restore()
 
-        val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb((130 + (illumination * 105).toInt()).coerceIn(90, 240), 235, 245, 255)
+        val outerRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb((140 + (illumination * 105).toInt()).coerceIn(95, 245), 238, 247, 255)
             style = Paint.Style.STROKE
-            strokeWidth = 1.5f
+            strokeWidth = 1.6f
         }
-        canvas.drawCircle(mx, floatY, r, rimPaint)
+        canvas.drawCircle(mx, floatY, r, outerRimPaint)
     }
 
     private fun drawFlowingWind(canvas: Canvas, rect: RectF) {
