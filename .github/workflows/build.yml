@@ -20,19 +20,18 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
+          cache: 'gradle'
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
+      - name: Grant execute permission to Gradle Wrapper
+        run: chmod +x gradlew
 
-      - name: Build Debug APK
-        run: gradle assembleDebug --stacktrace
+      - name: Assemble Debug APK
+        run: ./gradlew assembleDebug --stacktrace
 
-      - name: Upload Tenzo Build 10 APK
+      - name: Upload Build 11 APK
         uses: actions/upload-artifact@v4
         with:
-          name: Tenzo-Build-10-APK
+          name: Tenzo-Build-11-APK
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
