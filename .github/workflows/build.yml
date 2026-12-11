@@ -36,9 +36,3 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
-```[span_2](start_span)[span_2](end_span)
-
-**Tareeqa 2 (Agar aap `./gradlew` hi chalana chahte hain):**
-To repo ke root mein `gradlew` script aur `gradle/wrapper/gradle-wrapper.jar` + `gradle/wrapper/gradle-wrapper.properties` files add karni hongi, aur agar permission ka masla aaye to `chmod +x gradlew` chalana hoga. Lekin `gradle/actions/setup-gradle@v4` ke saath **Tareeqa 1** (`gradle assembleDebug --stacktrace`) direct kaam kar jata hai[span_3](start_span)[span_3](end_span).
-
-Kya aap `.github/workflows/build.yml` ko isi tarah update karke run karna chahte hain, ya kisi aur file mein bhi red cross aa raha hai?
