@@ -19,7 +19,9 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.text.Editable
 import android.text.TextUtils
+import android.text.TextWatcher
 import android.util.AttributeSet
 import android.view.Gravity
 import android.view.MotionEvent
@@ -228,7 +230,6 @@ class MainActivity : AppCompatActivity() {
 
             mainLayout.addView(masterCard)
 
-            // Smart City Search & Forecast Card
             mainLayout.addView(createSectionHeader("SMART WORLDWIDE CITY SEARCH & FORECAST"))
             val citySearchCard = createIosCard()
 
@@ -1010,7 +1011,6 @@ class MainActivity : AppCompatActivity() {
         val norm = normalizeQuery(clean)
         if (norm.length >= 2) variants.add(norm)
 
-        // Common typo/spelling repairs (missing vowels or swapped adjacent characters)
         if (norm.length >= 4) {
             for (i in 0 until norm.length - 1) {
                 val chars = norm.toCharArray()
@@ -1026,7 +1026,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Known popular city typo hints for fast suggestions
         val typoHints = mapOf(
             "karchi" to "Karachi",
             "krachi" to "Karachi",
