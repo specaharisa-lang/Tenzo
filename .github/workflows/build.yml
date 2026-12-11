@@ -26,12 +26,16 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Build Debug APK with Gradle
-        run: gradle assembleDebug --stacktrace
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
 
-      - name: Upload Tenzo Build 8 Artifact
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Upload Tenzo Build 9 APK
         uses: actions/upload-artifact@v4
         with:
-          name: Tenzo-Build-8-APK
+          name: Tenzo-Build-9-APK
           path: app/build/outputs/apk/debug/app-debug.apk
-          retention-days: 14
+          if-no-files-found: error
+          retention-days: 30
