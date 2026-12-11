@@ -2,1263 +2,751 @@ package com.tenzo.notch
 
 import android.Manifest
 import android.animation.ValueAnimator
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
-import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
-import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
-import android.graphics.PorterDuff
-import android.graphics.PorterDuffXfermode
 import android.graphics.RadialGradient
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
 import android.location.Geocoder
 import android.location.Location
+import android.location.LocationListener
 import android.location.LocationManager
-import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.BatteryManager
 import android.os.Build
-import android.os.Handler
+import android.os.Bundle
 import android.os.IBinder
 import android.os.Looper
-import android.os.PowerManager
-import android.provider.Settings
+import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.telephony.PhoneStateListener
+import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
 import android.view.Gravity
-import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
-import android.view.animation.AccelerateDecelerateInterpolator
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import java.net.HttpURLConnection
-import java.net.URL
-import java.util.Calendar
-import java.util.Locale
-import kotlin.math.PI
-import kotlin.math.abs
-import kotlin.math.cos
-import kotlin.math.max
-import kotlin.math.min
-import kotlin.math.sin
-import kotlin.random.Random
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.coroutines.resume
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.random.Random
 
-class NotchNotificationListenerService : NotificationListenerService() {
-    override fun onNotificationPosted(sbn: StatusBarNotification?) {
-        super.onNotificationPosted(sbn)
-        sbn ?: return
-        try {
-            val pkg = sbn.packageName ?: return
-            if (pkg == applicationContext.packageName) return
-            val extras = sbn.notification?.extras
-            val title = extras?.getCharSequence("android.title")?.toString()?.trim().orEmpty()
-            val text = extras?.getCharSequence("android.text")?.toString()?.trim().orEmpty()
-            val summary = when {
-                title.isNotEmpty() && text.isNotEmpty() -> "$title: $text"
-                title.isNotEmpty() -> title
-                text.isNotEmpty() -> text
-                else -> "New alert from ${pkg.substringAfterLast('.')}"
-            }
-            NotchOverlayService.latestPeekPackage = pkg
-            NotchOverlayService.latestPeekSummary = summary.take(80)
-            NotchOverlayService.latestPeekTimestampMs = System.currentTimeMillis()
-        } catch (_: Exception) {
-        }
-    }
-}
+data class HourlySlot(
+    val hourLabel: String,
+    val tempC: Double,
+    val condition: String,
+    val precipProb: Int
+)
+
+data class WeatherSnapshot(
+    val areaAndCity: String,
+    val condition: String,
+    val tempC: Double,
+    val feelsLikeC: Double,
+    val highC: Double,
+    val lowC: Double,
+    val humidity: Int,
+    val windKmh: Double,
+    val uvIndex: Double,
+    val precipChance: Int,
+    val aqiUs: Int,
+    val isDay: Boolean,
+    val isGoldenHour: Boolean,
+    val hourly: List<HourlySlot>
+)
+
+data class BatteryTelemetry(
+    val percentage: Int = 100,
+    val isCharging: Boolean = false
+)
+
+data class MediaState(
+    val active: Boolean = false,
+    val isPlaying: Boolean = false,
+    val title: String = "",
+    val artist: String = "",
+    val album: String = "",
+    val packageName: String = "",
+    val appLabel: String = "",
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val playbackSpeed: Float = 1.0f,
+    val syncedAtElapsedMs: Long = 0L,
+    val artwork: Bitmap? = null,
+    val appIcon: Bitmap? = null
+)
+
+data class PeekAlert(
+    val packageName: String,
+    val appLabel: String,
+    val title: String,
+    val text: String,
+    val expiresAtMs: Long
+)
 
 class NotchOverlayService : Service() {
 
-    companion object {
-        const val ACTION_REFRESH_SETTINGS = "com.tenzo.notch.action.REFRESH_SETTINGS"
-        const val ACTION_SET_WEATHER_MODE = "com.tenzo.notch.action.SET_WEATHER_MODE"
-        const val ACTION_FORCE_WEATHER_SYNC = "com.tenzo.notch.action.FORCE_WEATHER_SYNC"
-        const val EXTRA_WEATHER_MODE = "extra_weather_mode"
+    private var windowManager: WindowManager? = null
+    private var overlayView: AnimatedNotchWeatherView? = null
+    private var windowParams: WindowManager.LayoutParams? = null
+    private val scope = CoroutineScope(Dispatchers.Main + Job())
+    private var isReceiverRegistered = false
+    private var callStartTimeMs: Long? = null
+    private var activeCallState: Int = TelephonyManager.CALL_STATE_IDLE
+    private val appIconCache = HashMap<String, Bitmap?>()
 
-        private const val CHANNEL_ID = "tenzo_overlay_channel"
-        private const val NOTIFICATION_ID = 1001
-
-        @Volatile var latestPeekPackage: String = ""
-        @Volatile var latestPeekSummary: String = ""
-        @Volatile var latestPeekTimestampMs: Long = 0L
+    @Suppress("DEPRECATION")
+    private val legacyPhoneListener = object : PhoneStateListener() {
+        override fun onCallStateChanged(state: Int, phoneNumber: String?) {
+            handleCallStateChange(state)
+        }
     }
 
-    private lateinit var windowManager: WindowManager
-    private lateinit var prefs: SharedPreferences
-    private var overlayView: AnimatedNotchWeatherView? = null
-    private var layoutParams: WindowManager.LayoutParams? = null
-
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private var weatherPollJob: Job? = null
-    private val mainHandler = Handler(Looper.getMainLooper())
-
-    private var isExpanded = false
-    private var expandProgress = 0f
-    private var expandAnimator: ValueAnimator? = null
-
-    private var isScreenInteractive = true
-    private var isLandscape = false
-
-    private var batteryPct = 85
-    private var isCharging = false
-    private var chargeLimitMode = "optimized"
-    private var batteryEdgeGlowEnabled = true
-    private var optimizedChargingEnabled = true
-
-    private var featureMediaPill = true
-    private var featureCallTimerActivity = true
-    private var featureSmartNotifPeek = true
-    private var pauseWhenScreenOff = true
-    private var autoHideLandscape = true
-    private var smartPeekAllowedApps = ""
-
-    private var mediaTitle = ""
-    private var mediaArtist = ""
-    private var mediaAlbum = ""
-    private var mediaPackage = ""
-    private var mediaAppShortTag = ""
-    private var mediaArtworkBitmap: Bitmap? = null
-    private var mediaPlaying = false
-    private var activeMediaController: MediaController? = null
-    private var callOrActivityLabel = ""
-
-    private var currentWeatherCode = 0
-    private var currentTempC = 28.0
-    private var currentHighC = 31.0
-    private var currentLowC = 21.0
-    private var currentHumidity = 58
-    private var currentWindKmh = 14.0
-    private var currentUsAqi = 64
-    private var currentLocationName = "North Karachi, Karachi"
-    private var useFahrenheit = false
-    private var weatherOverrideMode = "auto"
-    private var hourlyTempsC = List(6) { 28.0 }
-    private var hourlyCodes = List(6) { 0 }
-    private var hourlyLabels = listOf("Now", "+1h", "+2h", "+3h", "+4h", "+5h")
-
-    private val systemStateReceiver = object : BroadcastReceiver() {
+    private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            intent ?: return
-            when (intent.action) {
-                Intent.ACTION_SCREEN_OFF -> {
-                    isScreenInteractive = false
-                    overlayView?.setScreenActive(!pauseWhenScreenOff)
+            try {
+                when (intent?.action) {
+                    Intent.ACTION_BATTERY_CHANGED -> {
+                        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+                        val pct = if (level >= 0 && scale > 0) {
+                            ((level * 100f) / scale).toInt().coerceIn(0, 100)
+                        } else {
+                            100
+                        }
+                        val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+                        val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
+                        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                            status == BatteryManager.BATTERY_STATUS_FULL ||
+                            plugged != 0
+                        overlayView?.applyBatteryTelemetry(
+                            BatteryTelemetry(percentage = pct, isCharging = charging)
+                        )
+                    }
+                    Intent.ACTION_SCREEN_OFF -> {
+                        val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+                        if (prefs.getBoolean("pause_when_screen_off", true)) {
+                            overlayView?.setScreenActive(false)
+                        }
+                    }
+                    Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                        overlayView?.setScreenActive(true)
+                    }
+                    Intent.ACTION_CONFIGURATION_CHANGED -> {
+                        updateWindowVisibilityAndPosition()
+                    }
+                    "com.tenzo.notch.PEEK_NOTIFICATION" -> {
+                        val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+                        if (prefs.getBoolean("smart_peek_enabled", true)) {
+                            val pkg = intent.getStringExtra("pkg") ?: ""
+                            if (isPackageAllowedForPeek(pkg, prefs.getString("peek_allowed_apps", "") ?: "")) {
+                                val appLabel = intent.getStringExtra("app_label") ?: "Alert"
+                                val title = intent.getStringExtra("title") ?: ""
+                                val text = intent.getStringExtra("text") ?: ""
+                                overlayView?.showPeekAlert(
+                                    PeekAlert(
+                                        packageName = pkg,
+                                        appLabel = appLabel,
+                                        title = title,
+                                        text = text,
+                                        expiresAtMs = System.currentTimeMillis() + 5000L
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    "com.tenzo.notch.REFRESH_WEATHER" -> {
+                        updateWindowVisibilityAndPosition()
+                        overlayView?.loadPrefsAndUpdate()
+                        fetchLiveGpsWeather()
+                    }
+                    else -> {
+                        updateWindowVisibilityAndPosition()
+                        overlayView?.loadPrefsAndUpdate()
+                    }
                 }
-                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
-                    isScreenInteractive = true
-                    overlayView?.setScreenActive(true)
-                    refreshLiveSystemTelemetry()
-                }
-                Intent.ACTION_BATTERY_CHANGED -> {
-                    readBatteryFromIntent(intent)
-                    overlayView?.updateTelemetry(
-                        batteryPct = batteryPct,
-                        isCharging = isCharging,
-                        edgeGlow = batteryEdgeGlowEnabled,
-                        chargeLimitMode = chargeLimitMode,
-                        optimizedCharging = optimizedChargingEnabled
-                    )
-                }
-                Intent.ACTION_CONFIGURATION_CHANGED -> {
-                    checkOrientationAndVisibility()
-                }
+            } catch (_: Exception) {
             }
         }
     }
 
-    private val liveActivityTicker = object : Runnable {
-        override fun run() {
-            refreshLiveSystemTelemetry()
-            mainHandler.postDelayed(this, 1200L)
+    private fun isPackageAllowedForPeek(pkg: String, rawFilter: String): Boolean {
+        val trimmed = rawFilter.trim()
+        if (trimmed.isEmpty()) return true
+        val tokens = trimmed.split(",").map { it.trim().lowercase(Locale.US) }.filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return true
+        val lowerPkg = pkg.lowercase(Locale.US)
+        return tokens.any { lowerPkg.contains(it) }
+    }
+
+    private fun handleCallStateChange(state: Int) {
+        activeCallState = state
+        when (state) {
+            TelephonyManager.CALL_STATE_OFFHOOK -> {
+                if (callStartTimeMs == null) callStartTimeMs = System.currentTimeMillis()
+            }
+            TelephonyManager.CALL_STATE_IDLE -> {
+                callStartTimeMs = null
+            }
         }
+        overlayView?.updateCallState(activeCallState, callStartTimeMs)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
-        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        prefs = getSharedPreferences("tenzo_prefs", Context.MODE_PRIVATE)
-
-        createNotificationChannel()
-        startForegroundSafe()
-
-        loadSettingsFromPrefs()
-        seedInitialBatteryState()
-        registerReceiversSafe()
-        createAndAttachOverlaySafe()
-        checkOrientationAndVisibility()
-
-        mainHandler.removeCallbacks(liveActivityTicker)
-        mainHandler.post(liveActivityTicker)
-
-        startWeatherPollingLoop()
-    }
-
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForegroundSafe()
-        loadSettingsFromPrefs()
-
-        when (intent?.action) {
-            ACTION_SET_WEATHER_MODE -> {
-                val mode = intent.getStringExtra(EXTRA_WEATHER_MODE) ?: "auto"
-                weatherOverrideMode = mode
-                prefs.edit().putString("weather_override_mode", mode).apply()
-                overlayView?.setWeatherMode(mode)
-            }
-            ACTION_FORCE_WEATHER_SYNC -> {
-                triggerImmediateWeatherFetch()
-            }
-            ACTION_REFRESH_SETTINGS -> {
-                overlayView?.setWeatherMode(weatherOverrideMode)
-            }
-        }
-
-        refreshLiveSystemTelemetry()
-        updateOverlayLayoutParamsSafe()
-        checkOrientationAndVisibility()
-        return START_STICKY
-    }
-
-    override fun onDestroy() {
-        mainHandler.removeCallbacks(liveActivityTicker)
-        expandAnimator?.cancel()
-        weatherPollJob?.cancel()
-        serviceScope.cancel()
         try {
-            unregisterReceiver(systemStateReceiver)
-        } catch (_: Exception) {
-        }
-        try {
-            overlayView?.stopAnimationLoop()
-            overlayView?.let { windowManager.removeView(it) }
-        } catch (_: Exception) {
-        }
-        overlayView = null
-        super.onDestroy()
-    }
+            windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+            createForegroundNotification()
 
-    private fun loadSettingsFromPrefs() {
-        val usingCustom = prefs.getBoolean("use_custom_city", false)
-        currentLocationName = if (usingCustom) {
-            prefs.getString("custom_city_label", prefs.getString("last_location_name", "North Karachi, Karachi"))
-                ?: "North Karachi, Karachi"
-        } else {
-            prefs.getString("last_location_name", "North Karachi, Karachi") ?: "North Karachi, Karachi"
-        }
-        useFahrenheit = prefs.getBoolean("use_fahrenheit", false)
-        weatherOverrideMode = prefs.getString("weather_override_mode", "auto") ?: "auto"
-
-        featureMediaPill = prefs.getBoolean("feature_media_pill", true)
-        featureCallTimerActivity = prefs.getBoolean("feature_call_timer_activity", true)
-        featureSmartNotifPeek = prefs.getBoolean("feature_smart_notif_peek", true)
-        pauseWhenScreenOff = prefs.getBoolean("pause_when_screen_off", true)
-        autoHideLandscape = prefs.getBoolean("auto_hide_landscape", true)
-        smartPeekAllowedApps = prefs.getString("smart_peek_allowed_apps", "") ?: ""
-
-        batteryEdgeGlowEnabled = prefs.getBoolean("battery_edge_glow", true)
-        optimizedChargingEnabled = prefs.getBoolean("optimized_battery_charging", true)
-        chargeLimitMode = prefs.getString("charge_limit_mode", "optimized") ?: "optimized"
-
-        overlayView?.applyConfig(
-            style = prefs.getString("notch_style", "dynamic_island") ?: "dynamic_island",
-            widthDp = prefs.getInt("notch_width_dp", 212).coerceIn(100, 340),
-            heightDp = prefs.getInt("notch_height_dp", 42).coerceIn(24, 90),
-            topMarginDp = prefs.getInt("notch_top_margin_dp", 9).coerceIn(0, 60),
-            offsetXDp = prefs.getInt("notch_offset_x_dp", 0).coerceIn(-120, 120),
-            useFahrenheit = useFahrenheit,
-            weatherMode = weatherOverrideMode
-        )
-        overlayView?.updateTelemetry(
-            batteryPct = batteryPct,
-            isCharging = isCharging,
-            edgeGlow = batteryEdgeGlowEnabled,
-            chargeLimitMode = chargeLimitMode,
-            optimizedCharging = optimizedChargingEnabled
-        )
-    }
-
-    private fun seedInitialBatteryState() {
-        try {
-            val intent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-            if (intent != null) {
-                readBatteryFromIntent(intent)
-            } else {
-                val bm = getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
-                val cap = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: 85
-                if (cap in 1..100) batteryPct = cap
+            val filter = IntentFilter().apply {
+                addAction("com.tenzo.notch.UPDATE_CONFIG")
+                addAction("com.tenzo.notch.REFRESH_WEATHER")
+                addAction("com.tenzo.notch.PEEK_NOTIFICATION")
+                addAction(Intent.ACTION_BATTERY_CHANGED)
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+                addAction(Intent.ACTION_CONFIGURATION_CHANGED)
             }
-        } catch (_: Exception) {
-        }
-    }
+            ContextCompat.registerReceiver(
+                this,
+                receiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            isReceiverRegistered = true
 
-    private fun readBatteryFromIntent(intent: Intent) {
-        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
-        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
-        if (level >= 0 && scale > 0) {
-            batteryPct = ((level * 100f) / scale).toInt().coerceIn(0, 100)
-        }
-        val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
-        val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
-        isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
-            status == BatteryManager.BATTERY_STATUS_FULL ||
-            plugged != 0
-    }
-
-    private fun refreshLiveSystemTelemetry() {
-        try {
-            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-            isScreenInteractive = pm?.isInteractive ?: true
-        } catch (_: Exception) {
-        }
-
-        if (featureCallTimerActivity) {
-            var activeCall = ""
-            try {
-                val tm = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
-                val hasPhonePerm = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
-                if (hasPhonePerm) {
-                    val state = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        tm?.callStateForSubscription ?: TelephonyManager.CALL_STATE_IDLE
-                    } else {
-                        @Suppress("DEPRECATION")
-                        tm?.callState ?: TelephonyManager.CALL_STATE_IDLE
-                    }
-                    if (state == TelephonyManager.CALL_STATE_RINGING) activeCall = "Incoming Call"
-                    else if (state == TelephonyManager.CALL_STATE_OFFHOOK) activeCall = "Call Active"
-                }
-            } catch (_: Exception) {
-            }
-
-            if (activeCall.isNotEmpty()) {
-                callOrActivityLabel = activeCall
-            } else if (isCharging) {
-                callOrActivityLabel = if (chargeLimitMode == "limit_80") {
-                    "Charging • 80% Limit"
-                } else {
-                    "Charging • $batteryPct%"
-                }
-            } else {
-                callOrActivityLabel = ""
-            }
-        } else {
-            callOrActivityLabel = ""
-        }
-
-        if (featureMediaPill) {
-            updateActiveMediaSessionInfo()
-        } else {
-            clearMediaState()
-        }
-
-        var peekText = ""
-        if (featureSmartNotifPeek && latestPeekSummary.isNotBlank()) {
-            val ageMs = System.currentTimeMillis() - latestPeekTimestampMs
-            if (ageMs in 0..12000L) {
-                val filterRaw = smartPeekAllowedApps.trim()
-                val allowed = if (filterRaw.isEmpty()) {
-                    true
-                } else {
-                    val keywords = filterRaw.split(",").map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }
-                    keywords.any { kw -> latestPeekPackage.lowercase(Locale.ROOT).contains(kw) }
-                }
-                if (allowed) {
-                    peekText = latestPeekSummary
-                }
-            }
-        }
-
-        overlayView?.setLiveActivities(
-            mediaActive = mediaPlaying,
-            mediaTitle = mediaTitle,
-            mediaArtist = mediaArtist,
-            mediaAlbum = mediaAlbum,
-            mediaAppTag = mediaAppShortTag,
-            mediaArtwork = mediaArtworkBitmap,
-            activityBadge = callOrActivityLabel,
-            peekSummary = peekText
-        )
-    }
-
-    private fun clearMediaState() {
-        mediaTitle = ""
-        mediaArtist = ""
-        mediaAlbum = ""
-        mediaPackage = ""
-        mediaAppShortTag = ""
-        mediaArtworkBitmap = null
-        mediaPlaying = false
-        activeMediaController = null
-    }
-
-    private fun updateActiveMediaSessionInfo() {
-        var foundTitle = ""
-        var foundArtist = ""
-        var foundAlbum = ""
-        var foundPkg = ""
-        var foundTag = ""
-        var foundArt: Bitmap? = null
-        var foundPlaying = false
-        var chosenController: MediaController? = null
-
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                val msm = getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
-                val listenerComponent = ComponentName(this, NotchNotificationListenerService::class.java)
-                val controllers: List<MediaController>? = try {
-                    msm?.getActiveSessions(listenerComponent)
-                } catch (_: SecurityException) {
-                    try {
-                        msm?.getActiveSessions(null)
-                    } catch (_: SecurityException) {
-                        null
-                    }
-                }
-
-                if (!controllers.isNullOrEmpty()) {
-                    val playingController = controllers.firstOrNull {
-                        it.playbackState?.state == PlaybackState.STATE_PLAYING ||
-                            it.playbackState?.state == PlaybackState.STATE_BUFFERING
-                    }
-                    if (playingController != null) {
-                        chosenController = playingController
-                        foundPlaying = true
-                        val meta = playingController.metadata
-                        foundPkg = playingController.packageName.orEmpty()
-                        foundTitle = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)?.trim().orEmpty()
-                        foundArtist = (
-                            meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)
-                                ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
-                                ?: ""
-                            ).trim()
-                        foundAlbum = meta?.getString(MediaMetadata.METADATA_KEY_ALBUM)?.trim().orEmpty()
-                        foundArt = meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
-                            ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_ART)
-                    }
-                }
-            }
-        } catch (_: Exception) {
-        }
-
-        if (!foundPlaying) {
-            try {
-                val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-                if (am?.isMusicActive == true) {
-                    foundPlaying = true
-                    foundTitle = mediaTitle.ifBlank { "Now Playing" }
-                    foundArtist = mediaArtist.ifBlank { "Active Audio" }
-                    foundTag = mediaAppShortTag.ifBlank { "AU" }
-                }
-            } catch (_: Exception) {
-            }
-        }
-
-        if (!foundPlaying) {
-            clearMediaState()
-            return
-        }
-
-        if (foundTag.isEmpty()) {
-            foundTag = deriveAppShortTag(foundPkg)
-        }
-        if (foundTitle.isEmpty()) {
-            foundTitle = deriveFriendlyAppName(foundPkg)
-        }
-
-        mediaTitle = foundTitle
-        mediaArtist = foundArtist
-        mediaAlbum = foundAlbum
-        mediaPackage = foundPkg
-        mediaAppShortTag = foundTag
-        mediaArtworkBitmap = foundArt
-        mediaPlaying = true
-        activeMediaController = chosenController
-    }
-
-    private fun deriveAppShortTag(pkg: String): String {
-        val p = pkg.lowercase(Locale.ROOT)
-        return when {
-            p.contains("spotify") -> "SP"
-            p.contains("youtube") -> "YT"
-            p.contains("music") -> "MS"
-            p.contains("soundcloud") -> "SC"
-            p.contains("deezer") -> "DZ"
-            p.contains("apple") -> "AM"
-            p.isNotEmpty() -> p.substringAfterLast('.').take(2).uppercase(Locale.ROOT)
-            else -> "MP"
-        }
-    }
-
-    private fun deriveFriendlyAppName(pkg: String): String {
-        val p = pkg.lowercase(Locale.ROOT)
-        return when {
-            p.contains("spotify") -> "Spotify Track"
-            p.contains("youtube") -> "YouTube Media"
-            p.contains("music") -> "Music Player"
-            p.isNotEmpty() -> p.substringAfterLast('.').replaceFirstChar { it.uppercase() }
-            else -> "Now Playing"
-        }
-    }
-
-    private fun dispatchMediaTransport(actionType: String) {
-        try {
-            val ctrl = activeMediaController
-            if (ctrl != null) {
-                when (actionType) {
-                    "prev" -> {
-                        ctrl.transportControls?.skipToPrevious()
-                        return
-                    }
-                    "next" -> {
-                        ctrl.transportControls?.skipToNext()
-                        return
-                    }
-                    "toggle" -> {
-                        val state = ctrl.playbackState?.state
-                        if (state == PlaybackState.STATE_PLAYING) {
-                            ctrl.transportControls?.pause()
-                        } else {
-                            ctrl.transportControls?.play()
-                        }
-                        return
-                    }
-                }
-            }
-            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-            val keyCode = when (actionType) {
-                "prev" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
-                "next" -> KeyEvent.KEYCODE_MEDIA_NEXT
-                else -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
-            }
-            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
-            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun registerReceiversSafe() {
-        val filter = IntentFilter().apply {
-            addAction(Intent.ACTION_SCREEN_OFF)
-            addAction(Intent.ACTION_SCREEN_ON)
-            addAction(Intent.ACTION_USER_PRESENT)
-            addAction(Intent.ACTION_BATTERY_CHANGED)
-            addAction(Intent.ACTION_CONFIGURATION_CHANGED)
-        }
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                registerReceiver(systemStateReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-            } else {
-                registerReceiver(systemStateReceiver, filter)
-            }
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun checkOrientationAndVisibility() {
-        val ori = resources.configuration.orientation
-        isLandscape = ori == Configuration.ORIENTATION_LANDSCAPE
-        val shouldHide = autoHideLandscape && isLandscape
-        overlayView?.visibility = if (shouldHide) View.GONE else View.VISIBLE
-        if (shouldHide) {
-            overlayView?.stopAnimationLoop()
-        } else if (!pauseWhenScreenOff || isScreenInteractive) {
-            overlayView?.startAnimationLoop()
-        }
-    }
-
-    private fun createAndAttachOverlaySafe() {
-        if (!Settings.canDrawOverlays(this)) return
-        if (overlayView != null) {
-            updateOverlayLayoutParamsSafe()
-            return
-        }
-
-        val view = AnimatedNotchWeatherView(
-            context = this,
-            onNotchTap = { toggleExpandedAnimated() },
-            onMediaAction = { actionName ->
-                dispatchMediaTransport(actionName)
-                mainHandler.postDelayed({ refreshLiveSystemTelemetry() }, 250L)
-            }
-        )
-        val params = buildLayoutParams(expanded = false)
-
-        try {
-            windowManager.addView(view, params)
+            val view = AnimatedNotchWeatherView(this)
             overlayView = view
-            layoutParams = params
-            loadSettingsFromPrefs()
-            pushWeatherStateToView()
-            view.startAnimationLoop()
-        } catch (_: Exception) {
-        }
-    }
 
-    private fun buildLayoutParams(expanded: Boolean): WindowManager.LayoutParams {
-        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        } else {
-            @Suppress("DEPRECATION")
-            WindowManager.LayoutParams.TYPE_PHONE
-        }
-
-        val wDp = if (expanded) 356 else (prefs.getInt("notch_width_dp", 212).coerceIn(100, 340) + 56)
-        val hDp = if (expanded) 244 else (prefs.getInt("notch_height_dp", 42).coerceIn(24, 90) + prefs.getInt("notch_top_margin_dp", 9).coerceIn(0, 60) + 28)
-
-        val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-            WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
-
-        return WindowManager.LayoutParams(
-            dp(wDp),
-            dp(hDp),
-            overlayType,
-            flags,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            x = dp(prefs.getInt("notch_offset_x_dp", 0).coerceIn(-120, 120))
-            y = 0
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            val initialBattery = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            if (initialBattery != null) {
+                receiver.onReceive(this, initialBattery)
             }
-        }
-    }
+            registerPhoneCallTracker()
 
-    private fun updateOverlayLayoutParamsSafe() {
-        val view = overlayView ?: return
-        val currentParams = layoutParams ?: return
-        val nextParams = buildLayoutParams(expanded = isExpanded || expandProgress > 0.01f)
-        currentParams.width = nextParams.width
-        currentParams.height = nextParams.height
-        currentParams.x = nextParams.x
-        currentParams.y = nextParams.y
-        try {
-            windowManager.updateViewLayout(view, currentParams)
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun toggleExpandedAnimated() {
-        isExpanded = !isExpanded
-        val target = if (isExpanded) 1f else 0f
-        if (isExpanded) {
-            updateOverlayLayoutParamsSafe()
-        }
-        expandAnimator?.cancel()
-        expandAnimator = ValueAnimator.ofFloat(expandProgress, target).apply {
-            duration = 220L
-            interpolator = AccelerateDecelerateInterpolator()
-            addUpdateListener { anim ->
-                expandProgress = anim.animatedValue as Float
-                overlayView?.setExpandProgress(expandProgress)
-            }
-            addListener(object : android.animation.AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: android.animation.Animator) {
-                    if (!isExpanded && expandProgress <= 0.01f) {
-                        updateOverlayLayoutParamsSafe()
-                    }
-                }
-            })
-            start()
-        }
-    }
-
-    private fun startWeatherPollingLoop() {
-        weatherPollJob?.cancel()
-        weatherPollJob = serviceScope.launch {
-            while (isActive) {
-                fetchWeatherAndAqiOnce()
-                delay(15 * 60 * 1000L)
-            }
-        }
-    }
-
-    private fun triggerImmediateWeatherFetch() {
-        serviceScope.launch {
-            fetchWeatherAndAqiOnce()
-        }
-    }
-
-    private suspend fun fetchWeatherAndAqiOnce() {
-        val usingCustom = prefs.getBoolean("use_custom_city", false)
-        val savedName = if (usingCustom) {
-            prefs.getString("custom_city_label", prefs.getString("last_location_name", "North Karachi, Karachi"))
-                ?: "North Karachi, Karachi"
-        } else {
-            prefs.getString("last_location_name", "North Karachi, Karachi") ?: "North Karachi, Karachi"
-        }
-        currentLocationName = savedName
-
-        var lat = prefs.getFloat("last_lat", 24.9500f).toDouble()
-        var lon = prefs.getFloat("last_lon", 67.0500f).toDouble()
-
-        if (!usingCustom) {
-            val hasFine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-            val hasCoarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-
-            if (hasFine || hasCoarse) {
-                val locPair = withContext(Dispatchers.IO) {
-                    try {
-                        val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
-                        var best: Location? = null
-                        if (lm != null) {
-                            for (prov in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)) {
-                                try {
-                                    if (lm.isProviderEnabled(prov)) {
-                                        val l = lm.getLastKnownLocation(prov)
-                                        if (l != null && (best == null || l.accuracy < best!!.accuracy)) {
-                                            best = l
-                                        }
-                                    }
-                                } catch (_: SecurityException) {
-                                }
-                            }
-                        }
-                        if (best != null) Pair(best!!.latitude, best!!.longitude) else null
-                    } catch (_: Exception) {
-                        null
-                    }
-                }
-                if (locPair != null) {
-                    lat = locPair.first
-                    lon = locPair.second
-                    prefs.edit().putFloat("last_lat", lat.toFloat()).putFloat("last_lon", lon.toFloat()).apply()
-                }
-            }
-
-            val resolvedLoc = withContext(Dispatchers.IO) {
-                try {
-                    val geocoder = Geocoder(this@NotchOverlayService, Locale.getDefault())
-                    @Suppress("DEPRECATION")
-                    val list = geocoder.getFromLocation(lat, lon, 1)
-                    if (!list.isNullOrEmpty()) {
-                        val a = list[0]
-                        val sub = a.subLocality ?: a.thoroughfare ?: ""
-                        val city = a.locality ?: a.subAdminArea ?: "Karachi"
-                        if (sub.isNotBlank() && !sub.equals(city, ignoreCase = true)) "$sub, $city" else city
-                    } else {
-                        savedName
-                    }
-                } catch (_: Exception) {
-                    savedName
-                }
-            }
-            currentLocationName = resolvedLoc
-            prefs.edit().putString("last_location_name", resolvedLoc).apply()
-        }
-
-        val payload = withContext(Dispatchers.IO) {
-            try {
-                val weatherUrl = "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m&hourly=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=2"
-                val weatherJson = httpGetJson(weatherUrl)
-
-                val aqiUrl = "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=$lat&longitude=$lon&current=us_aqi"
-                val aqiJson = try {
-                    httpGetJson(aqiUrl)
-                } catch (_: Exception) {
-                    null
-                }
-
-                if (weatherJson != null) {
-                    val cur = weatherJson.optJSONObject("current")
-                    val temp = cur?.optDouble("temperature_2m", currentTempC) ?: currentTempC
-                    val hum = cur?.optInt("relative_humidity_2m", currentHumidity) ?: currentHumidity
-                    val code = cur?.optInt("weather_code", currentWeatherCode) ?: currentWeatherCode
-                    val wind = cur?.optDouble("wind_speed_10m", currentWindKmh) ?: currentWindKmh
-
-                    val daily = weatherJson.optJSONObject("daily")
-                    val maxArr = daily?.optJSONArray("temperature_2m_max")
-                    val minArr = daily?.optJSONArray("temperature_2m_min")
-                    val high = maxArr?.optDouble(0, temp + 3.0) ?: (temp + 3.0)
-                    val low = minArr?.optDouble(0, temp - 5.0) ?: (temp - 5.0)
-
-                    val hourly = weatherJson.optJSONObject("hourly")
-                    val hTempsArr = hourly?.optJSONArray("temperature_2m")
-                    val hCodesArr = hourly?.optJSONArray("weather_code")
-                    val outTemps = MutableList(6) { temp }
-                    val outCodes = MutableList(6) { code }
-                    val outLabels = MutableList(6) { i -> if (i == 0) "Now" else "+${i}h" }
-
-                    if (hTempsArr != null && hCodesArr != null && hTempsArr.length() >= 6) {
-                        for (i in 0 until 6) {
-                            outTemps[i] = hTempsArr.optDouble(i, temp)
-                            outCodes[i] = hCodesArr.optInt(i, code)
-                        }
-                    }
-
-                    val aqi = aqiJson?.optJSONObject("current")?.optInt("us_aqi", currentUsAqi) ?: currentUsAqi
-
-                    WeatherSnapshot(
-                        code = code,
-                        tempC = temp,
-                        highC = high,
-                        lowC = low,
-                        humidity = hum,
-                        windKmh = wind,
-                        usAqi = aqi,
-                        hourlyTempsC = outTemps,
-                        hourlyCodes = outCodes,
-                        hourlyLabels = outLabels
-                    )
-                } else {
-                    null
-                }
-            } catch (_: Exception) {
-                null
-            }
-        }
-
-        if (payload != null) {
-            currentWeatherCode = payload.code
-            currentTempC = payload.tempC
-            currentHighC = payload.highC
-            currentLowC = payload.lowC
-            currentHumidity = payload.humidity
-            currentWindKmh = payload.windKmh
-            currentUsAqi = payload.usAqi
-            hourlyTempsC = payload.hourlyTempsC
-            hourlyCodes = payload.hourlyCodes
-            hourlyLabels = payload.hourlyLabels
-        }
-
-        pushWeatherStateToView()
-    }
-
-    private fun httpGetJson(urlStr: String): JSONObject? {
-        var conn: HttpURLConnection? = null
-        return try {
-            val url = URL(urlStr)
-            conn = (url.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 8000
-                readTimeout = 8000
-                requestMethod = "GET"
-            }
-            if (conn.responseCode in 200..299) {
-                val text = conn.inputStream.bufferedReader().use { it.readText() }
-                JSONObject(text)
+            val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
             } else {
-                null
+                @Suppress("DEPRECATION")
+                WindowManager.LayoutParams.TYPE_SYSTEM_ALERT
+            }
+
+            val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+            val density = resources.displayMetrics.density
+            val topMarginPx = (prefs.getInt("notch_top_margin", 8) * density).toInt()
+            val offsetXPx = (prefs.getInt("notch_offset_x", 0) * density).toInt()
+
+            val params = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                overlayType,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                x = offsetXPx
+                y = topMarginPx
+            }
+            windowParams = params
+
+            windowManager?.addView(view, params)
+            updateWindowVisibilityAndPosition()
+            startWeatherAndLiveLoops()
+        } catch (_: Exception) {
+            stopSelf()
+        }
+    }
+
+    private fun registerPhoneCallTracker() {
+        try {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+                return
+            }
+            val tm = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                tm.registerTelephonyCallback(mainExecutor, object : TelephonyCallback(), TelephonyCallback.CallStateListener {
+                    override fun onCallStateChanged(state: Int) {
+                        handleCallStateChange(state)
+                    }
+                })
+            } else {
+                @Suppress("DEPRECATION")
+                tm.listen(legacyPhoneListener, PhoneStateListener.LISTEN_CALL_STATE)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun updateWindowVisibilityAndPosition() {
+        val wm = windowManager ?: return
+        val view = overlayView ?: return
+        val params = windowParams ?: return
+        try {
+            val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+            val density = resources.displayMetrics.density
+            params.x = (prefs.getInt("notch_offset_x", 0) * density).toInt()
+            params.y = (prefs.getInt("notch_top_margin", 8) * density).toInt()
+
+            val hideLandscape = prefs.getBoolean("hide_in_landscape", true)
+            val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            view.visibility = if (hideLandscape && isLandscape) View.GONE else View.VISIBLE
+
+            if (view.isAttachedToWindow) {
+                wm.updateViewLayout(view, params)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun createForegroundNotification() {
+        val channelId = "tenzo_notch_service"
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val channel = NotificationChannel(
+                    channelId,
+                    "Tenzo Weather Island",
+                    NotificationManager.IMPORTANCE_LOW
+                )
+                val manager = getSystemService(NotificationManager::class.java)
+                manager?.createNotificationChannel(channel)
+            }
+            val notification: Notification = NotificationCompat.Builder(this, channelId)
+                .setContentTitle("Tenzo Weather Island")
+                .setContentText("Media equalizer, scrubbable timeline, bottom controls, artwork & weather active")
+                .setSmallIcon(android.R.drawable.ic_menu_compass)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setOngoing(true)
+                .build()
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(7001, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(7001, notification)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun startWeatherAndLiveLoops() {
+        scope.launch {
+            while (isActive) {
+                fetchLiveGpsWeather()
+                delay(600_000)
+            }
+        }
+        scope.launch {
+            while (isActive) {
+                pollActiveMediaSession()
+                overlayView?.tickLiveActivity()
+                delay(650)
+            }
+        }
+    }
+
+    private fun resolveAppIconBitmap(pkg: String): Pair<String, Bitmap?> {
+        if (pkg.isBlank()) return Pair("Media", null)
+        val appLabel = try {
+            val info = packageManager.getApplicationInfo(pkg, 0)
+            packageManager.getApplicationLabel(info).toString()
+        } catch (_: Exception) {
+            pkg.substringAfterLast(".").replaceFirstChar { it.uppercase() }
+        }
+
+        if (appIconCache.containsKey(pkg)) {
+            return Pair(appLabel, appIconCache[pkg])
+        }
+
+        val bmp = try {
+            val drawable: Drawable = packageManager.getApplicationIcon(pkg)
+            if (drawable is BitmapDrawable && drawable.bitmap != null) {
+                Bitmap.createScaledBitmap(drawable.bitmap, 72, 72, true)
+            } else {
+                val b = Bitmap.createBitmap(72, 72, Bitmap.Config.ARGB_8888)
+                val c = Canvas(b)
+                drawable.setBounds(0, 0, 72, 72)
+                drawable.draw(c)
+                b
             }
         } catch (_: Exception) {
             null
-        } finally {
-            try {
-                conn?.disconnect()
-            } catch (_: Exception) {
-            }
         }
+        appIconCache[pkg] = bmp
+        return Pair(appLabel, bmp)
     }
 
-    private fun pushWeatherStateToView() {
-        overlayView?.setWeatherData(
-            locationName = currentLocationName,
-            weatherCode = currentWeatherCode,
-            tempC = currentTempC,
-            highC = currentHighC,
-            lowC = currentLowC,
-            humidity = currentHumidity,
-            windKmh = currentWindKmh,
-            usAqi = currentUsAqi,
-            hourlyTempsC = hourlyTempsC,
-            hourlyCodes = hourlyCodes,
-            hourlyLabels = hourlyLabels,
-            useFahrenheit = prefs.getBoolean("use_fahrenheit", false),
-            weatherMode = prefs.getString("weather_override_mode", "auto") ?: "auto"
-        )
-    }
+    private fun resolvePlaybackPositionAndAnchor(pb: PlaybackState?, durationMs: Long): Pair<Long, Long> {
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (pb == null) return Pair(0L, nowElapsed)
 
-    private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Tenzo Notch Overlay",
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "Keeps Tenzo Dynamic Notch and weather telemetry active"
-                setShowBadge(false)
-            }
-            nm.createNotificationChannel(channel)
-        }
-    }
-
-    private fun buildForegroundNotification(): Notification {
-        val intent = Intent(this, MainActivity::class.java)
-        val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val rawPos = pb.position.coerceAtLeast(0L)
+        val anchorElapsed = if (pb.lastPositionUpdateTime > 0L) {
+            val wallDiff = (System.currentTimeMillis() - pb.lastPositionUpdateTime).coerceAtLeast(0L)
+            (nowElapsed - wallDiff).coerceAtLeast(0L)
         } else {
-            PendingIntent.FLAG_UPDATE_CURRENT
+            nowElapsed
         }
-        val pi = PendingIntent.getActivity(this, 0, intent, piFlags)
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Tenzo Notch Active")
-            .setContentText("Live notch, weather & telemetry running")
-            .setSmallIcon(android.R.drawable.ic_menu_compass)
-            .setContentIntent(pi)
-            .setOngoing(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .build()
+        val clampedPos = if (durationMs > 0L && rawPos > durationMs) 0L else rawPos
+        return Pair(clampedPos, anchorElapsed)
     }
 
-    private fun startForegroundSafe() {
+    private fun pollActiveMediaSession() {
+        val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("media_pill_enabled", true)) {
+            overlayView?.applyMediaState(MediaState(active = false))
+            return
+        }
         try {
-            val notif = buildForegroundNotification()
-            if (Build.VERSION.SDK_INT >= 34) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notif,
-                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-                )
-            } else {
-                startForeground(NOTIFICATION_ID, notif)
+            val msm = getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: return
+            val comp = ComponentName(this, NotchNotificationListenerService::class.java)
+            val controllers: List<MediaController> = msm.getActiveSessions(comp)
+            val chosen = controllers.firstOrNull { ctrl ->
+                val state = ctrl.playbackState?.state
+                state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_PAUSED || state == PlaybackState.STATE_BUFFERING
+            } ?: controllers.firstOrNull()
+
+            if (chosen == null) {
+                overlayView?.applyMediaState(MediaState(active = false))
+                return
             }
+
+            val meta = chosen.metadata
+            val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)
+                ?: meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
+                ?: chosen.packageName.substringAfterLast(".")
+            val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+                ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+                ?: ""
+            val album = meta?.getString(MediaMetadata.METADATA_KEY_ALBUM) ?: ""
+            val rawDuration = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
+            val durationMs = if (rawDuration > 0L) rawDuration else 0L
+
+            val pb = chosen.playbackState
+            val isPlaying = pb?.state == PlaybackState.STATE_PLAYING
+            val speed = if (isPlaying) {
+                val s = pb?.playbackSpeed ?: 1.0f
+                if (s > 0.05f) s else 1.0f
+            } else {
+                0.0f
+            }
+            val (anchorPosMs, anchorElapsedMs) = resolvePlaybackPositionAndAnchor(pb, durationMs)
+
+            val artBitmap = meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+                ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+                ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+
+            val (appLabel, appIcon) = resolveAppIconBitmap(chosen.packageName)
+
+            overlayView?.applyMediaState(
+                MediaState(
+                    active = true,
+                    isPlaying = isPlaying,
+                    title = title,
+                    artist = artist,
+                    album = album,
+                    packageName = chosen.packageName,
+                    appLabel = appLabel,
+                    positionMs = anchorPosMs,
+                    durationMs = durationMs,
+                    playbackSpeed = speed,
+                    syncedAtElapsedMs = anchorElapsedMs,
+                    artwork = artBitmap,
+                    appIcon = appIcon
+                ),
+                controller = chosen
+            )
+        } catch (_: SecurityException) {
+            overlayView?.applyMediaState(MediaState(active = false))
         } catch (_: Exception) {
         }
     }
 
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+    private fun fetchLiveGpsWeather() {
+        scope.launch(Dispatchers.IO) {
+            try {
+                val coords = resolveFreshDeviceCoordinates()
+                if (coords == null) {
+                    withContext(Dispatchers.Main) {
+                        overlayView?.setStatusNote("Location Off / Permission Needed")
+                    }
+                    return@launch
+                }
 
-    private data class WeatherSnapshot(
-        val code: Int,
-        val tempC: Double,
-        val highC: Double,
-        val lowC: Double,
-        val humidity: Int,
-        val windKmh: Double,
-        val usAqi: Int,
-        val hourlyTempsC: List<Double>,
-        val hourlyCodes: List<Int>,
-        val hourlyLabels: List<String>
-    )
-}
+                val lat = coords.first
+                val lon = coords.second
+                val areaCityName = resolveExactAreaAndCity(lat, lon)
 
-class AnimatedNotchWeatherView(
-    context: Context,
-    private val onNotchTap: () -> Unit,
-    private val onMediaAction: (String) -> Unit
-) : View(context) {
+                getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+                    .edit()
+                    .putString("detected_location_label", areaCityName)
+                    .apply()
 
-    private data class Particle(
-        var x: Float,
-        var y: Float,
-        var vx: Float,
-        var vy: Float,
-        var size: Float,
-        var alpha: Float,
-        var phase: Float
-    )
+                val weatherUrl =
+                    "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon" +
+                        "&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m,uv_index" +
+                        "&hourly=temperature_2m,weather_code,precipitation_probability" +
+                        "&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max" +
+                        "&timezone=auto&forecast_days=2"
 
-    private var notchStyle = "dynamic_island"
-    private var widthDp = 212
-    private var heightDp = 42
-    private var topMarginDp = 9
-    private var offsetXDp = 0
-    private var useFahrenheit = false
-    private var weatherMode = "auto"
+                val conn = (URL(weatherUrl).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                }
+                val root = JSONObject(conn.inputStream.bufferedReader().readText())
+                conn.disconnect()
 
-    private var locationName = "North Karachi, Karachi"
-    private var weatherCode = 0
-    private var tempC = 28.0
-    private var highC = 31.0
-    private var lowC = 21.0
-    private var humidity = 58
-    private var windKmh = 14.0
-    private var usAqi = 64
-    private var hourlyTempsC = List(6) { 28.0 }
-    private var hourlyCodes = List(6) { 0 }
-    private var hourlyLabels = listOf("Now", "+1h", "+2h", "+3h", "+4h", "+5h")
+                var aqiUs = 42
+                try {
+                    val aqiUrl = "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=$lat&longitude=$lon&current=us_aqi"
+                    val aqiConn = (URL(aqiUrl).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 4000
+                        readTimeout = 4000
+                    }
+                    val aqiRoot = JSONObject(aqiConn.inputStream.bufferedReader().readText())
+                    aqiConn.disconnect()
+                    aqiUs = aqiRoot.getJSONObject("current").optInt("us_aqi", 42)
+                } catch (_: Exception) {
+                }
 
-    private var batteryPct = 85
-    private var isCharging = false
-    private var batteryEdgeGlow = true
-    private var chargeLimitMode = "optimized"
-    private var optimizedCharging = true
+                val current = root.getJSONObject("current")
+                val tempC = current.getDouble("temperature_2m")
+                val feelsC = current.getDouble("apparent_temperature")
+                val humidity = current.getInt("relative_humidity_2m")
+                val windKmh = current.getDouble("wind_speed_10m")
+                val uvIndex = current.optDouble("uv_index", 3.0)
+                val isDay = current.optInt("is_day", 1) == 1
+                val code = current.getInt("weather_code")
 
-    private var mediaActive = false
-    private var mediaTitle = ""
-    private var mediaArtist = ""
-    private var mediaAlbum = ""
-    private var mediaAppTag = ""
-    private var mediaArtwork: Bitmap? = null
-    private var activityBadge = ""
-    private var peekSummary = ""
+                val daily = root.getJSONObject("daily")
+                val highC = daily.getJSONArray("temperature_2m_max").getDouble(0)
+                val lowC = daily.getJSONArray("temperature_2m_min").getDouble(0)
+                val sunriseIso = daily.getJSONArray("sunrise").getString(0)
+                val sunsetIso = daily.getJSONArray("sunset").getString(0)
+                val precipChance = daily.getJSONArray("precipitation_probability_max").optInt(0, 0)
+                val golden = checkIsGoldenHour(sunriseIso, sunsetIso)
 
-    private var expandProgress = 0f
-    private var screenActive = true
-    private var animRunning = false
-    private var timeSec = 0f
-    private var discAngleDeg = 0f
-    private var lastFrameMs = 0L
+                val hourlyObj = root.getJSONObject("hourly")
+                val timesArr = hourlyObj.getJSONArray("time")
+                val tempsArr = hourlyObj.getJSONArray("temperature_2m")
+                val codesArr = hourlyObj.getJSONArray("weather_code")
+                val probArr = hourlyObj.optJSONArray("precipitation_probability")
 
-    private var downX = 0f
-    private var downY = 0f
-    private val tapSlopPx = dp(18).toFloat()
+                val currentHourPrefix = SimpleDateFormat("yyyy-MM-dd'T'HH", Locale.US).format(Date())
+                var startIdx = 0
+                for (i in 0 until timesArr.length()) {
+                    if (timesArr.getString(i).startsWith(currentHourPrefix)) {
+                        startIdx = i
+                        break
+                    }
+                }
 
-    private val btnPrevRect = RectF()
-    private val btnPlayPauseRect = RectF()
-    private val btnNextRect = RectF()
+                val slots = ArrayList<HourlySlot>()
+                for (offset in 0 until 6) {
+                    val idx = (startIdx + offset).coerceAtMost(timesArr.length() - 1)
+                    val timeStr = timesArr.getString(idx)
+                    val hrLabel = if (offset == 0) "Now" else timeStr.substringAfter("T").take(5)
+                    slots.add(
+                        HourlySlot(
+                            hourLabel = hrLabel,
+                            tempC = tempsArr.getDouble(idx),
+                            condition = mapWmoCode(codesArr.getInt(idx), isDay),
+                            precipProb = probArr?.optInt(idx, 0) ?: 0
+                        )
+                    )
+                }
 
-    private val particles = MutableList(38) { idx ->
-        Particle(
-            x = Random.nextFloat(),
-            y = Random.nextFloat(),
-            vx = (Random.nextFloat() - 0.5f) * 0.25f,
-            vy = 0.15f + Random.nextFloat() * 0.35f,
-            size = 2f + (idx % 4) * 1.3f,
-            alpha = 0.25f + Random.nextFloat() * 0.55f,
-            phase = Random.nextFloat() * (2f * PI.toFloat())
+                val snapshot = WeatherSnapshot(
+                    areaAndCity = areaCityName,
+                    condition = mapWmoCode(code, isDay),
+                    tempC = tempC,
+                    feelsLikeC = feelsC,
+                    highC = highC,
+                    lowC = lowC,
+                    humidity = humidity,
+                    windKmh = windKmh,
+                    uvIndex = uvIndex,
+                    precipChance = precipChance,
+                    aqiUs = aqiUs,
+                    isDay = isDay,
+                    isGoldenHour = golden,
+                    hourly = slots
+                )
+
+                withContext(Dispatchers.Main) {
+                    overlayView?.applyWeatherSnapshot(snapshot)
+                }
+            } catch (_: Exception) {
+                withContext(Dispatchers.Main) {
+                    overlayView?.setStatusNote("Sync Retry Pending")
+                }
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun resolveFreshDeviceCoordinates(): Pair<Double, Double>? {
+        val hasFine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!hasFine && !hasCoarse) return null
+
+        val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
+        val providers = listOf(
+            LocationManager.GPS_PROVIDER,
+            LocationManager.NETWORK_PROVIDER,
+            LocationManager.PASSIVE_PROVIDER
         )
-    }
 
-    private val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = dp(1).toFloat()
-    }
-    private val particlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val discPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val eqPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val controlBtnPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val textPrimaryPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-    }
-    private val textSecondaryPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#AEAEB2")
-        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
-    }
-    private val textAccentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#64D2FF")
-        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-    }
-    private val grillePaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val notchPath = Path()
-    private val clipPath = Path()
-    private val cardRect = RectF()
-    private val grilleRect = RectF()
-    private val discRect = RectF()
-    private val discMatrix = Matrix()
-
-    private val frameCallback = object : Runnable {
-        override fun run() {
-            if (!animRunning || !screenActive) return
-            val nowMs = android.os.SystemClock.uptimeMillis()
-            val dt = if (lastFrameMs == 0L) 0.016f else ((nowMs - lastFrameMs) / 1000f).coerceIn(0.004f, 0.05f)
-            lastFrameMs = nowMs
-            timeSec += dt
-            if (mediaActive) {
-                discAngleDeg = (discAngleDeg + dt * 68f) % 360f
+        var bestLast: Location? = null
+        for (p in providers) {
+            val loc = try {
+                lm.getLastKnownLocation(p)
+            } catch (_: Exception) {
+                null
             }
-            stepParticles(dt)
-            invalidate()
-            postOnAnimation(this)
-        }
-    }
-
-    fun applyConfig(
-        style: String,
-        widthDp: Int,
-        heightDp: Int,
-        topMarginDp: Int,
-        offsetXDp: Int,
-        useFahrenheit: Boolean,
-        weatherMode: String
-    ) {
-        this.notchStyle = style
-        this.widthDp = widthDp
-        this.heightDp = heightDp
-        this.topMarginDp = topMarginDp
-        this.offsetXDp = offsetXDp
-        this.useFahrenheit = useFahrenheit
-        this.weatherMode = weatherMode
-        invalidate()
-    }
-
-    fun setWeatherMode(mode: String) {
-        this.weatherMode = mode
-        invalidate()
-    }
-
-    fun setWeatherData(
-        locationName: String,
-        weatherCode: Int,
-        tempC: Double,
-        highC: Double,
-        lowC: Double,
-        humidity: Int,
-        windKmh: Double,
-        usAqi: Int,
-        hourlyTempsC: List<Double>,
-        hourlyCodes: List<Int>,
-        hourlyLabels: List<String>,
-        useFahrenheit: Boolean,
-        weatherMode: String
-    ) {
-        this.locationName = locationName
-        this.weatherCode = weatherCode
-        this.tempC = tempC
-        this.highC = highC
-        this.lowC = lowC
-        this.humidity = humidity
-        this.windKmh = windKmh
-        this.usAqi = usAqi
-        if (hourlyTempsC.size == 6) this.hourlyTempsC = hourlyTempsC
-        if (hourlyCodes.size == 6) this.hourlyCodes = hourlyCodes
-        if (hourlyLabels.size == 6) this.hourlyLabels = hourlyLabels
-        this.useFahrenheit = useFahrenheit
-        this.weatherMode = weatherMode
-        invalidate()
-    }
-
-    fun updateTelemetry(
-        batteryPct: Int,
-        isCharging: Boolean,
-        edgeGlow: Boolean,
-        chargeLimitMode: String,
-        optimizedCharging: Boolean
-    ) {
-        this.batteryPct = batteryPct
-        this.isCharging = isCharging
-        this.batteryEdgeGlow = edgeGlow
-        this.chargeLimitMode = chargeLimitMode
-        this.optimizedCharging = optimizedCharging
-        invalidate()
-    }
-
-    fun setLiveActivities(
-        mediaActive: Boolean,
-        mediaTitle: String,
-        mediaArtist: String,
-        mediaAlbum: String,
-        mediaAppTag: String,
-        mediaArtwork: Bitmap?,
-        activityBadge: String,
-        peekSummary: String
-    ) {
-        this.mediaActive = mediaActive
-        this.mediaTitle = if (mediaActive) mediaTitle else ""
-        this.mediaArtist = if (mediaActive) mediaArtist else ""
-        this.mediaAlbum = if (mediaActive) mediaAlbum else ""
-        this.mediaAppTag = if (mediaActive) mediaAppTag else ""
-        this.mediaArtwork = if (mediaActive) mediaArtwork else null
-        this.activityBadge = activityBadge
-        this.peekSummary = peekSummary
-        invalidate()
-    }
-
-    fun setExpandProgress(progress: Float) {
-        this.expandProgress = progress.coerceIn(0f, 1f)
-        invalidate()
-    }
-
-    fun setScreenActive(active: Boolean) {
-        this.screenActive = active
-        if (active) {
-            lastFrameMs = 0L
-            startAnimationLoop()
-        } else {
-            stopAnimationLoop()
-        }
-    }
-
-    fun startAnimationLoop() {
-        if (!screenActive || animRunning) return
-        animRunning = true
-        lastFrameMs = 0L
-        removeCallbacks(frameCallback)
-        postOnAnimation(frameCallback)
-    }
-
-    fun stopAnimationLoop() {
-        animRunning = false
-        removeCallbacks(frameCallback)
-    }
-
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                downX = event.x
-                downY = event.y
-                return true
+            if (loc != null && (bestLast == null || loc.time > bestLast.time)) {
+                bestLast = loc
             }
-            MotionEvent.ACTION_UP -> {
-                val dx = abs(event.x - downX)
-                val dy = abs(event.y - downY)
-                if (dx <= tapSlopPx && dy <= tapSlopPx) {
-                    if (mediaActive && expandProgress > 0.45f) {
-                        if (btnPrevRect.contains(event.x, event.y)) {
-                            onMediaAction("prev")
-                            performClick()
-                            return true
+        }
+
+        val isStale = bestLast == null || (System.currentTimeMillis() - bestLast.time) > 300_000L
+        if (isStale) {
+            val fresh = withContext(Dispatchers.Main) {
+                withTimeoutOrNull(6000L) {
+                    suspendCancellableCoroutine<Location?> { cont ->
+                        val activeProvider = when {
+                            lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
+                            lm.isProviderEnabled(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
+                            else -> null
                         }
-                        if (btnPlayPauseRect.contains(event.x, event.y)) {
-                            onMediaAction("toggle")
-                            performClick()
-                            return true
+                        if (activeProvider == null) {
+                            cont.resume(null)
+                            return@suspendCancellableCoroutine
                         }
-                        if (btnNextRect.contains(event.x, event.y)) {
-                            onMediaAction("next")
-                            performClick()
-                            return true
+                        val listener = object : LocationListener {
+                            override fun onLocationChanged(location: Location) {
+                                try {
+                                    lm.removeUpdates(this)
+                                } catch (_: Exception) {
+                                }
+                                if (cont.isActive) cont.resume(location)
+                            }
+                            @Deprecated("Deprecated in Java")
+                            override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+                            override fun onProviderEnabled(provider: String) {}
+                            override fun onProviderDisabled(provider: String) {}
+                        }
+                        try {
+                            lm.requestLocationUpdates(activeProvider, 0L, 0f, listener, Looper.getMainLooper())
+                            cont.invokeOnCancellation {
+                                try {
+                                    lm.removeUpdates(listener)
+                                } catch (_: Exception) {
+                                }
+                            }
+                        } catch (_: Exception) {
+                            if (cont.isActive) cont.resume(null)
                         }
                     }
-                    onNotchTap()
-                    performClick()
                 }
-                return true
+            }
+            if (fresh != null) {
+                return Pair(fresh.latitude, fresh.longitude)
             }
         }
-        return super.onTouchEvent(event)
+
+        return bestLast?.let { Pair(it.latitude, it.longitude) }
     }
 
-    override fun performClick(): Boolean {
-        super.performClick()
-        return true
+    @Suppress("DEPRECATION")
+    private fun resolveExactAreaAndCity(lat: Double, lon: Double): String {
+        return try {
+            val geocoder = Geocoder(this, Locale.getDefault())
+            val list = geocoder.getFromLocation(lat, lon, 1)
+            if (!list.isNullOrEmpty()) {
+                val addr = list[0]
+                val area = addr.subLocality ?: addr.thoroughfare ?: addr.subAdminArea
+                val city = addr.locality ?: addr.adminArea ?: addr.countryName
+                when {
+                    !area.isNullOrBlank() && !city.isNullOrBlank() && !area.equals(city, ignoreCase = true) -> "$area, $city"
+                    !city.isNullOrBlank() -> city
+                    !area.isNullOrBlank() -> area
+                    else -> String.format(Locale.US, "%.2f°, %.2f°", lat, lon)
+                }
+            } else {
+                String.format(Locale.US, "%.2f°, %.2f°", lat, lon)
+            }
+        } catch (_: Exception) {
+            String.format(Locale.US, "%.2f°, %.2f°", lat, lon)
+        }
     }
 
-    private fun resolveEffectiveCondition(): String {
-        if (weatherMode != "auto") return weatherMode
-        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-        return when (weatherCode) {
-            0 -> if (hour in 17..18 || hour in 6..7) "golden_hour" else if (hour >= 20 || hour < 5) "night_clear" else "sunny"
+    private fun checkIsGoldenHour(sunriseIso: String, sunsetIso: String): Boolean {
+        return try {
+            val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.US)
+            val now = System.currentTimeMillis()
+            val sr = fmt.parse(sunriseIso)?.time ?: return false
+            val ss = fmt.parse(sunsetIso)?.time ?: return false
+            val windowMs = 30 * 60 * 1000L
+            abs(now - sr) <= windowMs || abs(now - ss) <= windowMs
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun mapWmoCode(code: Int, isDay: Boolean): String {
+        return when (code) {
+            0 -> if (isDay) "sunny" else "night_clear"
             1, 2 -> "partly_cloudy"
             3 -> "clouds"
             45, 48 -> "fog"
@@ -1266,780 +754,1721 @@ class AnimatedNotchWeatherView(
             61, 63, 65, 66, 67, 80, 81, 82 -> "rain"
             71, 73, 75, 77, 85, 86 -> "snow"
             95, 96, 99 -> "thunder"
-            else -> if (windKmh >= 35.0) "windy" else "partly_cloudy"
+            else -> "clouds"
         }
     }
 
-    private fun isHeatwaveCondition(cond: String): Boolean {
-        return cond == "heatwave" || (tempC >= 40.0 && cond in listOf("sunny", "golden_hour", "partly_cloudy", "heatwave"))
+    override fun onDestroy() {
+        super.onDestroy()
+        if (isReceiverRegistered) {
+            try {
+                unregisterReceiver(receiver)
+            } catch (_: Exception) {
+            }
+            isReceiverRegistered = false
+        }
+        try {
+            val tm = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+            @Suppress("DEPRECATION")
+            tm?.listen(legacyPhoneListener, PhoneStateListener.LISTEN_NONE)
+        } catch (_: Exception) {
+        }
+        scope.cancel()
+        overlayView?.stopAnimator()
+        overlayView?.let { v ->
+            try {
+                if (v.isAttachedToWindow) {
+                    windowManager?.removeView(v)
+                }
+            } catch (_: Exception) {
+            }
+        }
+        overlayView = null
+    }
+}
+
+class NotchNotificationListenerService : NotificationListenerService() {
+    override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        try {
+            val item = sbn ?: return
+            if (item.packageName == packageName) return
+            val extras = item.notification?.extras ?: return
+            val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim() ?: ""
+            val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim() ?: ""
+            if (title.isEmpty() && text.isEmpty()) return
+
+            val appLabel = try {
+                val info = packageManager.getApplicationInfo(item.packageName, 0)
+                packageManager.getApplicationLabel(info).toString()
+            } catch (_: Exception) {
+                item.packageName.substringAfterLast(".")
+            }
+
+            sendBroadcast(
+                Intent("com.tenzo.notch.PEEK_NOTIFICATION")
+                    .setPackage(packageName)
+                    .putExtra("pkg", item.packageName)
+                    .putExtra("app_label", appLabel)
+                    .putExtra("title", title)
+                    .putExtra("text", text)
+            )
+        } catch (_: Exception) {
+        }
+    }
+}
+
+private data class DriftingCloud(
+    var xRatio: Float,
+    val yRatio: Float,
+    val scale: Float,
+    val dir: Float,
+    val speed: Float,
+    val stormTone: Boolean
+)
+
+private data class WindRibbon(
+    var phaseOffset: Float,
+    val yRatio: Float,
+    val amp: Float,
+    val speed: Float,
+    val alpha: Int,
+    val strokeW: Float
+)
+
+class AnimatedNotchWeatherView(context: Context) : View(context) {
+
+    private val prefs = context.getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+    private var notchStyle = 0
+    private var notchWidth = 580f
+    private var notchHeight = 114f
+    private var isExpanded = false
+    private var isScreenActive = true
+    private var statusNote: String? = null
+    private var frameAnimator: ValueAnimator? = null
+    private var battery = BatteryTelemetry()
+    private var mediaState = MediaState()
+    private var activeMediaController: MediaController? = null
+    private var peekAlert: PeekAlert? = null
+    private var callState: Int = TelephonyManager.CALL_STATE_IDLE
+    private var callStartMs: Long? = null
+
+    private var downRawX = 0f
+    private var downRawY = 0f
+    private val touchSlopPx = ViewConfiguration.get(context).scaledTouchSlop.coerceAtLeast(24)
+
+    private var isScrubbingTimeline = false
+    private var scrubTargetMs = 0L
+    private var manualSeekGraceUntilElapsedMs = 0L
+
+    private var prevBtnRect = RectF()
+    private var playBtnRect = RectF()
+    private var nextBtnRect = RectF()
+    private var seekBarRect = RectF()
+    private var iconSpinAngle = 0f
+
+    private val clearSurfacePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(65, 16, 22, 32)
+        style = Paint.Style.FILL
+    }
+    private val expandedClearCardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(212, 10, 14, 22)
+        style = Paint.Style.FILL
+    }
+    private val earpieceSlotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(130, 30, 34, 42)
+        style = Paint.Style.FILL
+    }
+    private val borderOutlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(120, 255, 255, 255)
+        style = Paint.Style.STROKE
+        strokeWidth = 1.6f
+    }
+    private val batteryEdgeGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+    }
+    private val weatherParticlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val windRibbonPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val tempPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        setShadowLayer(8f, 0f, 2f, Color.argb(210, 0, 0, 0))
+    }
+    private val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        textAlign = Paint.Align.RIGHT
+        setShadowLayer(8f, 0f, 2f, Color.argb(210, 0, 0, 0))
+    }
+    private val equalizerBarPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val bgArtPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        isFilterBitmap = true
     }
 
-    private fun computeLunarAgeDays(): Double {
-        val synodicMonth = 29.53058867
-        val knownNewMoonMs = 947182440000L
-        val daysSince = (System.currentTimeMillis() - knownNewMoonMs) / 86_400_000.0
-        val mod = daysSince % synodicMonth
-        return if (mod < 0.0) mod + synodicMonth else mod
+    private val particles = ArrayList<Particle>()
+    private val driftingClouds = ArrayList<DriftingCloud>()
+    private val windRibbons = ArrayList<WindRibbon>()
+    private val clipPath = Path()
+    private var animPhase = 0f
+    private var lightningFlashAlpha = 0
+
+    private var snapshot = WeatherSnapshot(
+        areaAndCity = "Detecting GPS Area...",
+        condition = "sunny",
+        tempC = 25.0,
+        feelsLikeC = 26.0,
+        highC = 28.0,
+        lowC = 17.0,
+        humidity = 54,
+        windKmh = 12.0,
+        uvIndex = 4.0,
+        precipChance = 10,
+        aqiUs = 42,
+        isDay = true,
+        isGoldenHour = false,
+        hourly = listOf(
+            HourlySlot("Now", 25.0, "sunny", 10),
+            HourlySlot("+1h", 26.0, "sunny", 10),
+            HourlySlot("+2h", 25.0, "partly_cloudy", 15),
+            HourlySlot("+3h", 23.0, "clouds", 20),
+            HourlySlot("+4h", 21.0, "night_clear", 5),
+            HourlySlot("+5h", 19.0, "night_clear", 5)
+        )
+    )
+
+    init {
+        initWindRibbons()
+        loadPrefsAndUpdate()
+        startAnimatorLoop()
     }
 
-    private fun activeLunarAgeDays(): Double {
-        val synodicMonth = 29.53058867
-        return ((computeLunarAgeDays() + (timeSec * 0.35)) % synodicMonth)
-    }
-
-    private fun lunarPhaseLabel(ageDays: Double): String {
-        return when {
-            ageDays < 1.2 || ageDays >= 28.4 -> "New Moon"
-            ageDays < 6.4 -> "Waxing Crescent"
-            ageDays < 8.4 -> "First Quarter"
-            ageDays < 13.8 -> "Waxing Gibbous"
-            ageDays < 15.8 -> "Full Moon"
-            ageDays < 21.2 -> "Waning Gibbous"
-            ageDays < 23.2 -> "Last Quarter"
-            else -> "Waning Crescent"
+    private fun startAnimatorLoop() {
+        if (frameAnimator != null) return
+        frameAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 16
+            repeatCount = ValueAnimator.INFINITE
+            addUpdateListener {
+                if (!isAttachedToWindow || !isScreenActive) return@addUpdateListener
+                animPhase += 0.016f
+                if (animPhase > 628f) animPhase = 0f
+                if (mediaState.active && mediaState.isPlaying) {
+                    iconSpinAngle = (iconSpinAngle + 2.4f) % 360f
+                }
+                updateCloudsMotion()
+                updateWindRibbons()
+                updateNaturalParticles()
+                invalidate()
+            }
+            start()
         }
     }
 
-    private fun formatTemp(cVal: Double): String {
-        return if (useFahrenheit) {
-            val f = (cVal * 9.0 / 5.0) + 32.0
-            "${Math.round(f)}°F"
+    fun setScreenActive(active: Boolean) {
+        isScreenActive = active
+        if (!active) {
+            frameAnimator?.pause()
         } else {
-            "${Math.round(cVal)}°C"
+            if (frameAnimator == null) {
+                startAnimatorLoop()
+            } else if (frameAnimator?.isPaused == true) {
+                frameAnimator?.resume()
+            }
+            invalidate()
         }
     }
 
-    private fun stepParticles(dt: Float) {
-        val cond = resolveEffectiveCondition()
-        val windDir = if (cond == "windy" || cond == "dust") -1f else -0.35f
-        for (p in particles) {
-            when (cond) {
-                "rain", "drizzle" -> {
-                    val speed = if (cond == "rain") 1.45f else 0.95f
-                    p.x += windDir * 0.25f * dt
-                    p.y += speed * dt
-                }
-                "snow" -> {
-                    p.x += (sin(timeSec * 1.8f + p.phase) * 0.14f - 0.06f) * dt
-                    p.y += 0.26f * dt
-                }
-                "hail" -> {
-                    p.x += windDir * 0.35f * dt
-                    p.y += 1.75f * dt
-                }
-                "windy", "dust" -> {
-                    val v = if (cond == "windy") 1.35f else 0.95f
-                    p.x -= v * dt
-                    p.y += sin(timeSec * 2.5f + p.phase) * 0.12f * dt
-                }
-                "mist" -> {
-                    p.x += (cos(timeSec * 0.8f + p.phase) * 0.08f + 0.06f) * dt
-                    p.y += sin(timeSec * 1.1f + p.phase) * 0.03f * dt
-                }
-                "fog", "smoke", "grey_sky" -> {
-                    p.x += (sin(timeSec * 0.55f + p.phase) * 0.05f - 0.03f) * dt
-                    p.y += cos(timeSec * 0.7f + p.phase) * 0.02f * dt
-                }
-                else -> {
-                    p.x -= 0.08f * dt
-                    p.y += cos(timeSec * 1.1f + p.phase) * 0.04f * dt
-                }
-            }
-            if (p.y > 1.08f) {
-                p.y = -0.06f
-                p.x = Random.nextFloat()
-            }
-            if (p.x < -0.1f) {
-                p.x = 1.08f
-                p.y = Random.nextFloat()
-            } else if (p.x > 1.1f) {
-                p.x = -0.08f
+    fun stopAnimator() {
+        frameAnimator?.cancel()
+        frameAnimator = null
+    }
+
+    fun applyMediaState(state: MediaState, controller: MediaController? = null) {
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val prev = mediaState
+        val trackChanged = prev.title != state.title || prev.artist != state.artist || prev.packageName != state.packageName
+
+        if (isScrubbingTimeline) {
+            mediaState = state.copy(
+                positionMs = scrubTargetMs,
+                syncedAtElapsedMs = nowElapsed
+            )
+            activeMediaController = if (state.active) controller else null
+            return
+        }
+
+        if (!trackChanged && nowElapsed < manualSeekGraceUntilElapsedMs) {
+            mediaState = state.copy(
+                positionMs = prev.positionMs,
+                syncedAtElapsedMs = prev.syncedAtElapsedMs,
+                playbackSpeed = if (state.isPlaying) 1.0f else 0.0f
+            )
+            activeMediaController = if (state.active) controller else null
+            invalidate()
+            return
+        }
+
+        mediaState = if (trackChanged && state.durationMs > 0L && state.positionMs >= state.durationMs) {
+            state.copy(positionMs = 0L, syncedAtElapsedMs = nowElapsed)
+        } else {
+            state
+        }
+        activeMediaController = if (state.active) controller else null
+        invalidate()
+    }
+
+    private fun computeLivePositionMs(): Long {
+        if (!mediaState.active) return 0L
+        if (isScrubbingTimeline) {
+            return if (mediaState.durationMs > 0L) {
+                scrubTargetMs.coerceIn(0L, mediaState.durationMs)
+            } else {
+                scrubTargetMs.coerceAtLeast(0L)
             }
         }
+        val basePos = mediaState.positionMs.coerceAtLeast(0L)
+        val livePos = if (mediaState.isPlaying && mediaState.syncedAtElapsedMs > 0L) {
+            val elapsed = (SystemClock.elapsedRealtime() - mediaState.syncedAtElapsedMs).coerceAtLeast(0L)
+            basePos + (elapsed * mediaState.playbackSpeed).toLong()
+        } else {
+            basePos
+        }
+        return if (mediaState.durationMs > 0L) {
+            livePos.coerceIn(0L, mediaState.durationMs)
+        } else {
+            livePos.coerceAtLeast(0L)
+        }
+    }
+
+    private fun xToSeekPositionMs(touchX: Float): Long {
+        if (mediaState.durationMs <= 0L || seekBarRect.width() <= 1f) return 0L
+        val ratio = ((touchX - seekBarRect.left) / seekBarRect.width()).coerceIn(0f, 1f)
+        return (ratio * mediaState.durationMs).toLong()
+    }
+
+    private fun commitSeekPosition(targetMs: Long) {
+        val clamped = if (mediaState.durationMs > 0L) targetMs.coerceIn(0L, mediaState.durationMs) else targetMs.coerceAtLeast(0L)
+        val nowElapsed = SystemClock.elapsedRealtime()
+        activeMediaController?.transportControls?.seekTo(clamped)
+        manualSeekGraceUntilElapsedMs = nowElapsed + 1200L
+        mediaState = mediaState.copy(
+            positionMs = clamped,
+            syncedAtElapsedMs = nowElapsed
+        )
+        invalidate()
+    }
+
+    fun updateCallState(state: Int, startMs: Long?) {
+        callState = state
+        callStartMs = startMs
+        invalidate()
+    }
+
+    fun showPeekAlert(alert: PeekAlert) {
+        peekAlert = alert
+        invalidate()
+    }
+
+    fun tickLiveActivity() {
+        val now = System.currentTimeMillis()
+        val currentPeek = peekAlert
+        if (currentPeek != null && now > currentPeek.expiresAtMs) {
+            peekAlert = null
+        }
+        if (callState == TelephonyManager.CALL_STATE_OFFHOOK || currentPeek != null || mediaState.active) {
+            invalidate()
+        }
+    }
+
+    private fun formatCallDuration(): String {
+        val start = callStartMs ?: return "In Call"
+        val elapsedSec = ((System.currentTimeMillis() - start) / 1000L).coerceAtLeast(0L)
+        val mins = elapsedSec / 60L
+        val secs = elapsedSec % 60L
+        return String.format(Locale.US, "%02d:%02d", mins, secs)
+    }
+
+    private fun resolveSyncedAccentColor(): Int {
+        val pkg = mediaState.packageName.lowercase(Locale.US)
+        return when {
+            pkg.contains("spotify") -> Color.parseColor("#1DB954")
+            pkg.contains("youtube") || pkg.contains("ytmusic") -> Color.parseColor("#FF2D55")
+            pkg.contains("soundcloud") -> Color.parseColor("#FF5500")
+            pkg.contains("apple") -> Color.parseColor("#FA233B")
+            else -> Color.parseColor("#32D74B")
+        }
+    }
+
+    private fun initWindRibbons() {
+        windRibbons.clear()
+        windRibbons.add(WindRibbon(0.0f, 0.28f, 5.0f, 0.018f, 200, 2.6f))
+        windRibbons.add(WindRibbon(1.7f, 0.50f, 6.5f, 0.022f, 240, 3.0f))
+        windRibbons.add(WindRibbon(3.4f, 0.72f, 4.5f, 0.015f, 185, 2.4f))
+        windRibbons.add(WindRibbon(4.9f, 0.38f, 5.5f, 0.020f, 210, 2.6f))
+    }
+
+    private fun rebuildCloudDeck(cond: String) {
+        driftingClouds.clear()
+        val storm = cond == "thunder"
+        when (cond) {
+            "clouds", "thunder" -> {
+                driftingClouds.add(DriftingCloud(-0.12f, 0.44f, 1.24f, +1f, 0.0018f, storm))
+                driftingClouds.add(DriftingCloud(0.32f, 0.58f, 1.32f, -1f, 0.0014f, storm))
+                driftingClouds.add(DriftingCloud(0.72f, 0.38f, 1.16f, +1f, 0.0016f, storm))
+                driftingClouds.add(DriftingCloud(1.10f, 0.52f, 1.26f, -1f, 0.0019f, storm))
+                driftingClouds.add(DriftingCloud(0.18f, 0.28f, 1.02f, -1f, 0.0012f, storm))
+            }
+            "partly_cloudy" -> {
+                driftingClouds.add(DriftingCloud(-0.08f, 0.56f, 1.12f, +1f, 0.0016f, false))
+                driftingClouds.add(DriftingCloud(0.86f, 0.45f, 1.18f, -1f, 0.0014f, false))
+                driftingClouds.add(DriftingCloud(0.46f, 0.66f, 1.04f, +1f, 0.0012f, false))
+            }
+            "rain", "drizzle", "snow", "hail" -> {
+                driftingClouds.add(DriftingCloud(0.15f, 0.32f, 1.05f, +1f, 0.0015f, storm))
+                driftingClouds.add(DriftingCloud(0.65f, 0.34f, 1.10f, -1f, 0.0013f, storm))
+            }
+            else -> {
+                driftingClouds.add(DriftingCloud(0.15f, 0.42f, 0.96f, +1f, 0.0013f, false))
+                driftingClouds.add(DriftingCloud(0.85f, 0.48f, 0.94f, -1f, 0.0012f, false))
+            }
+        }
+    }
+
+    fun loadPrefsAndUpdate() {
+        val density = resources.displayMetrics.density
+        notchStyle = prefs.getInt("notch_style", 0)
+        notchWidth = (prefs.getInt("notch_width", 225).coerceIn(130, 340)) * density
+        notchHeight = (prefs.getInt("notch_height", 44).coerceIn(30, 72)) * density
+        if (!prefs.getBoolean("smart_peek_enabled", true)) {
+            peekAlert = null
+        }
+        particles.clear()
+        rebuildCloudDeck(activeWeatherCondition())
+        requestLayout()
+        invalidate()
+    }
+
+    fun applyBatteryTelemetry(newBattery: BatteryTelemetry) {
+        battery = newBattery
+        invalidate()
+    }
+
+    fun applyWeatherSnapshot(newSnap: WeatherSnapshot) {
+        snapshot = newSnap
+        statusNote = null
+        particles.clear()
+        rebuildCloudDeck(activeWeatherCondition())
+        invalidate()
+    }
+
+    fun setStatusNote(note: String) {
+        statusNote = note
+        invalidate()
+    }
+
+    private fun activeWeatherCondition(): String {
+        val forced = (prefs.getString("forced_weather", "") ?: "").lowercase(Locale.US)
+        return when {
+            forced.isEmpty() -> snapshot.condition
+            forced == "clear" -> "sunny"
+            forced == "thunderstorm" -> "thunder"
+            forced == "dusty" -> "dust"
+            else -> forced
+        }
+    }
+
+    private fun isGoldenHourActive(): Boolean {
+        val cond = activeWeatherCondition()
+        return cond == "golden_hour" || (cond == "sunny" && snapshot.isGoldenHour)
+    }
+
+    private fun formatTemp(tempC: Double): String {
+        val useF = prefs.getBoolean("use_fahrenheit", false)
+        val value = if (useF) (tempC * 9.0 / 5.0) + 32.0 else tempC
+        return "${value.toInt()}°"
+    }
+
+    private fun resolveEdgeGlowColor(): Int? {
+        if (!prefs.getBoolean("battery_edge_glow", true)) return null
+        val pulse = 0.72f + 0.28f * sin(animPhase * 3.0f)
+        return when {
+            battery.isCharging -> {
+                val alpha = (235 * pulse).toInt().coerceIn(95, 255)
+                Color.argb(alpha, 48, 209, 88)
+            }
+            battery.percentage <= 20 -> {
+                val alpha = (235 * pulse).toInt().coerceIn(95, 255)
+                Color.argb(alpha, 255, 59, 48)
+            }
+            else -> null
+        }
+    }
+
+    private fun drawBatteryEdgeGlow(canvas: Canvas, rect: RectF, radius: Float, isClassicNotch: Boolean) {
+        val glowColor = resolveEdgeGlowColor() ?: return
+        val outerAlpha = (Color.alpha(glowColor) * 0.42f).toInt().coerceIn(25, 160)
+
+        batteryEdgeGlowPaint.color = Color.argb(outerAlpha, Color.red(glowColor), Color.green(glowColor), Color.blue(glowColor))
+        batteryEdgeGlowPaint.strokeWidth = 7.5f
+        if (isClassicNotch) {
+            canvas.drawPath(clipPath, batteryEdgeGlowPaint)
+        } else {
+            canvas.drawRoundRect(rect, radius, radius, batteryEdgeGlowPaint)
+        }
+
+        batteryEdgeGlowPaint.color = glowColor
+        batteryEdgeGlowPaint.strokeWidth = 3.2f
+        if (isClassicNotch) {
+            canvas.drawPath(clipPath, batteryEdgeGlowPaint)
+        } else {
+            canvas.drawRoundRect(rect, radius, radius, batteryEdgeGlowPaint)
+        }
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val density = resources.displayMetrics.density
+        val hasPeek = peekAlert != null && prefs.getBoolean("smart_peek_enabled", true)
+        val w = (if (isExpanded || hasPeek) maxOf(notchWidth * 1.92f, 396f * density) else notchWidth)
+            .toInt()
+            .coerceAtLeast(120)
+        val h = (if (isExpanded) maxOf(notchHeight * 7.5f, 342f * density) else if (hasPeek) maxOf(notchHeight * 1.85f, 84f * density) else notchHeight)
+            .toInt()
+            .coerceAtLeast(48)
+        setMeasuredDimension(w, h)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        val tx = event.x
+        val ty = event.y
+
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downRawX = event.rawX
+                downRawY = event.rawY
+
+                if (isExpanded && mediaState.active && mediaState.durationMs > 0L && seekBarRect.contains(tx, ty)) {
+                    isScrubbingTimeline = true
+                    scrubTargetMs = xToSeekPositionMs(tx)
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    invalidate()
+                    return true
+                }
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (isScrubbingTimeline) {
+                    scrubTargetMs = xToSeekPositionMs(tx)
+                    invalidate()
+                    return true
+                }
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                if (isScrubbingTimeline) {
+                    val target = scrubTargetMs
+                    isScrubbingTimeline = false
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    commitSeekPosition(target)
+                    return true
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                if (isScrubbingTimeline) {
+                    val target = xToSeekPositionMs(tx)
+                    isScrubbingTimeline = false
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    commitSeekPosition(target)
+                    return true
+                }
+
+                val dx = abs(event.rawX - downRawX)
+                val dy = abs(event.rawY - downRawY)
+                if (dx <= touchSlopPx && dy <= touchSlopPx) {
+                    if (isExpanded && mediaState.active) {
+                        val ctrl = activeMediaController
+                        val tc = ctrl?.transportControls
+                        if (tc != null) {
+                            when {
+                                prevBtnRect.contains(tx, ty) -> {
+                                    tc.skipToPrevious()
+                                    manualSeekGraceUntilElapsedMs = SystemClock.elapsedRealtime() + 800L
+                                    mediaState = mediaState.copy(positionMs = 0L, syncedAtElapsedMs = SystemClock.elapsedRealtime())
+                                    invalidate()
+                                    return true
+                                }
+                                playBtnRect.contains(tx, ty) -> {
+                                    val nowPos = computeLivePositionMs()
+                                    if (mediaState.isPlaying) {
+                                        tc.pause()
+                                        mediaState = mediaState.copy(
+                                            isPlaying = false,
+                                            playbackSpeed = 0f,
+                                            positionMs = nowPos,
+                                            syncedAtElapsedMs = SystemClock.elapsedRealtime()
+                                        )
+                                    } else {
+                                        tc.play()
+                                        mediaState = mediaState.copy(
+                                            isPlaying = true,
+                                            playbackSpeed = 1.0f,
+                                            positionMs = nowPos,
+                                            syncedAtElapsedMs = SystemClock.elapsedRealtime()
+                                        )
+                                    }
+                                    invalidate()
+                                    return true
+                                }
+                                nextBtnRect.contains(tx, ty) -> {
+                                    tc.skipToNext()
+                                    manualSeekGraceUntilElapsedMs = SystemClock.elapsedRealtime() + 800L
+                                    mediaState = mediaState.copy(positionMs = 0L, syncedAtElapsedMs = SystemClock.elapsedRealtime())
+                                    invalidate()
+                                    return true
+                                }
+                                seekBarRect.contains(tx, ty) && mediaState.durationMs > 0L -> {
+                                    commitSeekPosition(xToSeekPositionMs(tx))
+                                    return true
+                                }
+                            }
+                        }
+                    }
+                    if (peekAlert != null) {
+                        peekAlert = null
+                        requestLayout()
+                        invalidate()
+                        return true
+                    }
+                    isExpanded = !isExpanded
+                    particles.clear()
+                    requestLayout()
+                    invalidate()
+                }
+                return true
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+
+    private fun drawExpandedMediaBackground(canvas: Canvas, rect: RectF) {
+        if (!isExpanded || !prefs.getBoolean("media_pill_enabled", true) || !mediaState.active) return
+
+        val art = mediaState.artwork
+        if (art != null && !art.isRecycled) {
+            val scale = maxOf(rect.width() / art.width.coerceAtLeast(1), rect.height() / art.height.coerceAtLeast(1))
+            val drawW = art.width * scale
+            val drawH = art.height * scale
+            val dstRect = RectF(
+                rect.centerX() - drawW / 2f,
+                rect.centerY() - drawH / 2f,
+                rect.centerX() + drawW / 2f,
+                rect.centerY() + drawH / 2f
+            )
+            bgArtPaint.alpha = 92
+            canvas.drawBitmap(art, Rect(0, 0, art.width, art.height), dstRect, bgArtPaint)
+
+            val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    rect.left,
+                    rect.top,
+                    rect.left,
+                    rect.bottom,
+                    intArrayOf(
+                        Color.argb(145, 10, 14, 22),
+                        Color.argb(165, 12, 16, 26),
+                        Color.argb(210, 8, 11, 18)
+                    ),
+                    floatArrayOf(0f, 0.55f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRect(rect, scrimPaint)
+        } else {
+            val accent = resolveSyncedAccentColor()
+            val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = RadialGradient(
+                    rect.right - rect.width() * 0.22f,
+                    rect.centerY(),
+                    rect.width() * 0.55f,
+                    intArrayOf(
+                        Color.argb(90, Color.red(accent), Color.green(accent), Color.blue(accent)),
+                        Color.TRANSPARENT
+                    ),
+                    floatArrayOf(0f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRect(rect, glowPaint)
+
+            val icon = mediaState.appIcon
+            if (icon != null && !icon.isRecycled) {
+                bgArtPaint.alpha = 56
+                val side = minOf(rect.width(), rect.height()) * 0.54f
+                val bgIconRect = RectF(
+                    rect.right - side - 26f,
+                    rect.centerY() - side / 2f,
+                    rect.right - 26f,
+                    rect.centerY() + side / 2f
+                )
+                canvas.drawBitmap(icon, Rect(0, 0, icon.width, icon.height), bgIconRect, bgArtPaint)
+            }
+        }
+        bgArtPaint.alpha = 255
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        btnPrevRect.setEmpty()
-        btnPlayPauseRect.setEmpty()
-        btnNextRect.setEmpty()
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
 
-        val viewW = width.toFloat()
-        val viewH = height.toFloat()
-        if (viewW <= 2f || viewH <= 2f) return
+        val rect = RectF(0f, 0f, w, h)
+        val basePaint = if (isExpanded) expandedClearCardPaint else clearSurfacePaint
 
-        val cond = resolveEffectiveCondition()
-        val baseCollapsedW = dp(widthDp).toFloat()
-        val collapsedW = if (mediaActive) max(baseCollapsedW, dp(244).toFloat()) else baseCollapsedW
-        val collapsedH = dp(heightDp).toFloat()
-        val collapsedTop = when (notchStyle) {
-            "iphone_notch", "edge_notch" -> 0f
-            else -> dp(topMarginDp).toFloat()
-        }
-
-        val expandedW = min(viewW - dp(8), dp(348).toFloat())
-        val expandedH = min(viewH - dp(8), if (mediaActive) dp(236).toFloat() else dp(212).toFloat())
-        val expandedTop = dp(6).toFloat()
-
-        val curW = collapsedW + (expandedW - collapsedW) * expandProgress
-        val curH = collapsedH + (expandedH - collapsedH) * expandProgress
-        val curTop = collapsedTop + (expandedTop - collapsedTop) * expandProgress
-
-        val centerX = viewW / 2f
-        val left = centerX - curW / 2f
-        val right = centerX + curW / 2f
-        val bottom = curTop + curH
-
-        cardRect.set(left, curTop, right, bottom)
-        buildShapePath(notchPath, cardRect, expandProgress)
-
-        val (skyTop, skyBot, glowColor) = skyPaletteForCondition(cond)
-        bodyPaint.shader = LinearGradient(
-            left, curTop, left, bottom,
-            skyTop, skyBot,
-            Shader.TileMode.CLAMP
-        )
-
-        canvas.save()
         clipPath.reset()
-        clipPath.addPath(notchPath)
-        canvas.clipPath(clipPath)
-        canvas.drawPath(notchPath, bodyPaint)
-
-        drawWeatherAtmosphere(canvas, cardRect, cond)
-        drawGlassSheen(canvas, cardRect)
-
-        if (expandProgress < 0.45f) {
-            drawCollapsedHud(canvas, cardRect, cond, 1f - (expandProgress / 0.45f).coerceIn(0f, 1f))
-        }
-        if (expandProgress > 0.25f) {
-            drawExpandedCard(canvas, cardRect, cond, ((expandProgress - 0.25f) / 0.75f).coerceIn(0f, 1f))
-        }
-
-        if (notchStyle == "iphone_notch" && expandProgress < 0.35f) {
-            drawEarpieceGrille(canvas, cardRect)
-        }
-
-        canvas.restore()
-
-        val edgeColor = when {
-            batteryEdgeGlow && isCharging -> Color.parseColor("#30D158")
-            batteryEdgeGlow && batteryPct <= 20 -> Color.parseColor("#FF453A")
-            isHeatwaveCondition(cond) -> Color.parseColor("#FF9F0A")
-            else -> glowColor
-        }
-        borderPaint.color = edgeColor
-        canvas.drawPath(notchPath, borderPaint)
-    }
-
-    private fun buildShapePath(outPath: Path, rect: RectF, exp: Float) {
-        outPath.reset()
-        if (exp > 0.08f) {
-            val r = dp(24).toFloat() * exp + dp(16).toFloat() * (1f - exp)
-            outPath.addRoundRect(rect, r, r, Path.Direction.CW)
-            return
-        }
-
         when (notchStyle) {
-            "iphone_notch" -> {
-                val r = dp(18).toFloat()
-                outPath.moveTo(rect.left, rect.top)
-                outPath.lineTo(rect.right, rect.top)
-                outPath.lineTo(rect.right, rect.bottom - r)
-                outPath.quadTo(rect.right, rect.bottom, rect.right - r, rect.bottom)
-                outPath.lineTo(rect.left + r, rect.bottom)
-                outPath.quadTo(rect.left, rect.bottom, rect.left, rect.bottom - r)
-                outPath.close()
+            1 -> {
+                val r = minOf(50f, h * 0.45f)
+                clipPath.moveTo(0f, 0f)
+                clipPath.lineTo(w, 0f)
+                clipPath.lineTo(w, h - r)
+                clipPath.quadTo(w, h, w - r, h)
+                clipPath.lineTo(r, h)
+                clipPath.quadTo(0f, h, 0f, h - r)
+                clipPath.close()
+
+                canvas.drawPath(clipPath, basePaint)
+                drawIphoneEarpiece(canvas, w)
+                canvas.save()
+                canvas.clipPath(clipPath)
+                drawSeamlessAtmosphere(canvas, rect)
+                drawExpandedMediaBackground(canvas, rect)
+                drawWeatherLayer(canvas, rect)
+                drawNaturalGlassFinish(canvas, rect, r, isClassicNotch = true)
+                canvas.restore()
+                drawBatteryEdgeGlow(canvas, rect, r, isClassicNotch = true)
             }
-            "split_island" -> {
-                val gap = dp(14).toFloat()
-                val halfW = max(dp(44).toFloat(), (rect.width() - gap) / 2f)
-                val r = rect.height() / 2f
-                val leftRect = RectF(rect.left, rect.top, rect.left + halfW, rect.bottom)
-                val rightRect = RectF(rect.right - halfW, rect.top, rect.right, rect.bottom)
-                outPath.addRoundRect(leftRect, r, r, Path.Direction.CW)
-                outPath.addRoundRect(rightRect, r, r, Path.Direction.CW)
+            2 -> {
+                val gap = 14f
+                val orbSize = minOf(h, 96f)
+                val mainW = (w - orbSize - gap).coerceAtLeast(h)
+                val mainRect = RectF(0f, 0f, mainW, h)
+                val orbRect = RectF(mainW + gap, 0f, w, orbSize)
+
+                canvas.drawRoundRect(mainRect, h / 2f, h / 2f, basePaint)
+                canvas.drawRoundRect(mainRect, h / 2f, h / 2f, borderOutlinePaint)
+                canvas.drawRoundRect(orbRect, orbSize / 2f, orbSize / 2f, basePaint)
+                canvas.drawRoundRect(orbRect, orbSize / 2f, orbSize / 2f, borderOutlinePaint)
+
+                clipPath.addRoundRect(mainRect, h / 2f, h / 2f, Path.Direction.CW)
+                canvas.save()
+                canvas.clipPath(clipPath)
+                drawSeamlessAtmosphere(canvas, mainRect)
+                drawExpandedMediaBackground(canvas, mainRect)
+                drawWeatherLayer(canvas, mainRect)
+                drawNaturalGlassFinish(canvas, mainRect, h / 2f, isClassicNotch = false)
+                canvas.restore()
+                drawBatteryEdgeGlow(canvas, mainRect, h / 2f, isClassicNotch = false)
             }
-            "mini_capsule" -> {
-                val capW = min(rect.width(), dp(128).toFloat())
-                val cx = rect.centerX()
-                val capRect = RectF(cx - capW / 2f, rect.top, cx + capW / 2f, rect.bottom)
-                val r = capRect.height() / 2f
-                outPath.addRoundRect(capRect, r, r, Path.Direction.CW)
-            }
-            "pill_notch" -> {
-                val pillW = min(rect.width(), dp(168).toFloat())
-                val cx = rect.centerX()
-                val pillRect = RectF(cx - pillW / 2f, rect.top, cx + pillW / 2f, rect.bottom)
-                val r = pillRect.height() / 2f
-                outPath.addRoundRect(pillRect, r, r, Path.Direction.CW)
-            }
-            "edge_notch" -> {
-                val r = dp(10).toFloat()
-                outPath.moveTo(rect.left, rect.top)
-                outPath.lineTo(rect.right, rect.top)
-                outPath.lineTo(rect.right, rect.bottom - r)
-                outPath.quadTo(rect.right, rect.bottom, rect.right - r, rect.bottom)
-                outPath.lineTo(rect.left + r, rect.bottom)
-                outPath.quadTo(rect.left, rect.bottom, rect.left, rect.bottom - r)
-                outPath.close()
+            3 -> {
+                val capW = if (isExpanded) w else w * 0.84f
+                val capRect = RectF((w - capW) / 2f, 0f, (w + capW) / 2f, h)
+                clipPath.addRoundRect(capRect, h / 2f, h / 2f, Path.Direction.CW)
+
+                canvas.drawPath(clipPath, basePaint)
+                canvas.save()
+                canvas.clipPath(clipPath)
+                drawSeamlessAtmosphere(canvas, capRect)
+                drawExpandedMediaBackground(canvas, capRect)
+                drawWeatherLayer(canvas, capRect)
+                drawNaturalGlassFinish(canvas, capRect, h / 2f, isClassicNotch = false)
+                canvas.restore()
+                canvas.drawRoundRect(capRect, h / 2f, h / 2f, borderOutlinePaint)
+                drawBatteryEdgeGlow(canvas, capRect, h / 2f, isClassicNotch = false)
             }
             else -> {
-                val r = rect.height() / 2f
-                outPath.addRoundRect(rect, r, r, Path.Direction.CW)
+                val r = if (isExpanded) 52f else h / 2f
+                clipPath.addRoundRect(rect, r, r, Path.Direction.CW)
+
+                canvas.drawPath(clipPath, basePaint)
+                canvas.save()
+                canvas.clipPath(clipPath)
+                drawSeamlessAtmosphere(canvas, rect)
+                drawExpandedMediaBackground(canvas, rect)
+                drawWeatherLayer(canvas, rect)
+                drawNaturalGlassFinish(canvas, rect, r, isClassicNotch = false)
+                canvas.restore()
+                canvas.drawRoundRect(rect, r, r, borderOutlinePaint)
+                drawBatteryEdgeGlow(canvas, rect, r, isClassicNotch = false)
             }
+        }
+
+        val currentPeek = peekAlert
+        if (!isExpanded && currentPeek != null && prefs.getBoolean("smart_peek_enabled", true)) {
+            drawSmartPeekBanner(canvas, w, h, currentPeek)
+        } else if (isExpanded) {
+            drawFullIosWeatherCard(canvas, w, h)
+        } else {
+            drawBoldAlignedReadout(canvas, w, h)
         }
     }
 
-    private fun drawEarpieceGrille(canvas: Canvas, rect: RectF) {
-        val gw = dp(52).toFloat()
-        val gh = dp(5).toFloat()
-        val gx = rect.centerX() - gw / 2f
-        val gy = rect.top + dp(7).toFloat()
-        grilleRect.set(gx, gy, gx + gw, gy + gh)
-        grillePaint.color = Color.parseColor("#18181B")
-        canvas.drawRoundRect(grilleRect, gh / 2f, gh / 2f, grillePaint)
+    private fun drawSmartPeekBanner(canvas: Canvas, w: Float, h: Float, alert: PeekAlert) {
+        val pad = 26f
+        val appPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#64D2FF")
+            textSize = 20f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setShadowLayer(4f, 0f, 1f, Color.BLACK)
+        }
+        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 23f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setShadowLayer(4f, 0f, 1f, Color.BLACK)
+        }
+        val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#E5E5EA")
+            textSize = 19f
+            setShadowLayer(3f, 0f, 1f, Color.BLACK)
+        }
+
+        canvas.drawText(alert.appLabel.take(24), pad, h * 0.34f, appPaint)
+        val headerText = if (alert.title.isNotEmpty()) alert.title.take(36) else alert.text.take(36)
+        canvas.drawText(headerText, pad, h * 0.63f, titlePaint)
+        if (alert.title.isNotEmpty() && alert.text.isNotEmpty()) {
+            canvas.drawText(alert.text.take(46), pad, h * 0.87f, bodyPaint)
+        }
     }
 
-    private fun drawGlassSheen(canvas: Canvas, rect: RectF) {
-        particlePaint.shader = LinearGradient(
-            rect.left, rect.top, rect.left, rect.top + rect.height() * 0.55f,
-            Color.parseColor("#26FFFFFF"),
-            Color.TRANSPARENT,
+    private fun drawSeamlessAtmosphere(canvas: Canvas, rect: RectF) {
+        val cond = activeWeatherCondition()
+        val golden = isGoldenHourActive()
+
+        val centerGlow = when {
+            golden -> Color.argb(95, 255, 165, 20)
+            cond == "sunny" -> Color.argb(75, 255, 214, 10)
+            cond == "partly_cloudy" -> Color.argb(75, 90, 165, 255)
+            cond == "night_clear" -> Color.argb(80, 65, 105, 195)
+            cond == "clouds" -> Color.argb(85, 110, 128, 152)
+            cond == "rain" || cond == "drizzle" -> Color.argb(85, 52, 122, 196)
+            cond == "thunder" -> Color.argb(105, 78, 56, 130)
+            cond == "snow" || cond == "hail" -> Color.argb(80, 120, 165, 215)
+            cond == "fog" || cond == "mist" || cond == "haze" -> Color.argb(85, 165, 180, 198)
+            cond == "smoke" -> Color.argb(90, 115, 120, 128)
+            cond == "dust" -> Color.argb(95, 210, 132, 42)
+            cond == "windy" -> Color.argb(75, 72, 152, 214)
+            else -> Color.argb(55, 110, 135, 165)
+        }
+
+        val bgShader = RadialGradient(
+            rect.centerX(),
+            rect.centerY(),
+            rect.width() * 0.56f,
+            intArrayOf(centerGlow, Color.TRANSPARENT),
+            floatArrayOf(0.15f, 1.0f),
             Shader.TileMode.CLAMP
         )
-        canvas.drawRect(rect.left, rect.top, rect.right, rect.top + rect.height() * 0.55f, particlePaint)
-        particlePaint.shader = null
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = bgShader }
+        canvas.drawRect(rect, paint)
     }
 
-    private fun drawGreyAtmosphericGradient(canvas: Canvas, rect: RectF, dense: Boolean) {
-        val alphaTop = if (dense) 195 else 150
-        val alphaMid = if (dense) 215 else 170
-        val alphaBot = if (dense) 225 else 180
-        particlePaint.shader = LinearGradient(
-            rect.left, rect.top, rect.right, rect.bottom,
+    private fun drawNaturalGlassFinish(canvas: Canvas, rect: RectF, radius: Float, isClassicNotch: Boolean) {
+        val topSheen = LinearGradient(
+            rect.left,
+            rect.top,
+            rect.left,
+            rect.top + rect.height() * 0.36f,
             intArrayOf(
-                Color.argb(alphaTop, 58, 65, 76),
-                Color.argb(alphaMid, 98, 106, 118),
-                Color.argb(alphaBot, 140, 148, 160),
-                Color.argb(alphaTop, 72, 79, 90)
-            ),
-            floatArrayOf(0f, 0.35f, 0.72f, 1f),
-            Shader.TileMode.CLAMP
-        )
-        canvas.drawRect(rect, particlePaint)
-        particlePaint.shader = null
-    }
-
-    private fun drawGlowingMoonAndCraters(canvas: Canvas, cx: Float, cy: Float, radius: Float, starGazing: Boolean) {
-        val haloPulse = 1.0f + 0.05f * sin(timeSec * 2.2f)
-        val haloRadius = radius * 2.4f * haloPulse
-        particlePaint.shader = RadialGradient(
-            cx, cy, haloRadius,
-            intArrayOf(
-                Color.argb(175, 224, 238, 255),
-                Color.argb(90, 155, 190, 250),
+                Color.argb(48, 255, 255, 255),
                 Color.TRANSPARENT
             ),
-            floatArrayOf(0f, 0.45f, 1f),
+            floatArrayOf(0f, 1.0f),
             Shader.TileMode.CLAMP
         )
-        canvas.drawCircle(cx, cy, haloRadius, particlePaint)
-        particlePaint.shader = null
-
-        val synodicMonth = 29.53058867
-        val age = activeLunarAgeDays()
-        val phaseRatio = (age / synodicMonth).toFloat().coerceIn(0f, 1f)
-
-        val saveCount = canvas.saveLayer(cx - radius * 1.4f, cy - radius * 1.4f, cx + radius * 1.4f, cy + radius * 1.4f, null)
-
-        particlePaint.shader = RadialGradient(
-            cx - radius * 0.25f, cy - radius * 0.25f, radius * 1.2f,
-            intArrayOf(
-                Color.parseColor("#FFFFFF"),
-                Color.parseColor("#E5E9F0"),
-                Color.parseColor("#B8C2D1")
-            ),
-            floatArrayOf(0f, 0.65f, 1f),
-            Shader.TileMode.CLAMP
-        )
-        canvas.drawCircle(cx, cy, radius, particlePaint)
-        particlePaint.shader = null
-
-        val craterFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(105, 118, 128, 142)
-            style = Paint.Style.FILL
-        }
-        val craters = arrayOf(
-            floatArrayOf(-0.32f, -0.22f, 0.22f),
-            floatArrayOf(0.24f, -0.30f, 0.16f),
-            floatArrayOf(0.14f, 0.24f, 0.25f),
-            floatArrayOf(-0.24f, 0.30f, 0.15f),
-            floatArrayOf(0.38f, 0.05f, 0.13f)
-        )
-        for (c in craters) {
-            canvas.drawCircle(cx + c[0] * radius, cy + c[1] * radius, c[2] * radius, craterFill)
-        }
-
-        val clearPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
-        }
-        if (phaseRatio < 0.5f) {
-            val wax = phaseRatio * 2.0f
-            val shiftX = -radius * 0.25f - (wax * radius * 1.95f)
-            canvas.drawCircle(cx + shiftX, cy - radius * 0.08f, radius * 1.04f, clearPaint)
+        val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = topSheen }
+        if (isClassicNotch) {
+            canvas.drawRect(rect.left, rect.top, rect.right, rect.top + rect.height() * 0.36f, sheenPaint)
         } else {
-            val wane = (phaseRatio - 0.5f) * 2.0f
-            val shiftX = radius * 2.20f - (wane * radius * 1.95f)
-            canvas.drawCircle(cx + shiftX, cy + radius * 0.08f, radius * 1.04f, clearPaint)
+            canvas.drawRoundRect(rect, radius, radius, sheenPaint)
         }
-        canvas.restoreToCount(saveCount)
+    }
 
-        if (starGazing) {
-            val count = 8
-            for (i in 0 until count) {
-                val sx = cx + radius * (1.8f + (i % 4) * 1.1f)
-                val sy = cy + sin(timeSec * 2.5f + i) * radius * 0.7f
-                val tw = (110 + 145 * abs(sin(timeSec * 3.2f + i))).toInt().coerceIn(60, 255)
-                particlePaint.color = Color.argb(tw, 255, 255, 255)
-                canvas.drawCircle(sx, sy, dp(2).toFloat(), particlePaint)
+    private fun drawRightEqualizerAndSpinningIcon(canvas: Canvas, rightEdgeX: Float, centerY: Float, pillHeight: Float) {
+        val iconRadius = (pillHeight * 0.22f).coerceIn(9f, 16f)
+        val iconCenterX = rightEdgeX - iconRadius - 2f
+
+        val barCount = 4
+        val barWidth = (pillHeight * 0.055f).coerceIn(2.6f, 4.5f)
+        val barGap = barWidth * 0.85f
+        val eqTotalW = barCount * barWidth + (barCount - 1) * barGap
+        val eqStartX = iconCenterX - iconRadius - 10f - eqTotalW
+        val maxBarH = (pillHeight * 0.44f).coerceIn(12f, 24f)
+
+        equalizerBarPaint.color = resolveSyncedAccentColor()
+        for (i in 0 until barCount) {
+            val ampFactor = if (mediaState.isPlaying) {
+                0.28f + 0.72f * abs(sin(animPhase * (5.2f + i * 1.1f) + i * 1.2f))
+            } else {
+                0.22f
+            }
+            val bh = (maxBarH * ampFactor).coerceAtLeast(4f)
+            val bx = eqStartX + i * (barWidth + barGap)
+            val barRect = RectF(bx, centerY - bh / 2f, bx + barWidth, centerY + bh / 2f)
+            canvas.drawRoundRect(barRect, barWidth / 2f, barWidth / 2f, equalizerBarPaint)
+        }
+
+        val thumbBmp = mediaState.artwork ?: mediaState.appIcon
+        canvas.save()
+        canvas.translate(iconCenterX, centerY)
+        if (mediaState.isPlaying) {
+            canvas.rotate(iconSpinAngle)
+        }
+        val circleRect = RectF(-iconRadius, -iconRadius, iconRadius, iconRadius)
+        if (thumbBmp != null && !thumbBmp.isRecycled) {
+            val p = Path().apply { addCircle(0f, 0f, iconRadius, Path.Direction.CW) }
+            canvas.clipPath(p)
+            canvas.drawBitmap(thumbBmp, Rect(0, 0, thumbBmp.width, thumbBmp.height), circleRect, bgArtPaint)
+        } else {
+            val fallbackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#0A84FF") }
+            canvas.drawCircle(0f, 0f, iconRadius, fallbackPaint)
+        }
+        canvas.restore()
+
+        val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(180, 255, 255, 255)
+            style = Paint.Style.STROKE
+            strokeWidth = 1.6f
+        }
+        canvas.drawCircle(iconCenterX, centerY, iconRadius, ringPaint)
+    }
+
+    private fun drawBoldAlignedReadout(canvas: Canvas, w: Float, h: Float) {
+        val pillRect = when (notchStyle) {
+            2 -> RectF(0f, 0f, (w - minOf(h, 96f) - 14f).coerceAtLeast(h), h)
+            3 -> {
+                val capW = w * 0.84f
+                RectF((w - capW) / 2f, 0f, (w + capW) / 2f, h)
+            }
+            else -> RectF(0f, 0f, w, h)
+        }
+
+        val fontSize = (pillRect.height() * 0.42f).coerceIn(22f, 38f)
+        tempPaint.textSize = fontSize
+        badgePaint.textSize = fontSize * 0.80f
+
+        val liveActivityOn = prefs.getBoolean("live_activity_enabled", true)
+        val mediaPillOn = prefs.getBoolean("media_pill_enabled", true)
+
+        val leftLabel = if (mediaPillOn && mediaState.active && mediaState.title.isNotEmpty()) {
+            mediaState.title.take(11)
+        } else {
+            formatTemp(snapshot.tempC)
+        }
+
+        val padX = (pillRect.width() * 0.055f).coerceIn(14f, 26f)
+        val fm = tempPaint.fontMetrics
+        val baselineY = pillRect.centerY() - (fm.ascent + fm.descent) / 2f
+
+        canvas.drawText(leftLabel, pillRect.left + padX, baselineY, tempPaint)
+
+        if (mediaPillOn && mediaState.active) {
+            drawRightEqualizerAndSpinningIcon(
+                canvas = canvas,
+                rightEdgeX = pillRect.right - padX,
+                centerY = pillRect.centerY(),
+                pillHeight = pillRect.height()
+            )
+        } else {
+            val rightText = when {
+                liveActivityOn && callState == TelephonyManager.CALL_STATE_OFFHOOK -> formatCallDuration()
+                liveActivityOn && callState == TelephonyManager.CALL_STATE_RINGING -> "CALL"
+                battery.isCharging -> "${battery.percentage}%⚡"
+                battery.percentage <= 20 -> "${battery.percentage}% LOW"
+                else -> "${battery.percentage}%"
+            }
+            badgePaint.color = when {
+                liveActivityOn && callState != TelephonyManager.CALL_STATE_IDLE -> Color.parseColor("#30D158")
+                battery.isCharging -> Color.parseColor("#32D74B")
+                battery.percentage <= 20 -> Color.parseColor("#FF453A")
+                else -> Color.parseColor("#F2F2F7")
+            }
+            canvas.drawText(rightText, pillRect.right - padX, baselineY, badgePaint)
+        }
+    }
+
+    private fun formatTimeMs(ms: Long): String {
+        val totalSec = (ms / 1000L).coerceAtLeast(0L)
+        val mins = totalSec / 60L
+        val secs = totalSec % 60L
+        return String.format(Locale.US, "%d:%02d", mins, secs)
+    }
+
+    private fun drawFullIosWeatherCard(canvas: Canvas, w: Float, h: Float) {
+        val cond = activeWeatherCondition()
+        val golden = isGoldenHourActive()
+
+        val cityPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 28f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setShadowLayer(5f, 0f, 1.5f, Color.BLACK)
+        }
+        val condPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (golden || cond == "sunny") Color.parseColor("#FFD60A") else Color.parseColor("#8CE8FF")
+            textSize = 19f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setShadowLayer(4f, 0f, 1.5f, Color.BLACK)
+        }
+        val bigTempPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 50f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.RIGHT
+            setShadowLayer(5f, 0f, 2f, Color.BLACK)
+        }
+        val metaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#F2F2F7")
+            textSize = 17.5f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setShadowLayer(3f, 0f, 1f, Color.BLACK)
+        }
+        val battColor = when {
+            battery.isCharging -> Color.parseColor("#30D158")
+            battery.percentage <= 20 -> Color.parseColor("#FF453A")
+            else -> Color.parseColor("#E5E5EA")
+        }
+        val battPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = battColor
+            textSize = 17.5f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setShadowLayer(3f, 0f, 1f, Color.BLACK)
+        }
+        val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(110, 255, 255, 255)
+            strokeWidth = 2f
+        }
+
+        val pad = 30f
+        val titleLabel = statusNote ?: snapshot.areaAndCity
+        canvas.drawText(titleLabel.take(28), pad, 44f, cityPaint)
+
+        val prettyCond = when (cond) {
+            "golden_hour" -> "Golden Hour"
+            "partly_cloudy" -> "Partly Cloudy"
+            "night_clear" -> "Clear Night"
+            "thunder" -> "Thunderstorm"
+            else -> cond.replaceFirstChar { it.uppercase() }
+        }
+        val statusLine = if (golden && cond == "sunny") "Golden Hour • $prettyCond" else prettyCond
+        canvas.drawText(statusLine, pad, 69f, condPaint)
+        canvas.drawText(formatTemp(snapshot.tempC), w - pad, 66f, bigTempPaint)
+
+        val hlText = "H:${formatTemp(snapshot.highC)}  L:${formatTemp(snapshot.lowC)}  •  Feels ${formatTemp(snapshot.feelsLikeC)}  •  Rain ${snapshot.precipChance}%"
+        canvas.drawText(hlText, pad, 95f, metaPaint)
+
+        val envText = "AQI ${snapshot.aqiUs}  •  Hum ${snapshot.humidity}%  •  Wind ${snapshot.windKmh.toInt()} km/h  •  UV ${snapshot.uvIndex.toInt()}"
+        canvas.drawText(envText, pad, 117f, metaPaint)
+
+        val limit80 = prefs.getBoolean("charge_limit_80", false)
+        val optOn = prefs.getBoolean("optimized_battery_charging", true)
+        val modeLabel = if (limit80) "80% Limit" else if (optOn) "Optimized" else "Standard"
+        val activityTag = if (callState == TelephonyManager.CALL_STATE_OFFHOOK) " • Call ${formatCallDuration()}" else ""
+        val battLine = "Bat ${battery.percentage}% • $modeLabel$activityTag"
+        canvas.drawText(battLine, pad, 139f, battPaint)
+
+        val mediaActive = prefs.getBoolean("media_pill_enabled", true) && mediaState.active
+
+        if (mediaActive) {
+            val accent = resolveSyncedAccentColor()
+            val artSize = 72f
+            val artLeft = pad
+            val artTop = 150f
+            val artRect = RectF(artLeft, artTop, artLeft + artSize, artTop + artSize)
+
+            val artOrIcon = mediaState.artwork ?: mediaState.appIcon
+            if (artOrIcon != null && !artOrIcon.isRecycled) {
+                canvas.save()
+                val clipArt = Path().apply { addRoundRect(artRect, 18f, 18f, Path.Direction.CW) }
+                canvas.clipPath(clipArt)
+                canvas.drawBitmap(artOrIcon, Rect(0, 0, artOrIcon.width, artOrIcon.height), artRect, bgArtPaint)
+                canvas.restore()
+            } else {
+                val artBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(145, 30, 36, 48) }
+                canvas.drawRoundRect(artRect, 18f, 18f, artBgPaint)
+            }
+            val artBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = accent
+                style = Paint.Style.STROKE
+                strokeWidth = 2.4f
+            }
+            canvas.drawRoundRect(artRect, 18f, 18f, artBorderPaint)
+
+            val infoLeft = artLeft + artSize + 16f
+            val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = 21.5f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                setShadowLayer(4f, 0f, 1f, Color.BLACK)
+            }
+            val artistPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = accent
+                textSize = 18.5f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                setShadowLayer(3f, 0f, 1f, Color.BLACK)
+            }
+            val subInfoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#D1D1D6")
+                textSize = 15.5f
+                setShadowLayer(3f, 0f, 1f, Color.BLACK)
+            }
+
+            val trackName = if (mediaState.title.isNotBlank()) mediaState.title else "Now Playing"
+            val artistName = if (mediaState.artist.isNotBlank()) mediaState.artist else mediaState.appLabel
+            canvas.drawText(trackName.take(26), infoLeft, artTop + 24f, trackPaint)
+            canvas.drawText(artistName.take(28), infoLeft, artTop + 48f, artistPaint)
+            val subLine = if (mediaState.album.isNotBlank()) {
+                "${mediaState.appLabel} • ${mediaState.album}"
+            } else {
+                mediaState.appLabel
+            }
+            canvas.drawText(subLine.take(32), infoLeft, artTop + 69f, subInfoPaint)
+
+            val btnH = 56f
+            val btnBottom = h - 20f
+            val btnTop = btnBottom - btnH
+
+            val barBottom = btnTop - 22f
+            val barH = if (isScrubbingTimeline) 16f else 12f
+            val barTop = barBottom - barH
+
+            val livePosMs = computeLivePositionMs()
+            val hasValidDuration = mediaState.durationMs > 0L
+
+            val timePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (isScrubbingTimeline) accent else Color.WHITE
+                textSize = 17f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            val durPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = 17f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            val posText = formatTimeMs(livePosMs)
+            val durText = if (hasValidDuration) formatTimeMs(mediaState.durationMs) else "--:--"
+            val barLeft = pad + 58f
+            val barRight = w - pad - 62f
+
+            canvas.drawText(posText, pad, barTop + barH - 1f, timePaint)
+            seekBarRect.set(barLeft, barTop - 22f, barRight, barBottom + 22f)
+
+            val trackBgRect = RectF(barLeft, barTop, barRight, barBottom)
+            val trackBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(120, 255, 255, 255) }
+            canvas.drawRoundRect(trackBgRect, barH / 2f, barH / 2f, trackBgPaint)
+
+            val progress = if (hasValidDuration) {
+                (livePosMs.toFloat() / mediaState.durationMs.toFloat()).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+            val thumbX = barLeft + (barRight - barLeft) * progress
+            if (thumbX > barLeft) {
+                val trackFillRect = RectF(barLeft, barTop, thumbX, barBottom)
+                val trackFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent }
+                canvas.drawRoundRect(trackFillRect, barH / 2f, barH / 2f, trackFillPaint)
+            }
+            val thumbRadius = if (isScrubbingTimeline) 14f else 10.5f
+            if (isScrubbingTimeline) {
+                val thumbHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(95, Color.red(accent), Color.green(accent), Color.blue(accent))
+                }
+                canvas.drawCircle(thumbX.coerceIn(barLeft, barRight), barTop + barH / 2f, thumbRadius + 6f, thumbHaloPaint)
+            }
+            val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+            canvas.drawCircle(thumbX.coerceIn(barLeft, barRight), barTop + barH / 2f, thumbRadius, thumbPaint)
+            canvas.drawText(durText, barRight + 12f, barTop + barH - 1f, durPaint)
+
+            val gap = 26f
+            val totalBtnW = w - pad * 2f
+            val singleBtnW = ((totalBtnW - gap * 2f) / 3f).coerceAtLeast(62f)
+
+            val prevLeft = pad
+            val playLeft = prevLeft + singleBtnW + gap
+            val nextLeft = playLeft + singleBtnW + gap
+
+            prevBtnRect.set(prevLeft, btnTop, prevLeft + singleBtnW, btnBottom)
+            playBtnRect.set(playLeft, btnTop, playLeft + singleBtnW, btnBottom)
+            nextBtnRect.set(nextLeft, btnTop, nextLeft + singleBtnW, btnBottom)
+
+            val sideBtnPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(120, 255, 255, 255) }
+            val sideStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(145, 255, 255, 255)
+                style = Paint.Style.STROKE
+                strokeWidth = 1.6f
+            }
+            val playBtnPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent }
+
+            canvas.drawRoundRect(prevBtnRect, 22f, 22f, sideBtnPaint)
+            canvas.drawRoundRect(prevBtnRect, 22f, 22f, sideStrokePaint)
+
+            canvas.drawRoundRect(playBtnRect, 22f, 22f, playBtnPaint)
+
+            canvas.drawRoundRect(nextBtnRect, 22f, 22f, sideBtnPaint)
+            canvas.drawRoundRect(nextBtnRect, 22f, 22f, sideStrokePaint)
+
+            val ctrlIconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = 25f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                textAlign = Paint.Align.CENTER
+            }
+            val fmBtn = ctrlIconPaint.fontMetrics
+            val btnTextY = btnTop + btnH / 2f - (fmBtn.ascent + fmBtn.descent) / 2f
+
+            canvas.drawText("⏮", prevBtnRect.centerX(), btnTextY, ctrlIconPaint)
+            canvas.drawText(if (mediaState.isPlaying) "⏸" else "▶", playBtnRect.centerX(), btnTextY, ctrlIconPaint)
+            canvas.drawText("⏭", nextBtnRect.centerX(), btnTextY, ctrlIconPaint)
+        } else {
+            prevBtnRect.setEmpty()
+            playBtnRect.setEmpty()
+            nextBtnRect.setEmpty()
+            seekBarRect.setEmpty()
+
+            val divY = 158f
+            canvas.drawLine(pad, divY, w - pad, divY, dividerPaint)
+
+            val slots = snapshot.hourly
+            if (slots.isNotEmpty()) {
+                val colWidth = (w - pad * 2f) / slots.size
+                val hrPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#E5E5EA")
+                    textSize = 19f
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                    textAlign = Paint.Align.CENTER
+                }
+                val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    textSize = 17.5f
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                    textAlign = Paint.Align.CENTER
+                }
+                val slotTempPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.WHITE
+                    textSize = 22.5f
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                    textAlign = Paint.Align.CENTER
+                }
+
+                slots.forEachIndexed { idx, slot ->
+                    val cx = pad + colWidth * idx + (colWidth / 2f)
+                    canvas.drawText(slot.hourLabel, cx, divY + 26f, hrPaint)
+                    val shortCond = when (slot.condition) {
+                        "sunny" -> "SUN"
+                        "partly_cloudy" -> "PCLD"
+                        "night_clear" -> "MOON"
+                        "clouds" -> "CLD"
+                        "rain", "drizzle" -> "${slot.precipProb}%"
+                        "snow", "hail" -> "SNOW"
+                        "thunder" -> "STRM"
+                        else -> "FOG"
+                    }
+                    iconPaint.color = when (slot.condition) {
+                        "sunny", "partly_cloudy" -> Color.parseColor("#FFD60A")
+                        "night_clear" -> Color.parseColor("#D896FF")
+                        else -> Color.parseColor("#64D2FF")
+                    }
+                    canvas.drawText(shortCond, cx, divY + 50f, iconPaint)
+                    canvas.drawText(formatTemp(slot.tempC), cx, divY + 74f, slotTempPaint)
+                }
             }
         }
     }
 
-    private fun drawHeatwaveLayer(canvas: Canvas, rect: RectF) {
-        particlePaint.shader = LinearGradient(
-            rect.left, rect.top, rect.right, rect.bottom,
+    private fun drawIphoneEarpiece(canvas: Canvas, w: Float) {
+        val slotW = (w * 0.22f).coerceIn(58f, 110f)
+        val slotH = 7f
+        val slotL = (w - slotW) / 2f
+        val slotT = 7f
+        val slotRect = RectF(slotL, slotT, slotL + slotW, slotT + slotH)
+        canvas.drawRoundRect(slotRect, 3.5f, 3.5f, earpieceSlotPaint)
+    }
+
+    private fun drawLushCloud(canvas: Canvas, cx: Float, cy: Float, scale: Float, stormTone: Boolean) {
+        val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (stormTone) Color.argb(215, 44, 53, 69) else Color.argb(185, 74, 85, 104)
+        }
+        val midPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (stormTone) Color.argb(235, 90, 101, 119) else Color.argb(235, 198, 212, 228)
+        }
+        val topRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (stormTone) Color.argb(210, 154, 165, 180) else Color.argb(245, 255, 255, 255)
+        }
+
+        val breathe = 1.0f + 0.04f * sin(animPhase * 1.3f + cx * 0.03f)
+        val s = scale * breathe
+
+        canvas.drawCircle(cx, cy + 5f * s, 16f * s, shadowPaint)
+        canvas.drawCircle(cx - 13f * s, cy + 6f * s, 12f * s, shadowPaint)
+        canvas.drawCircle(cx + 13f * s, cy + 6f * s, 12.5f * s, shadowPaint)
+
+        canvas.drawCircle(cx, cy + 1.5f * s, 15f * s, midPaint)
+        canvas.drawCircle(cx - 11.5f * s, cy + 3f * s, 11f * s, midPaint)
+        canvas.drawCircle(cx + 11.5f * s, cy + 3f * s, 11.5f * s, midPaint)
+        canvas.drawCircle(cx - 5.5f * s, cy - 3.5f * s, 11.5f * s, midPaint)
+        canvas.drawCircle(cx + 6.5f * s, cy - 3f * s, 10.5f * s, midPaint)
+
+        canvas.drawCircle(cx - 4.5f * s, cy - 4.5f * s, 10f * s, topRimPaint)
+        canvas.drawCircle(cx + 6f * s, cy - 3.5f * s, 9f * s, topRimPaint)
+    }
+
+    private fun updateCloudsMotion() {
+        val cond = activeWeatherCondition()
+        if (driftingClouds.isEmpty()) {
+            rebuildCloudDeck(cond)
+        }
+        driftingClouds.forEach { cloud ->
+            cloud.xRatio += cloud.dir * cloud.speed
+            if (cloud.dir > 0f && cloud.xRatio > 1.25f) {
+                cloud.xRatio = -0.25f
+            } else if (cloud.dir < 0f && cloud.xRatio < -0.25f) {
+                cloud.xRatio = 1.25f
+            }
+        }
+    }
+
+    private fun updateWindRibbons() {
+        windRibbons.forEach { ribbon ->
+            ribbon.phaseOffset += ribbon.speed
+            if (ribbon.phaseOffset > 628f) ribbon.phaseOffset = 0f
+        }
+    }
+
+    private fun drawFlowingWind(canvas: Canvas, rect: RectF) {
+        val leftX = rect.left + rect.width() * 0.16f
+        val rightX = rect.left + rect.width() * 0.84f
+        val spanW = (rightX - leftX).coerceAtLeast(40f)
+
+        windRibbons.forEach { ribbon ->
+            val baseY = rect.top + rect.height() * ribbon.yRatio
+            val ribbonPath = Path()
+            val steps = 28
+            for (i in 0..steps) {
+                val t = i.toFloat() / steps
+                val px = leftX + t * spanW
+                val wave = sin((t * Math.PI * 2.4) - ribbon.phaseOffset).toFloat() * ribbon.amp
+                val py = baseY + wave
+                if (i == 0) ribbonPath.moveTo(px, py) else ribbonPath.lineTo(px, py)
+            }
+
+            windRibbonPaint.shader = LinearGradient(
+                leftX,
+                baseY,
+                rightX,
+                baseY,
+                intArrayOf(
+                    Color.TRANSPARENT,
+                    Color.argb(ribbon.alpha, 160, 228, 255),
+                    Color.argb(ribbon.alpha, 255, 255, 255),
+                    Color.TRANSPARENT
+                ),
+                floatArrayOf(0f, 0.25f, 0.75f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            windRibbonPaint.strokeWidth = ribbon.strokeW
+            canvas.drawPath(ribbonPath, windRibbonPaint)
+        }
+        windRibbonPaint.shader = null
+
+        weatherParticlePaint.style = Paint.Style.FILL
+        particles.take(14).forEach { p ->
+            val moteX = leftX + (((p.x / rect.width().coerceAtLeast(1f)) + animPhase * 0.18f) % 1.0f) * spanW
+            val moteY = rect.top + rect.height() * (0.22f + p.depth * 0.56f) + sin(animPhase * 2.2f + p.swaySeed) * 3.5f
+            weatherParticlePaint.color = Color.argb(210, 220, 245, 255)
+            canvas.drawCircle(moteX, moteY, 1.6f + p.depth * 1.4f, weatherParticlePaint)
+        }
+    }
+
+    private fun drawSunnySun(canvas: Canvas, sx: Float, sy: Float, radius: Float) {
+        val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = RadialGradient(
+                sx,
+                sy,
+                radius * 2.1f,
+                intArrayOf(
+                    Color.argb(240, 255, 247, 194),
+                    Color.argb(200, 255, 214, 10),
+                    Color.argb(80, 255, 159, 10),
+                    Color.TRANSPARENT
+                ),
+                floatArrayOf(0f, 0.35f, 0.7f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawCircle(sx, sy, radius * 2.1f, haloPaint)
+
+        val rayPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(145, 255, 230, 128)
+            strokeWidth = 2.2f
+            strokeCap = Paint.Cap.ROUND
+        }
+        for (i in 0 until 8) {
+            val angle = animPhase * 0.5f + (i * Math.PI / 4.0)
+            val x1 = sx + (cos(angle) * (radius * 0.72f)).toFloat()
+            val y1 = sy + (sin(angle) * (radius * 0.72f)).toFloat()
+            val x2 = sx + (cos(angle) * (radius * 1.52f)).toFloat()
+            val y2 = sy + (sin(angle) * (radius * 1.52f)).toFloat()
+            canvas.drawLine(x1, y1, x2, y2, rayPaint)
+        }
+    }
+
+    private fun drawGoldenHourScene(canvas: Canvas, rect: RectF) {
+        val sunX = rect.left + rect.width() * 0.25f + sin(animPhase * 0.35f) * 7f
+        val sunY = rect.bottom - 1f
+
+        val skyWash = LinearGradient(
+            rect.left,
+            rect.top,
+            rect.right,
+            rect.bottom,
             intArrayOf(
-                Color.argb(135, 255, 76, 16),
-                Color.argb(155, 255, 149, 0),
-                Color.argb(120, 255, 204, 0)
+                Color.argb(75, 255, 107, 53),
+                Color.argb(105, 255, 159, 10),
+                Color.argb(125, 255, 214, 10)
+            ),
+            floatArrayOf(0f, 0.55f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        val washPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = skyWash }
+        canvas.drawRect(rect, washPaint)
+        val haloRadius = rect.height() * 0.90f
+        val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = RadialGradient(
+                sunX,
+                sunY,
+                haloRadius,
+                intArrayOf(
+                    Color.argb(235, 255, 240, 184),
+                    Color.argb(190, 255, 214, 10),
+                    Color.argb(95, 255, 149, 0),
+                    Color.TRANSPARENT
+                ),
+                floatArrayOf(0f, 0.25f, 0.6f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawCircle(sunX, sunY, haloRadius, haloPaint)
+
+        driftingClouds.forEach { c ->
+            val cx = rect.left + rect.width() * c.xRatio
+            val cy = rect.top + rect.height() * c.yRatio
+            drawLushCloud(canvas, cx, cy, c.scale * 0.95f, stormTone = false)
+        }
+    }
+
+    private fun drawFogMistLayer(canvas: Canvas, rect: RectF, cond: String) {
+        val baseMist = when (cond) {
+            "smoke" -> Color.argb(125, 145, 148, 154)
+            "mist" -> Color.argb(115, 198, 214, 226)
+            else -> Color.argb(135, 212, 218, 226)
+        }
+        val drift1 = sin(animPhase * 0.65f) * (rect.width() * 0.14f)
+        val drift2 = cos(animPhase * 0.45f + 1.2f) * (rect.width() * 0.16f)
+
+        val band1 = LinearGradient(
+            rect.left + drift1,
+            rect.top,
+            rect.right + drift1,
+            rect.top + rect.height() * 0.65f,
+            intArrayOf(Color.TRANSPARENT, baseMist, Color.argb(155, 235, 240, 245), Color.TRANSPARENT),
+            floatArrayOf(0f, 0.35f, 0.7f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        weatherParticlePaint.shader = band1
+        weatherParticlePaint.style = Paint.Style.FILL
+        canvas.drawRect(rect.left, rect.top, rect.right, rect.top + rect.height() * 0.65f, weatherParticlePaint)
+
+        val band2 = LinearGradient(
+            rect.left + drift2,
+            rect.top + rect.height() * 0.35f,
+            rect.right + drift2,
+            rect.bottom,
+            intArrayOf(Color.TRANSPARENT, baseMist, Color.TRANSPARENT),
+            floatArrayOf(0f, 0.5f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        weatherParticlePaint.shader = band2
+        canvas.drawRect(rect.left, rect.top + rect.height() * 0.35f, rect.right, rect.bottom, weatherParticlePaint)
+        weatherParticlePaint.shader = null
+
+        weatherParticlePaint.style = Paint.Style.FILL
+        for (i in 0 until 5) {
+            val wx = rect.left + (((i * 0.24f) + animPhase * 0.05f) % 1.15f - 0.08f) * rect.width()
+            val wy = rect.top + rect.height() * (0.28f + (i % 3) * 0.22f) + sin(animPhase * 1.4f + i) * 2.5f
+            val wRadius = rect.height() * (0.24f + (i % 2) * 0.08f)
+            weatherParticlePaint.color = Color.argb(if (cond == "smoke") 80 else 70, 235, 240, 246)
+            canvas.drawCircle(wx, wy, wRadius, weatherParticlePaint)
+        }
+    }
+
+    private fun drawDustStormLayer(canvas: Canvas, rect: RectF) {
+        val dustGradient = LinearGradient(
+            rect.left,
+            rect.top,
+            rect.right,
+            rect.bottom,
+            intArrayOf(
+                Color.argb(90, 198, 122, 42),
+                Color.argb(120, 224, 152, 64),
+                Color.argb(80, 166, 98, 32)
             ),
             floatArrayOf(0f, 0.5f, 1f),
             Shader.TileMode.CLAMP
         )
-        canvas.drawRect(rect, particlePaint)
-        particlePaint.shader = null
+        weatherParticlePaint.shader = dustGradient
+        weatherParticlePaint.style = Paint.Style.FILL
+        canvas.drawRect(rect, weatherParticlePaint)
+        weatherParticlePaint.shader = null
 
-        val wavePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-            strokeWidth = dp(2).toFloat()
+        weatherParticlePaint.strokeCap = Paint.Cap.ROUND
+        for (i in 0 until 7) {
+            val sy = rect.top + rect.height() * (0.20f + i * 0.11f) + sin(animPhase * 2.5f + i) * 2f
+            val sx = rect.left + (((i * 0.17f) + animPhase * 0.22f) % 1.15f - 0.10f) * rect.width()
+            weatherParticlePaint.color = Color.argb(150, 245, 185, 105)
+            weatherParticlePaint.strokeWidth = 2.0f
+            canvas.drawLine(sx, sy, sx + 22f, sy - 2.5f, weatherParticlePaint)
         }
-        for (wIdx in 0 until 3) {
-            val rise = ((timeSec * 26f + wIdx * 12f) % max(24f, rect.height()))
-            val baseY = rect.bottom - rise
-            val alpha = ((1f - rise / max(24f, rect.height())) * 190f).toInt().coerceIn(30, 210)
-            wavePaint.color = Color.argb(alpha, 255, 224, 130)
-            val path = Path()
-            val steps = 20
-            for (s in 0..steps) {
-                val t = s / steps.toFloat()
-                val px = rect.left + dp(12) + t * max(20f, rect.width() - dp(24))
-                val py = baseY + sin(t * PI * 4.0 + timeSec * 6.0 + wIdx).toFloat() * dp(2.5f.toInt()).toFloat()
-                if (s == 0) path.moveTo(px, py) else path.lineTo(px, py)
-            }
-            canvas.drawPath(path, wavePaint)
+
+        weatherParticlePaint.style = Paint.Style.FILL
+        particles.forEach { p ->
+            val alpha = (130 + 90 * sin(animPhase * 2.0f + p.swaySeed)).toInt().coerceIn(60, 230)
+            weatherParticlePaint.color = Color.argb(alpha, 242, 178, 92)
+            canvas.drawCircle(p.x, p.y, 1.4f + p.depth * 1.8f, weatherParticlePaint)
         }
     }
 
-    private fun drawWeatherAtmosphere(canvas: Canvas, rect: RectF, cond: String) {
-        if (cond == "grey_sky" || cond == "fog") {
-            drawGreyAtmosphericGradient(canvas, rect, dense = true)
-        } else if (cond == "mist" || cond == "clouds") {
-            drawGreyAtmosphericGradient(canvas, rect, dense = false)
+    private fun drawThunderstormLayer(canvas: Canvas, rect: RectF) {
+        driftingClouds.take(4).forEach { c ->
+            val cx = rect.left + rect.width() * c.xRatio
+            val cy = rect.top + rect.height() * 0.34f
+            drawLushCloud(canvas, cx, cy, c.scale * 0.96f, stormTone = true)
         }
 
-        if (isHeatwaveCondition(cond)) {
-            drawHeatwaveLayer(canvas, rect)
+        weatherParticlePaint.strokeCap = Paint.Cap.ROUND
+        particles.take(18).forEach { p ->
+            weatherParticlePaint.color = Color.argb(180, 115, 205, 255)
+            weatherParticlePaint.strokeWidth = 1.6f + p.depth * 1.1f
+            val len = 7f + p.depth * 5f
+            canvas.drawLine(p.x, p.y, p.x - len * 0.35f, p.y + len, weatherParticlePaint)
+        }
+
+        if (lightningFlashAlpha <= 0 && Random.nextInt(28) == 0) {
+            lightningFlashAlpha = 235
+        }
+
+        if (lightningFlashAlpha > 0) {
+            val flashOverlay = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb((lightningFlashAlpha * 0.24f).toInt().coerceIn(0, 100), 255, 244, 170)
+            }
+            canvas.drawRect(rect, flashOverlay)
+
+            val boltX = rect.left + rect.width() * (if (Random.nextBoolean()) 0.34f else 0.66f)
+            val boltPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(lightningFlashAlpha, 255, 224, 51)
+                strokeWidth = 3.6f
+                style = Paint.Style.STROKE
+                strokeCap = Paint.Cap.ROUND
+                strokeJoin = Paint.Join.ROUND
+            }
+            val path = Path().apply {
+                moveTo(boltX + 5f, rect.top + 4f)
+                lineTo(boltX - 6f, rect.centerY() - 2f)
+                lineTo(boltX + 6f, rect.centerY() + 1f)
+                lineTo(boltX - 7f, rect.bottom - 4f)
+            }
+            canvas.drawPath(path, boltPaint)
+            lightningFlashAlpha = (lightningFlashAlpha * 0.78f).toInt()
+        }
+    }
+
+    private fun drawWeatherLayer(canvas: Canvas, rect: RectF) {
+        val cond = activeWeatherCondition()
+        val golden = isGoldenHourActive()
+
+        val leftZoneX = rect.left + rect.width() * 0.26f
+        val rightZoneX = rect.left + rect.width() * 0.74f
+        val midY = rect.centerY()
+
+        if (cond == "golden_hour" || (golden && cond == "sunny")) {
+            drawGoldenHourScene(canvas, rect)
             return
         }
 
-        if (cond == "night_clear" || cond == "star_gazing") {
-            val r = min(rect.height() * 0.28f, dp(11).toFloat())
-            drawGlowingMoonAndCraters(
-                canvas = canvas,
-                cx = rect.left + dp(16).toFloat() + r,
-                cy = rect.centerY(),
-                radius = r,
-                starGazing = cond == "star_gazing"
-            )
-            return
-        }
-
-        if (cond == "clouds" || cond == "partly_cloudy" || cond == "rain" || cond == "thunder" || cond == "drizzle" || cond == "snow" || cond == "hail" || cond == "grey_sky") {
-            val cloudAlpha = when (cond) {
-                "thunder" -> 115
-                "rain", "clouds", "grey_sky" -> 95
-                else -> 65
+        when (cond) {
+            "sunny" -> {
+                val pulse = 1.0f + 0.06f * sin(animPhase * 1.4f)
+                drawSunnySun(canvas, leftZoneX, midY, rect.height() * 0.34f * pulse)
             }
-            particlePaint.color = Color.argb(cloudAlpha, 210, 225, 245)
-            val drift = ((timeSec * 18f) % (rect.width() + dp(60))) - dp(30)
-            val cy = rect.top + rect.height() * 0.45f
-            canvas.drawCircle(rect.left + drift, cy, dp(14).toFloat(), particlePaint)
-            canvas.drawCircle(rect.left + drift + dp(12), cy - dp(3), dp(16).toFloat(), particlePaint)
-            canvas.drawCircle(rect.left + drift + dp(25), cy + dp(1), dp(12).toFloat(), particlePaint)
-        }
-
-        if (cond == "thunder") {
-            val flashCycle = (timeSec * 1.7f) % 4.5f
-            if (flashCycle < 0.14f) {
-                particlePaint.color = Color.argb(95, 255, 250, 210)
-                canvas.drawRect(rect, particlePaint)
-            }
-        }
-
-        if (cond == "mist") {
-            val drift = sin(timeSec * 1.1f) * (rect.width() * 0.1f)
-            particlePaint.shader = LinearGradient(
-                rect.left + drift, rect.top, rect.right + drift, rect.bottom,
-                intArrayOf(
-                    Color.TRANSPARENT,
-                    Color.argb(85, 198, 224, 242),
-                    Color.argb(105, 226, 240, 250),
-                    Color.TRANSPARENT
-                ),
-                floatArrayOf(0f, 0.35f, 0.70f, 1f),
-                Shader.TileMode.CLAMP
-            )
-            canvas.drawRect(rect, particlePaint)
-            particlePaint.shader = null
-        } else if (cond == "fog") {
-            val drift = cos(timeSec * 0.9f) * (rect.width() * 0.14f)
-            particlePaint.shader = LinearGradient(
-                rect.left + drift, rect.top + rect.height() * 0.25f, rect.right + drift, rect.bottom,
-                intArrayOf(
-                    Color.argb(115, 175, 184, 196),
-                    Color.argb(200, 220, 226, 234),
-                    Color.argb(115, 175, 184, 196)
-                ),
-                floatArrayOf(0f, 0.5f, 1f),
-                Shader.TileMode.CLAMP
-            )
-            canvas.drawRect(rect.left, rect.top + rect.height() * 0.25f, rect.right, rect.bottom, particlePaint)
-            particlePaint.shader = null
-        }
-
-        for (p in particles) {
-            val px = rect.left + p.x * rect.width()
-            val py = rect.top + p.y * rect.height()
-            val a = (p.alpha * 255f).toInt().coerceIn(20, 230)
-            when (cond) {
-                "rain", "drizzle" -> {
-                    particlePaint.color = Color.argb(a, 140, 205, 255)
-                    val len = if (cond == "rain") dp(9).toFloat() else dp(5).toFloat()
-                    canvas.drawLine(px, py, px - len * 0.25f, py + len, particlePaint)
+            "partly_cloudy" -> {
+                drawSunnySun(canvas, leftZoneX - 6f, midY - 3f, rect.height() * 0.28f)
+                driftingClouds.forEach { c ->
+                    val cx = rect.left + rect.width() * c.xRatio
+                    val cy = rect.top + rect.height() * c.yRatio
+                    drawLushCloud(canvas, cx, cy, c.scale, stormTone = false)
                 }
+            }
+            "night_clear" -> {
+                val moonPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#FFF5F5F7") }
+                val cutPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(180, 16, 22, 36) }
+                val r = rect.height() * 0.26f
+                canvas.drawCircle(leftZoneX, midY, r, moonPaint)
+                canvas.drawCircle(leftZoneX + r * 0.45f, midY - r * 0.25f, r * 0.85f, cutPaint)
+
+                val starPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+                val alpha1 = (150 + 105 * sin(animPhase * 2.4f)).toInt().coerceIn(70, 255)
+                val alpha2 = (150 + 105 * cos(animPhase * 1.9f)).toInt().coerceIn(70, 255)
+                starPaint.alpha = alpha1
+                canvas.drawCircle(rightZoneX - 14f, midY - 8f, 2.4f, starPaint)
+                starPaint.alpha = alpha2
+                canvas.drawCircle(rightZoneX + 14f, midY + 7f, 2.0f, starPaint)
+            }
+            "clouds" -> {
+                driftingClouds.forEach { c ->
+                    val cx = rect.left + rect.width() * c.xRatio
+                    val cy = rect.top + rect.height() * c.yRatio
+                    drawLushCloud(canvas, cx, cy, c.scale, stormTone = false)
+                }
+            }
+            "rain", "drizzle" -> {
+                driftingClouds.take(3).forEach { c ->
+                    val cx = rect.left + rect.width() * c.xRatio
+                    val cy = rect.top + rect.height() * 0.28f
+                    drawLushCloud(canvas, cx, cy, c.scale * 0.85f, stormTone = false)
+                }
+                weatherParticlePaint.strokeCap = Paint.Cap.ROUND
+                particles.forEach { p ->
+                    val alpha = if (p.depth > 0.6f) 245 else 155
+                    weatherParticlePaint.color = Color.argb(alpha, 100, 210, 255)
+                    weatherParticlePaint.strokeWidth = if (cond == "rain") 1.8f + p.depth * 1.3f else 1.2f + p.depth * 0.8f
+                    val len = if (cond == "rain") 8f + p.depth * 6f else 5f + p.depth * 4f
+                    canvas.drawLine(p.x, p.y, p.x - len * 0.25f, p.y + len, weatherParticlePaint)
+                }
+            }
+            "snow", "hail" -> {
+                driftingClouds.take(3).forEach { c ->
+                    val cx = rect.left + rect.width() * c.xRatio
+                    val cy = rect.top + rect.height() * 0.28f
+                    drawLushCloud(canvas, cx, cy, c.scale * 0.84f, stormTone = false)
+                }
+                weatherParticlePaint.style = Paint.Style.FILL
+                particles.forEach { p ->
+                    val alpha = if (p.depth > 0.6f) 250 else 165
+                    if (cond == "hail") {
+                        weatherParticlePaint.color = Color.argb(alpha, 191, 232, 255)
+                        canvas.drawCircle(p.x, p.y, 2.0f + p.depth * 1.6f, weatherParticlePaint)
+                    } else {
+                        weatherParticlePaint.color = Color.argb(alpha, 255, 255, 255)
+                        canvas.drawCircle(p.x, p.y, 1.5f + p.depth * 1.7f, weatherParticlePaint)
+                    }
+                }
+            }
+            "thunder" -> {
+                drawThunderstormLayer(canvas, rect)
+            }
+            "fog", "mist", "smoke", "haze" -> {
+                drawFogMistLayer(canvas, rect, cond)
+            }
+            "dust" -> {
+                drawDustStormLayer(canvas, rect)
+            }
+            "windy" -> {
+                drawFlowingWind(canvas, rect)
+            }
+        }
+    }
+
+    private fun updateNaturalParticles() {
+        val w = width
+        val h = height
+        if (w <= 0 || h <= 0) return
+
+        val cond = activeWeatherCondition()
+        val targetCount = if (isExpanded) 42 else 26
+
+        while (particles.size < targetCount) {
+            val depth = Random.nextFloat()
+            particles.add(
+                Particle(
+                    x = Random.nextFloat() * w,
+                    y = Random.nextFloat() * h,
+                    depth = depth,
+                    swaySeed = Random.nextFloat() * 6.28f
+                )
+            )
+        }
+        particles.forEach { p ->
+            when (cond) {
                 "snow" -> {
-                    particlePaint.color = Color.argb(a, 245, 250, 255)
-                    canvas.drawCircle(px, py, p.size * 0.65f, particlePaint)
+                    val slowFall = 0.42f + p.depth * 0.58f
+                    p.y += slowFall
+                    p.x += sin(animPhase * 1.4f + p.swaySeed) * 0.45f
                 }
                 "hail" -> {
-                    particlePaint.color = Color.argb(a, 220, 240, 255)
-                    canvas.drawCircle(px, py, p.size * 0.75f, particlePaint)
+                    val hailFall = 1.8f + p.depth * 1.3f
+                    p.y += hailFall
+                    p.x -= 0.30f
                 }
-                "windy", "dust" -> {
-                    particlePaint.color = if (cond == "dust") Color.argb(a, 225, 185, 125) else Color.argb(a, 190, 225, 255)
-                    canvas.drawLine(px, py, px + dp(14).toFloat(), py, particlePaint)
+                "drizzle" -> {
+                    val drizzleFall = 0.95f + p.depth * 0.80f
+                    p.y += drizzleFall
+                    p.x -= 0.22f
                 }
-                "mist" -> {
-                    particlePaint.color = Color.argb((a * 0.45f).toInt().coerceIn(15, 115), 220, 242, 255)
-                    canvas.drawCircle(px, py, p.size * 0.85f, particlePaint)
+                "dust" -> {
+                    p.x += 1.5f + p.depth * 1.4f
+                    p.y += sin(animPhase * 2.2f + p.swaySeed) * 0.55f
                 }
-                "fog", "smoke" -> {
-                    val fogAlpha = (a * 0.55f).toInt().coerceIn(18, 125)
-                    particlePaint.color = if (cond == "smoke") Color.argb(fogAlpha, 150, 150, 160) else Color.argb(fogAlpha, 228, 233, 240)
-                    canvas.drawCircle(px, py, p.size * 2.4f, particlePaint)
+                "windy" -> {
+                    p.x += 1.6f + p.depth * 1.3f
+                }
+                else -> {
+                    val rainFall = 1.45f + p.depth * 1.15f
+                    p.y += rainFall
+                    p.x -= 0.35f
                 }
             }
-        }
-    }
 
-    private fun drawSpinningDisc(canvas: Canvas, cx: Float, cy: Float, radius: Float, bitmap: Bitmap?, tag: String, alphaInt: Int) {
-        canvas.save()
-        canvas.translate(cx, cy)
-        canvas.rotate(discAngleDeg)
-
-        discRect.set(-radius, -radius, radius, radius)
-        if (bitmap != null && !bitmap.isRecycled) {
-            val shader = BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
-            val scale = max((radius * 2f) / bitmap.width.toFloat(), (radius * 2f) / bitmap.height.toFloat())
-            discMatrix.reset()
-            discMatrix.setScale(scale, scale)
-            discMatrix.postTranslate(-bitmap.width * scale / 2f, -bitmap.height * scale / 2f)
-            shader.setLocalMatrix(discMatrix)
-            discPaint.shader = shader
-            discPaint.alpha = alphaInt
-            canvas.drawCircle(0f, 0f, radius, discPaint)
-            discPaint.shader = null
-        } else {
-            discPaint.color = Color.argb(alphaInt, 24, 28, 38)
-            canvas.drawCircle(0f, 0f, radius, discPaint)
-        }
-
-        discPaint.style = Paint.Style.STROKE
-        discPaint.strokeWidth = dp(1.5f.toInt()).toFloat().coerceAtLeast(1.5f)
-        discPaint.color = Color.argb((alphaInt * 0.75f).toInt(), 100, 210, 255)
-        canvas.drawCircle(0f, 0f, radius - 1f, discPaint)
-
-        discPaint.style = Paint.Style.STROKE
-        discPaint.strokeWidth = 1f
-        discPaint.color = Color.argb((alphaInt * 0.35f).toInt(), 255, 255, 255)
-        canvas.drawCircle(0f, 0f, radius * 0.68f, discPaint)
-
-        discPaint.style = Paint.Style.FILL
-        discPaint.color = Color.argb(alphaInt, 10, 14, 22)
-        canvas.drawCircle(0f, 0f, radius * 0.34f, discPaint)
-
-        if (tag.isNotEmpty() && radius >= dp(10)) {
-            textAccentPaint.alpha = alphaInt
-            textAccentPaint.textSize = max(7f, radius * 0.45f)
-            val tw = textAccentPaint.measureText(tag)
-            canvas.drawText(tag, -tw / 2f, textAccentPaint.textSize * 0.35f, textAccentPaint)
-        }
-
-        canvas.restore()
-    }
-
-    private fun drawEqualizerBars(canvas: Canvas, leftX: Float, centerY: Float, barCount: Int, maxHeight: Float, alphaInt: Int) {
-        val barW = dp(3).toFloat()
-        val gap = dp(2.5f.toInt()).toFloat().coerceAtLeast(2f)
-        for (i in 0 until barCount) {
-            val wave = if (mediaActive) {
-                0.35f + 0.65f * abs(sin(timeSec * 7.5f + i * 1.15f))
-            } else {
-                0.2f
+            if (p.y > h) {
+                p.y = 0f
+                p.x = Random.nextFloat() * w
             }
-            val bh = max(dp(3).toFloat(), maxHeight * wave)
-            val bx = leftX + i * (barW + gap)
-            eqPaint.color = Color.argb(alphaInt, 50, 215, 115)
-            canvas.drawRoundRect(bx, centerY - bh / 2f, bx + barW, centerY + bh / 2f, barW / 2f, barW / 2f, eqPaint)
-        }
-    }
-
-    private fun drawCollapsedHud(canvas: Canvas, rect: RectF, cond: String, alphaFactor: Float) {
-        val alphaInt = (alphaFactor * 255f).toInt().coerceIn(0, 255)
-        textPrimaryPaint.alpha = alphaInt
-        textAccentPaint.alpha = alphaInt
-        textPrimaryPaint.textSize = dp(11).toFloat()
-        textAccentPaint.textSize = dp(10).toFloat()
-
-        val tempStr = formatTemp(tempC)
-        val yText = rect.centerY() + dp(4).toFloat()
-
-        if (mediaActive) {
-            val discR = min(rect.height() * 0.34f, dp(12).toFloat())
-            drawSpinningDisc(
-                canvas = canvas,
-                cx = rect.left + dp(12).toFloat() + discR,
-                cy = rect.centerY(),
-                radius = discR,
-                bitmap = mediaArtwork,
-                tag = mediaAppTag,
-                alphaInt = alphaInt
-            )
-
-            val eqLeft = rect.left + dp(16).toFloat() + discR * 2f
-            drawEqualizerBars(
-                canvas = canvas,
-                leftX = eqLeft,
-                centerY = rect.centerY(),
-                barCount = 4,
-                maxHeight = min(rect.height() * 0.45f, dp(14).toFloat()),
-                alphaInt = alphaInt
-            )
-
-            val rightLabel = if (activityBadge.isNotEmpty()) activityBadge.take(10) else tempStr
-            val rw = textPrimaryPaint.measureText(rightLabel)
-            canvas.drawText(rightLabel, rect.right - rw - dp(11).toFloat(), yText, textPrimaryPaint)
-            return
-        }
-
-        val moonDay = activeLunarAgeDays().toInt().coerceIn(1, 29)
-        val badge = when {
-            activityBadge.isNotEmpty() -> activityBadge.take(12)
-            isHeatwaveCondition(cond) -> "HEATWAVE"
-            cond == "night_clear" || cond == "star_gazing" -> "D$moonDay • ${cond.replace("_", " ").uppercase(Locale.ROOT).take(6)}"
-            else -> cond.replace("_", " ").uppercase(Locale.ROOT).take(10)
-        }
-
-        val leftX = if (cond == "night_clear" || cond == "star_gazing") {
-            rect.left + dp(34).toFloat()
-        } else {
-            rect.left + dp(10).toFloat()
-        }
-        canvas.drawText(tempStr, leftX, yText, textPrimaryPaint)
-        val badgeWidth = textAccentPaint.measureText(badge)
-        canvas.drawText(badge, rect.right - badgeWidth - dp(10).toFloat(), yText, textAccentPaint)
-    }
-
-    private fun drawExpandedCard(canvas: Canvas, rect: RectF, cond: String, alphaFactor: Float) {
-        val alphaInt = (alphaFactor * 255f).toInt().coerceIn(0, 255)
-        textPrimaryPaint.alpha = alphaInt
-        textSecondaryPaint.alpha = alphaInt
-        textAccentPaint.alpha = alphaInt
-
-        val padLeft = rect.left + dp(14).toFloat()
-        val padRight = rect.right - dp(14).toFloat()
-        var y = rect.top + dp(22).toFloat()
-
-        if (mediaActive) {
-            val halfW = (padRight - padLeft - dp(10).toFloat()) / 2f
-
-            textPrimaryPaint.textSize = dp(13).toFloat()
-            val locShort = locationName.substringBefore(",").take(14)
-            canvas.drawText(locShort, padLeft, y, textPrimaryPaint)
-
-            textAccentPaint.textSize = dp(13).toFloat()
-            val tempOnly = formatTemp(tempC)
-            canvas.drawText(tempOnly, padLeft + textPrimaryPaint.measureText(locShort) + dp(8).toFloat(), y, textAccentPaint)
-
-            val mediaBlockLeft = padLeft + halfW + dp(10).toFloat()
-            val artR = dp(16).toFloat()
-            drawSpinningDisc(
-                canvas = canvas,
-                cx = mediaBlockLeft + artR,
-                cy = rect.top + dp(26).toFloat(),
-                radius = artR,
-                bitmap = mediaArtwork,
-                tag = mediaAppTag,
-                alphaInt = alphaInt
-            )
-
-            val infoX = mediaBlockLeft + artR * 2f + dp(7).toFloat()
-            textPrimaryPaint.textSize = dp(12).toFloat()
-            canvas.drawText(mediaTitle.take(15), infoX, rect.top + dp(20).toFloat(), textPrimaryPaint)
-
-            textSecondaryPaint.textSize = dp(10).toFloat()
-            val artistOrAlbum = when {
-                mediaArtist.isNotEmpty() && mediaAlbum.isNotEmpty() -> "${mediaArtist.take(10)} • ${mediaAlbum.take(8)}"
-                mediaArtist.isNotEmpty() -> mediaArtist.take(18)
-                mediaAlbum.isNotEmpty() -> mediaAlbum.take(18)
-                else -> "Live Session"
+            if (p.y < 0f) {
+                p.y = h.toFloat()
             }
-            canvas.drawText(artistOrAlbum, infoX, rect.top + dp(33).toFloat(), textSecondaryPaint)
+            if (p.x < 0f) p.x = w.toFloat()
+            if (p.x > w) p.x = 0f
+        }
+    }
 
-            drawEqualizerBars(
-                canvas = canvas,
-                leftX = infoX,
-                centerY = rect.top + dp(43).toFloat(),
-                barCount = 5,
-                maxHeight = dp(10).toFloat(),
-                alphaInt = alphaInt
-            )
+    data class Particle(var x: Float, var y: Float, val depth: Float, val swaySeed: Float)
+}
 
-            y += dp(16).toFloat()
-            textSecondaryPaint.textSize = dp(10).toFloat()
-            val condLabel = cond.replace("_", " ").replaceFirstChar { it.uppercase() }
-            canvas.drawText("$condLabel • AQI $usAqi", padLeft, y, textSecondaryPaint)
-
-            y += dp(14).toFloat()
-            canvas.drawText("H:${formatTemp(highC)} L:${formatTemp(lowC)} • Bat $batteryPct%", padLeft, y, textSecondaryPaint)
-
-            y += dp(20).toFloat()
-            val slotW = halfW / 6f
-            for (i in 0 until 6) {
-                val sx = padLeft + i * slotW
-                textSecondaryPaint.textSize = dp(9).toFloat()
-                canvas.drawText(hourlyLabels.getOrElse(i) { "+${i}h" }, sx, y, textSecondaryPaint)
-                textPrimaryPaint.textSize = dp(10).toFloat()
-                canvas.drawText(formatTemp(hourlyTempsC.getOrElse(i) { tempC }), sx, y + dp(12).toFloat(), textPrimaryPaint)
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context?, intent: Intent?) {
+        try {
+            if (context != null && intent?.action == Intent.ACTION_BOOT_COMPLETED) {
+                val prefs = context.getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+                if (prefs.getBoolean("overlay_enabled", false)) {
+                    val serviceIntent = Intent(context, NotchOverlayService::class.java)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        context.startForegroundService(serviceIntent)
+                    } else {
+                        context.startService(serviceIntent)
+                    }
+                }
             }
-
-            val ctrlTop = rect.bottom - dp(44).toFloat()
-            val ctrlBottom = rect.bottom - dp(10).toFloat()
-            val totalCtrlW = padRight - padLeft
-            val singleBtnW = (totalCtrlW - dp(16).toFloat()) / 3f
-
-            btnPrevRect.set(padLeft, ctrlTop, padLeft + singleBtnW, ctrlBottom)
-            btnPlayPauseRect.set(padLeft + singleBtnW + dp(8).toFloat(), ctrlTop, padLeft + singleBtnW * 2f + dp(8).toFloat(), ctrlBottom)
-            btnNextRect.set(padLeft + singleBtnW * 2f + dp(16).toFloat(), ctrlTop, padRight, ctrlBottom)
-
-            drawBigTouchButton(canvas, btnPrevRect, "|<", "#262B38", alphaInt)
-            drawBigTouchButton(canvas, btnPlayPauseRect, "|| PAUSE", "#0A84FF", alphaInt)
-            drawBigTouchButton(canvas, btnNextRect, ">|", "#262B38", alphaInt)
-            return
-        }
-
-        textPrimaryPaint.textSize = dp(14).toFloat()
-        canvas.drawText(locationName, padLeft, y, textPrimaryPaint)
-
-        val condText = if (isHeatwaveCondition(cond)) {
-            "HEATWAVE ALERT"
-        } else {
-            cond.replace("_", " ").replaceFirstChar { it.uppercase() }
-        }
-        val tempSummary = "${formatTemp(tempC)}  •  $condText"
-        textAccentPaint.textSize = dp(13).toFloat()
-        val tempW = textAccentPaint.measureText(tempSummary)
-        canvas.drawText(tempSummary, padRight - tempW, y, textAccentPaint)
-
-        y += dp(18).toFloat()
-        textSecondaryPaint.textSize = dp(11).toFloat()
-        val lunarAge = activeLunarAgeDays()
-        val lunarDay = lunarAge.toInt().coerceIn(1, 29)
-        val lunarText = if (cond == "night_clear" || cond == "star_gazing") {
-            "Moon D$lunarDay (${lunarPhaseLabel(lunarAge)}) • "
-        } else {
-            ""
-        }
-        val metaLine = "${lunarText}H:${formatTemp(highC)} L:${formatTemp(lowC)} • AQI $usAqi • Bat $batteryPct%"
-        canvas.drawText(metaLine, padLeft, y, textSecondaryPaint)
-
-        if (peekSummary.isNotEmpty()) {
-            y += dp(16).toFloat()
-            textAccentPaint.textSize = dp(11).toFloat()
-            canvas.drawText("Peek: ${peekSummary.take(48)}", padLeft, y, textAccentPaint)
-        }
-
-        y += dp(26).toFloat()
-        val usableW = padRight - padLeft
-        val slotW = usableW / 6f
-        for (i in 0 until 6) {
-            val sx = padLeft + i * slotW
-            textSecondaryPaint.textSize = dp(10).toFloat()
-            canvas.drawText(hourlyLabels.getOrElse(i) { "+${i}h" }, sx, y, textSecondaryPaint)
-            textPrimaryPaint.textSize = dp(12).toFloat()
-            canvas.drawText(formatTemp(hourlyTempsC.getOrElse(i) { tempC }), sx, y + dp(15).toFloat(), textPrimaryPaint)
+        } catch (_: Exception) {
         }
     }
-
-    private fun drawBigTouchButton(canvas: Canvas, r: RectF, label: String, hexColor: String, alphaInt: Int) {
-        val baseColor = Color.parseColor(hexColor)
-        controlBtnPaint.color = Color.argb(
-            (alphaInt * 0.92f).toInt().coerceIn(0, 255),
-            Color.red(baseColor),
-            Color.green(baseColor),
-            Color.blue(baseColor)
-        )
-        val rad = r.height() / 2f
-        canvas.drawRoundRect(r, rad, rad, controlBtnPaint)
-
-        textPrimaryPaint.alpha = alphaInt
-        textPrimaryPaint.textSize = dp(13).toFloat()
-        val tw = textPrimaryPaint.measureText(label)
-        val ty = r.centerY() + textPrimaryPaint.textSize * 0.35f
-        canvas.drawText(label, r.centerX() - tw / 2f, ty, textPrimaryPaint)
-    }
-
-    private fun skyPaletteForCondition(cond: String): Triple<Int, Int, Int> {
-        if (isHeatwaveCondition(cond)) {
-            return Triple(Color.parseColor("#4A1408"), Color.parseColor("#9A3412"), Color.parseColor("#FF9F0A"))
-        }
-        return when (cond) {
-            "sunny" -> Triple(Color.parseColor("#0B2A4A"), Color.parseColor("#134E7A"), Color.parseColor("#38BDF8"))
-            "golden_hour" -> Triple(Color.parseColor("#3A1C1A"), Color.parseColor("#7C2D12"), Color.parseColor("#FB923C"))
-            "night_clear", "star_gazing" -> Triple(Color.parseColor("#070B19"), Color.parseColor("#111A36"), Color.parseColor("#818CF8"))
-            "partly_cloudy", "clouds" -> Triple(Color.parseColor("#182232"), Color.parseColor("#273549"), Color.parseColor("#94A3B8"))
-            "grey_sky" -> Triple(Color.parseColor("#2B303A"), Color.parseColor("#474F5C"), Color.parseColor("#CBD5E1"))
-            "rain", "drizzle" -> Triple(Color.parseColor("#0F1E30"), Color.parseColor("#1B334D"), Color.parseColor("#60A5FA"))
-            "thunder" -> Triple(Color.parseColor("#121024"), Color.parseColor("#241B42"), Color.parseColor("#C084FC"))
-            "snow", "hail" -> Triple(Color.parseColor("#1B2B3B"), Color.parseColor("#2E475E"), Color.parseColor("#BAE6FD"))
-            "fog", "mist", "smoke" -> Triple(Color.parseColor("#232931"), Color.parseColor("#3B4450"), Color.parseColor("#CBD5E1"))
-            "windy", "dust" -> Triple(Color.parseColor("#292118"), Color.parseColor("#473724"), Color.parseColor("#FBBF24"))
-            else -> Triple(Color.parseColor("#0C1322"), Color.parseColor("#152036"), Color.parseColor("#38BDF8"))
-        }
-    }
-
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 }
