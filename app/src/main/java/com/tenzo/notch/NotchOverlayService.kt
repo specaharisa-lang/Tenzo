@@ -125,6 +125,8 @@ class NotchOverlayService : Service() {
     private var overlayView: AnimatedNotchWeatherView? = null
     private var windowParams: WindowManager.LayoutParams? = null
     private val scope = CoroutineScope(Dispatchers.Main + Job())
+    private var weatherCycleJob: Job? = null
+    private var liveFetchJob: Job? = null
     private var isReceiverRegistered = false
 
     private val receiver = object : BroadcastReceiver() {
@@ -151,7 +153,7 @@ class NotchOverlayService : Service() {
                     "com.tenzo.notch.REFRESH_WEATHER" -> {
                         updateWindowPosition()
                         overlayView?.loadPrefsAndUpdate()
-                        fetchLiveGpsWeather()
+                        triggerImmediateLiveSync()
                     }
                     else -> {
                         updateWindowPosition()
@@ -184,7 +186,9 @@ class NotchOverlayService : Service() {
             }
             isReceiverRegistered = true
 
-            val view = AnimatedNotchWeatherView(this)
+            val view = AnimatedNotchWeatherView(this) {
+                triggerImmediateLiveSync()
+            }
             overlayView = view
 
             val initialBattery = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -256,7 +260,7 @@ class NotchOverlayService : Service() {
             }
             val notification: Notification = NotificationCompat.Builder(this, channelId)
                 .setContentTitle("Tenzo Weather Island")
-                .setContentText("Real lunar phase, city clock & live GPS active")
+                .setContentText("Auto 5-min sync, realistic lunar & golden hour active")
                 .setSmallIcon(android.R.drawable.ic_menu_compass)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setOngoing(true)
@@ -268,16 +272,25 @@ class NotchOverlayService : Service() {
     }
 
     private fun startWeatherEngine() {
-        scope.launch {
+        weatherCycleJob?.cancel()
+        weatherCycleJob = scope.launch {
             while (isActive) {
-                fetchLiveGpsWeather()
-                delay(600_000)
+                runLiveWeatherFetch()
+                delay(300_000L) // Every 5 minutes
             }
         }
     }
 
-    private fun fetchLiveGpsWeather() {
-        scope.launch(Dispatchers.IO) {
+    fun triggerImmediateLiveSync() {
+        overlayView?.setStatusNote("Syncing Live...")
+        liveFetchJob?.cancel()
+        liveFetchJob = scope.launch {
+            runLiveWeatherFetch()
+        }
+    }
+
+    private suspend fun runLiveWeatherFetch() {
+        withContext(Dispatchers.IO) {
             try {
                 val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
                 val useCustomCity = prefs.getBoolean("use_custom_location", false)
@@ -296,7 +309,7 @@ class NotchOverlayService : Service() {
                         withContext(Dispatchers.Main) {
                             overlayView?.setStatusNote("Location Off / Permission Needed")
                         }
-                        return@launch
+                        return@withContext
                     }
                     lat = coords.first
                     lon = coords.second
@@ -667,7 +680,7 @@ class NotchOverlayService : Service() {
             }
         }
 
-        val isStale = bestLast == null || (System.currentTimeMillis() - bestLast.time) > 300_000L
+        val isStale = bestLast == null || (System.currentTimeMillis() - bestLast.time) > 120_000L
         if (isStale) {
             val fresh = withContext(Dispatchers.Main) {
                 withTimeoutOrNull(6000L) {
@@ -761,6 +774,8 @@ class NotchOverlayService : Service() {
             }
             isReceiverRegistered = false
         }
+        weatherCycleJob?.cancel()
+        liveFetchJob?.cancel()
         scope.cancel()
         overlayView?.stopAnimator()
         overlayView?.let { v ->
@@ -810,7 +825,10 @@ private data class WindRibbon(
     val strokeW: Float
 )
 
-class AnimatedNotchWeatherView(context: Context) : View(context) {
+class AnimatedNotchWeatherView(
+    context: Context,
+    private val onLiveSyncRequested: (() -> Unit)? = null
+) : View(context) {
 
     private val prefs = context.getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
     private var notchStyle = 0
@@ -1149,6 +1167,10 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.action == MotionEvent.ACTION_DOWN) {
+            if (isExpanded && event.y < height * 0.28f && event.x < width * 0.65f) {
+                onLiveSyncRequested?.invoke()
+                return true
+            }
             isExpanded = !isExpanded
             particles.clear()
             expandAnimator?.cancel()
@@ -1265,7 +1287,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
 
         val centerGlow = when {
             heatWave -> Color.argb(145, 255, 78, 28)
-            golden -> Color.argb(135, 255, 158, 16)
+            golden -> Color.argb(140, 255, 148, 38)
             cond == "sunny" -> Color.argb(115, 255, 210, 12)
             cond == "partly_cloudy" -> Color.argb(115, 64, 156, 255)
             cond == "star_gazing" -> Color.argb(150, 28, 48, 114)
@@ -1718,8 +1740,6 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         canvas.drawCircle(mx - r * 0.36f, floatY + r * 0.38f, r * 0.19f, mariaPaint)
         canvas.drawCircle(mx + r * 0.04f, floatY + r * 0.44f, r * 0.17f, mariaPaint)
 
-        // Well-spaced realistic craters across the entire lunar disc (no clumping in center)
-        // Format: [xRatio, yRatio, radiusRatio, angleOffset]
         val craters = arrayOf(
             floatArrayOf(-0.56f, -0.34f, 0.14f, 0.3f),
             floatArrayOf(-0.18f, -0.58f, 0.13f, 1.1f),
@@ -1743,11 +1763,9 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             val cy = floatY + r * c[1]
             val cr = r * c[2]
 
-            // Bright sunlit rim opposite to light source (top-left light -> bottom-right bright rim)
             rimPaintLight.color = Color.argb(175, 255, 255, 255)
             canvas.drawCircle(cx + cr * 0.16f, cy + cr * 0.16f, cr * 1.05f, rimPaintLight)
 
-            // Sloped crater wall with radial shading
             wallPaint.shader = RadialGradient(
                 cx - cr * 0.15f,
                 cy - cr * 0.15f,
@@ -1762,11 +1780,9 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             canvas.drawCircle(cx, cy, cr, wallPaint)
             wallPaint.shader = null
 
-            // Deep shadowed crater bowl shifted slightly toward top-left light
             floorPaint.color = Color.argb(182, 86, 95, 110)
             canvas.drawCircle(cx - cr * 0.09f, cy - cr * 0.09f, cr * 0.74f, floorPaint)
 
-            // Tiny inner highlight speck on crater floor
             rimPaintLight.color = Color.argb(95, 235, 242, 252)
             canvas.drawCircle(cx + cr * 0.22f, cy + cr * 0.22f, cr * 0.22f, rimPaintLight)
         }
@@ -1928,47 +1944,82 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
     }
 
     private fun drawGoldenHourScene(canvas: Canvas, rect: RectF) {
-        val sunX = rect.left + rect.width() * 0.25f + sin(animPhase * 0.45f) * 7f
-        val sunY = rect.bottom - 1f
+        val sunX = rect.left + rect.width() * 0.24f + sin(animPhase * 0.45f) * 6f
+        val sunY = rect.bottom - rect.height() * 0.08f
+        val breath = 1.0f + 0.04f * sin(animPhase * 1.4f)
 
+        // Authentic Golden Hour sky: twilight indigo/mauve at top -> coral-amber -> warm golden horizon
         val skyWash = LinearGradient(
             rect.left,
             rect.top,
-            rect.right,
+            rect.left,
             rect.bottom,
             intArrayOf(
-                Color.argb(85, 255, 107, 53),
-                Color.argb(115, 255, 159, 10),
-                Color.argb(135, 255, 214, 10)
+                Color.argb(135, 38, 44, 96),
+                Color.argb(145, 168, 68, 92),
+                Color.argb(165, 255, 128, 52),
+                Color.argb(185, 255, 198, 72)
             ),
-            floatArrayOf(0f, 0.55f, 1f),
+            floatArrayOf(0f, 0.34f, 0.72f, 1f),
             Shader.TileMode.CLAMP
         )
         val washPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = skyWash }
         canvas.drawRect(rect, washPaint)
 
-        val haloRadius = rect.height() * 0.90f
-        val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        // Soft warm rays fanning gently across the sky
+        val rayPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            strokeCap = Paint.Cap.ROUND
+            strokeWidth = 2.0f
+        }
+        for (i in 0 until 7) {
+            val frac = (i + 0.5f) / 7f
+            val angle = (-Math.PI * 0.88) + frac * (Math.PI * 0.76) + sin(animPhase * 0.5f + i) * 0.02
+            val len = rect.height() * (1.25f + (i % 2) * 0.25f)
+            val rx = sunX + (cos(angle) * len).toFloat()
+            val ry = sunY + (sin(angle) * len).toFloat()
+            val rayAlpha = (48 + 26 * sin(animPhase * 1.5f + i)).toInt().coerceIn(22, 82)
+            rayPaint.shader = LinearGradient(
+                sunX,
+                sunY,
+                rx,
+                ry,
+                intArrayOf(
+                    Color.argb(rayAlpha, 255, 235, 165),
+                    Color.argb((rayAlpha * 0.45f).toInt(), 255, 165, 75),
+                    Color.TRANSPARENT
+                ),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawLine(sunX, sunY, rx, ry, rayPaint)
+        }
+        rayPaint.shader = null
+
+        // Multi-layered realistic low-sun atmospheric bloom
+        val outerBloomRadius = rect.height() * 1.05f * breath
+        val outerBloom = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = RadialGradient(
                 sunX,
                 sunY,
-                haloRadius,
+                outerBloomRadius,
                 intArrayOf(
-                    Color.argb(240, 255, 240, 184),
-                    Color.argb(195, 255, 214, 10),
-                    Color.argb(100, 255, 149, 0),
+                    Color.argb(255, 255, 248, 214),
+                    Color.argb(225, 255, 196, 74),
+                    Color.argb(145, 255, 118, 54),
+                    Color.argb(55, 195, 72, 92),
                     Color.TRANSPARENT
                 ),
-                floatArrayOf(0f, 0.25f, 0.6f, 1f),
+                floatArrayOf(0f, 0.22f, 0.52f, 0.80f, 1f),
                 Shader.TileMode.CLAMP
             )
         }
-        canvas.drawCircle(sunX, sunY, haloRadius, haloPaint)
+        canvas.drawCircle(sunX, sunY, outerBloomRadius, outerBloom)
 
+        // Warm golden-lit clouds drifting slowly against the sunset glow
         naturalClouds.forEach { c ->
             val cx = rect.left + rect.width() * c.xRatio
             val cy = rect.top + rect.height() * c.yRatio
-            drawNaturalCloud(canvas, cx, cy, c.scale * 0.85f, stormTone = false)
+            drawNaturalCloud(canvas, cx, cy, c.scale * 0.84f, stormTone = false)
         }
     }
 
