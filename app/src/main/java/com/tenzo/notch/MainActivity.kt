@@ -3,7 +3,6 @@ package com.tenzo.notch
 import android.Manifest
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
-import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -17,14 +16,12 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.text.InputType
 import android.util.AttributeSet
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.widget.Button
-import android.widget.EditText
 import android.widget.GridLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -34,11 +31,6 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import org.json.JSONArray
-import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
 import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
@@ -56,7 +48,6 @@ class MainActivity : AppCompatActivity() {
     private var topMarginValText: TextView? = null
     private var offsetXValText: TextView? = null
     private var locationStatusText: TextView? = null
-    private var savedCitiesContainer: GridLayout? = null
 
     private val styleButtons = ArrayList<TextView>()
     private val presetButtons = ArrayList<TextView>()
@@ -84,7 +75,7 @@ class MainActivity : AppCompatActivity() {
             setContentView(rootScrollView)
 
             val headerBadge = TextView(this).apply {
-                text = "TENZO OS • BUILD 12"
+                text = "TENZO OS • BUILD 9"
                 textSize = 11f
                 setTextColor(Color.parseColor("#30D158"))
                 paint.isFakeBoldText = true
@@ -102,8 +93,8 @@ class MainActivity : AppCompatActivity() {
             mainLayout.addView(titleView)
 
             val subtitleView = TextView(this).apply {
-                text = "Phase-Accurate Moon • Bright Lunar Glow • Saved Cities • Mist & Fog"
-                textSize = 12.5f
+                text = "Smart Capsules • Battery Care • Edge Glow • Live Weather"
+                textSize = 13f
                 setTextColor(Color.parseColor("#8E8E93"))
                 setPadding(4, 0, 0, 26)
             }
@@ -125,7 +116,7 @@ class MainActivity : AppCompatActivity() {
                 paint.isFakeBoldText = true
             }
             val switchHint = TextView(this).apply {
-                text = "Tap notch for city time, alerts, hourly, 3-day & battery"
+                text = "Tap notch for forecast, AQI & status • Swipe up to close"
                 textSize = 12f
                 setTextColor(Color.parseColor("#8E8E93"))
             }
@@ -158,8 +149,13 @@ class MainActivity : AppCompatActivity() {
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(0, 12, 0, 0)
             }
+            val savedArea = prefs.getString("detected_location_label", "") ?: ""
             val locTv = TextView(this).apply {
-                text = buildLocationLabel(prefs)
+                text = when {
+                    savedArea.isNotEmpty() -> "Location: $savedArea"
+                    hasLocationPermission() -> "GPS: Detecting Area..."
+                    else -> "GPS: Tap Sync to Allow"
+                }
                 textSize = 13f
                 setTextColor(Color.parseColor("#30D158"))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
@@ -174,15 +170,10 @@ class MainActivity : AppCompatActivity() {
                 setPadding(24, 14, 24, 14)
                 paint.isFakeBoldText = true
                 setOnClickListener {
-                    prefs.edit()
-                        .putString("forced_weather", "")
-                        .putFloat("debug_moon_age_override", -1f)
-                        .putBoolean("use_custom_location", false)
-                        .apply()
+                    prefs.edit().putString("forced_weather", "").apply()
                     ensureLocationPermission()
-                    locationStatusText?.text = buildLocationLabel(prefs)
                     broadcastRefreshWeather()
-                    Toast.makeText(this@MainActivity, "Syncing live GPS weather...", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@MainActivity, "Syncing exact area weather...", Toast.LENGTH_SHORT).show()
                 }
             }
             gpsRow.addView(locTv)
@@ -190,7 +181,71 @@ class MainActivity : AppCompatActivity() {
             masterCard.addView(gpsRow)
             mainLayout.addView(masterCard)
 
-            mainLayout.addView(createSectionHeader("BATTERY OPTIMIZATION & EDGE GLOW"))
+            mainLayout.addView(createSectionHeader("SMART SYSTEM CAPSULES (BUILD 9)"))
+            val capsuleCard = createIosCard()
+
+            val capsuleRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val capsuleCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
+            }
+            capsuleCol.addView(TextView(this).apply {
+                text = "Live System Event Capsules"
+                textSize = 15f
+                setTextColor(Color.WHITE)
+                paint.isFakeBoldText = true
+            })
+            capsuleCol.addView(TextView(this).apply {
+                text = "Pop-up alerts for Charger, Silent/Vibrate & Bluetooth"
+                textSize = 11.5f
+                setTextColor(Color.parseColor("#8E8E93"))
+            })
+            val capsuleToggle = IosToggleSwitch(this).apply {
+                isChecked = prefs.getBoolean("system_capsules_enabled", true)
+                setOnCheckedChangeListener { enabled ->
+                    prefs.edit().putBoolean("system_capsules_enabled", enabled).apply()
+                    broadcastUpdate()
+                }
+            }
+            capsuleRow.addView(capsuleCol)
+            capsuleRow.addView(capsuleToggle)
+            capsuleCard.addView(capsuleRow)
+
+            capsuleCard.addView(createDivider())
+
+            val previewBtnRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, 12, 0, 0)
+            }
+            val previewText = TextView(this).apply {
+                text = "Preview Dynamic Capsule Alert"
+                textSize = 13.5f
+                setTextColor(Color.WHITE)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
+            }
+            val previewBtn = TextView(this).apply {
+                text = "Test Capsule"
+                textSize = 12.5f
+                setTextColor(Color.WHITE)
+                background = createPillDrawable("#30D158", 16f)
+                setPadding(22, 12, 22, 12)
+                paint.isFakeBoldText = true
+                setOnClickListener {
+                    broadcastTestCapsule()
+                    Toast.makeText(this@MainActivity, "Triggered capsule preview on notch", Toast.LENGTH_SHORT).show()
+                }
+            }
+            previewBtnRow.addView(previewText)
+            previewBtnRow.addView(previewBtn)
+            capsuleCard.addView(previewBtnRow)
+
+            mainLayout.addView(capsuleCard)
+
+            mainLayout.addView(createSectionHeader("IPHONE BATTERY OPTIMIZATION & EDGE GLOW"))
             val batteryCard = createIosCard()
 
             val glowRow = LinearLayout(this).apply {
@@ -259,7 +314,7 @@ class MainActivity : AppCompatActivity() {
             batteryCard.addView(createDivider())
 
             val limitTitle = TextView(this).apply {
-                text = "Charging Optimization Mode"
+                text = "Charging Optimization Mode (iPhone Style)"
                 textSize = 13.5f
                 setTextColor(Color.WHITE)
                 paint.isFakeBoldText = true
@@ -309,7 +364,7 @@ class MainActivity : AppCompatActivity() {
 
             mainLayout.addView(batteryCard)
 
-            mainLayout.addView(createSectionHeader("WORLD CITIES, FAVORITES & UNITS"))
+            mainLayout.addView(createSectionHeader("WEATHER PREFERENCES"))
             val weatherCtrlCard = createIosCard()
             val unitRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -340,59 +395,6 @@ class MainActivity : AppCompatActivity() {
             unitRow.addView(unitCol)
             unitRow.addView(unitSwitch)
             weatherCtrlCard.addView(unitRow)
-
-            weatherCtrlCard.addView(createDivider())
-
-            val cityActionRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, 12, 0, 8)
-            }
-            val cityInfoCol = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
-            }
-            cityInfoCol.addView(TextView(this).apply {
-                text = "Search Any City or Country"
-                textSize = 15f
-                setTextColor(Color.WHITE)
-                paint.isFakeBoldText = true
-            })
-            cityInfoCol.addView(TextView(this).apply {
-                text = "Saves automatically & shows city local time"
-                textSize = 11.5f
-                setTextColor(Color.parseColor("#8E8E93"))
-            })
-
-            val citySearchBtn = TextView(this).apply {
-                text = "Search City"
-                textSize = 12.5f
-                setTextColor(Color.WHITE)
-                background = createPillDrawable("#30D158", 16f)
-                setPadding(22, 14, 22, 14)
-                paint.isFakeBoldText = true
-                setOnClickListener {
-                    showWorldCityWeatherDialog(prefs)
-                }
-            }
-            cityActionRow.addView(cityInfoCol)
-            cityActionRow.addView(citySearchBtn)
-            weatherCtrlCard.addView(cityActionRow)
-
-            val favLabel = TextView(this).apply {
-                text = "Saved Favorite Cities (1-Tap Switch)"
-                textSize = 12.5f
-                setTextColor(Color.parseColor("#8E8E93"))
-                paint.isFakeBoldText = true
-                setPadding(0, 8, 0, 6)
-            }
-            weatherCtrlCard.addView(favLabel)
-
-            val favGrid = GridLayout(this).apply { columnCount = 2 }
-            savedCitiesContainer = favGrid
-            rebuildSavedCitiesChips(prefs)
-            weatherCtrlCard.addView(favGrid)
-
             mainLayout.addView(weatherCtrlCard)
 
             mainLayout.addView(createSectionHeader("NOTCH STYLE"))
@@ -521,7 +523,7 @@ class MainActivity : AppCompatActivity() {
 
             mainLayout.addView(dimCard)
 
-            mainLayout.addView(createSectionHeader("TEST WEATHER & MOON PHASES"))
+            mainLayout.addView(createSectionHeader("TEST WEATHER CONDITIONS"))
             val weatherCard = createIosCard()
             val weatherGrid = GridLayout(this).apply {
                 columnCount = 3
@@ -529,8 +531,7 @@ class MainActivity : AppCompatActivity() {
             }
             val weathers = arrayOf(
                 "Live GPS", "Sunny", "Partly Cloudy",
-                "Golden Hour", "Night Clear", "Star Gazing",
-                "1-Day Moon", "Full Moon", "Clouds",
+                "Golden Hour", "Night Clear", "Clouds",
                 "Rain", "Thunder", "Snow",
                 "Drizzle", "Hail", "Fog",
                 "Mist", "Windy", "Dust"
@@ -539,20 +540,14 @@ class MainActivity : AppCompatActivity() {
                 val isLiveBtn = weatherType == "Live GPS"
                 val isGoldenBtn = weatherType == "Golden Hour"
                 val isSunnyBtn = weatherType == "Sunny"
-                val isStarBtn = weatherType == "Star Gazing"
-                val isMoonBtn = weatherType == "1-Day Moon" || weatherType == "Full Moon"
                 val bgHex = when {
                     isLiveBtn -> "#0A84FF"
-                    isMoonBtn -> "#1D2B53"
                     isGoldenBtn -> "#5C3D06"
                     isSunnyBtn -> "#4D3B00"
-                    isStarBtn -> "#1E2248"
                     else -> "#2C2C2E"
                 }
                 val txtColor = when {
-                    isMoonBtn -> Color.parseColor("#E6EEFF")
                     isGoldenBtn || isSunnyBtn -> Color.parseColor("#FFD60A")
-                    isStarBtn -> Color.parseColor("#A5C8FF")
                     else -> Color.WHITE
                 }
                 val btn = Button(this).apply {
@@ -563,42 +558,18 @@ class MainActivity : AppCompatActivity() {
                     background = createPillDrawable(bgHex, 18f)
                     setOnClickListener {
                         if (isLiveBtn) {
-                            prefs.edit()
-                                .putString("forced_weather", "")
-                                .putFloat("debug_moon_age_override", -1f)
-                                .putBoolean("use_custom_location", false)
-                                .apply()
+                            prefs.edit().putString("forced_weather", "").apply()
                             ensureLocationPermission()
-                            locationStatusText?.text = buildLocationLabel(prefs)
-                            rebuildSavedCitiesChips(prefs)
                             broadcastRefreshWeather()
-                            Toast.makeText(this@MainActivity, "Live GPS Weather & Real Moon Active", Toast.LENGTH_SHORT).show()
-                        } else if (weatherType == "1-Day Moon") {
-                            prefs.edit()
-                                .putString("forced_weather", "night_clear")
-                                .putFloat("debug_moon_age_override", 1.2f)
-                                .apply()
-                            broadcastUpdate()
-                            Toast.makeText(this@MainActivity, "Preview: 1-Day Crescent Moon", Toast.LENGTH_SHORT).show()
-                        } else if (weatherType == "Full Moon") {
-                            prefs.edit()
-                                .putString("forced_weather", "night_clear")
-                                .putFloat("debug_moon_age_override", 14.8f)
-                                .apply()
-                            broadcastUpdate()
-                            Toast.makeText(this@MainActivity, "Preview: Full Moon", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(this@MainActivity, "Live GPS Weather Active", Toast.LENGTH_SHORT).show()
                         } else {
                             val key = when (weatherType) {
                                 "Golden Hour" -> "golden_hour"
                                 "Partly Cloudy" -> "partly_cloudy"
                                 "Night Clear" -> "night_clear"
-                                "Star Gazing" -> "star_gazing"
                                 else -> weatherType.lowercase(Locale.US)
                             }
-                            prefs.edit()
-                                .putString("forced_weather", key)
-                                .putFloat("debug_moon_age_override", -1f)
-                                .apply()
+                            prefs.edit().putString("forced_weather", key).apply()
                             broadcastUpdate()
                             Toast.makeText(this@MainActivity, "Weather: $weatherType", Toast.LENGTH_SHORT).show()
                         }
@@ -619,242 +590,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun loadSavedCities(prefs: SharedPreferences): ArrayList<JSONObject> {
-        val list = ArrayList<JSONObject>()
-        try {
-            val raw = prefs.getString("saved_cities_json", "[]") ?: "[]"
-            val arr = JSONArray(raw)
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i)
-                if (obj != null && obj.has("label") && obj.has("lat") && obj.has("lon")) {
-                    list.add(obj)
-                }
-            }
-        } catch (_: Exception) {
-        }
-        return list
-    }
-
-    private fun saveCityToFavorites(prefs: SharedPreferences, label: String, lat: Double, lon: Double) {
-        val existing = loadSavedCities(prefs)
-        val filtered = ArrayList<JSONObject>()
-        filtered.add(
-            JSONObject().apply {
-                put("label", label)
-                put("lat", lat)
-                put("lon", lon)
-            }
-        )
-        for (item in existing) {
-            if (!item.optString("label", "").equals(label, ignoreCase = true) && filtered.size < 6) {
-                filtered.add(item)
-            }
-        }
-        val outArr = JSONArray()
-        filtered.forEach { outArr.put(it) }
-        prefs.edit().putString("saved_cities_json", outArr.toString()).apply()
-        rebuildSavedCitiesChips(prefs)
-    }
-
-    private fun rebuildSavedCitiesChips(prefs: SharedPreferences) {
-        val grid = savedCitiesContainer ?: return
-        grid.removeAllViews()
-        val cities = loadSavedCities(prefs)
-        val isCustomActive = prefs.getBoolean("use_custom_location", false)
-        val activeLabel = prefs.getString("custom_location_label", "") ?: ""
-
-        val gpsChip = TextView(this).apply {
-            text = "📍 Live GPS"
-            textSize = 12f
-            gravity = Gravity.CENTER
-            setPadding(12, 16, 12, 16)
-            paint.isFakeBoldText = true
-            val selected = !isCustomActive
-            background = createPillDrawable(if (selected) "#0A84FF" else "#2C2C2E", 16f)
-            setTextColor(if (selected) Color.WHITE else Color.parseColor("#D1D1D6"))
-            setOnClickListener {
-                prefs.edit()
-                    .putBoolean("use_custom_location", false)
-                    .putString("forced_weather", "")
-                    .apply()
-                locationStatusText?.text = buildLocationLabel(prefs)
-                rebuildSavedCitiesChips(prefs)
-                broadcastRefreshWeather()
-            }
-        }
-        grid.addView(
-            gpsChip,
-            GridLayout.LayoutParams().apply {
-                width = 0
-                height = LinearLayout.LayoutParams.WRAP_CONTENT
-                columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
-                setMargins(6, 6, 6, 6)
-            }
-        )
-
-        cities.forEach { cityObj ->
-            val label = cityObj.optString("label", "City")
-            val lat = cityObj.optDouble("lat", 24.8607)
-            val lon = cityObj.optDouble("lon", 67.0011)
-            val selected = isCustomActive && label.equals(activeLabel, ignoreCase = true)
-            val shortName = label.substringBefore(",").take(14)
-
-            val chip = TextView(this).apply {
-                text = shortName
-                textSize = 12f
-                gravity = Gravity.CENTER
-                setPadding(12, 16, 12, 16)
-                paint.isFakeBoldText = true
-                background = createPillDrawable(if (selected) "#30D158" else "#2C2C2E", 16f)
-                setTextColor(if (selected) Color.BLACK else Color.parseColor("#E5E5EA"))
-                setOnClickListener {
-                    prefs.edit()
-                        .putBoolean("use_custom_location", true)
-                        .putString("custom_location_label", label)
-                        .putFloat("custom_lat", lat.toFloat())
-                        .putFloat("custom_lon", lon.toFloat())
-                        .putString("forced_weather", "")
-                        .apply()
-                    locationStatusText?.text = buildLocationLabel(prefs)
-                    rebuildSavedCitiesChips(prefs)
-                    broadcastRefreshWeather()
-                    Toast.makeText(this@MainActivity, "Weather: $label", Toast.LENGTH_SHORT).show()
-                }
-            }
-            grid.addView(
-                chip,
-                GridLayout.LayoutParams().apply {
-                    width = 0
-                    height = LinearLayout.LayoutParams.WRAP_CONTENT
-                    columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
-                    setMargins(6, 6, 6, 6)
-                }
-            )
-        }
-    }
-
-    private fun buildLocationLabel(prefs: SharedPreferences): String {
-        val customActive = prefs.getBoolean("use_custom_location", false)
-        val customLabel = prefs.getString("custom_location_label", "") ?: ""
-        if (customActive && customLabel.isNotEmpty()) {
-            return "City: $customLabel"
-        }
-        val savedArea = prefs.getString("detected_location_label", "") ?: ""
-        return when {
-            savedArea.isNotEmpty() -> "GPS: $savedArea"
-            hasLocationPermission() -> "GPS: Detecting Area..."
-            else -> "GPS: Tap Sync to Allow"
-        }
-    }
-
-    private fun showWorldCityWeatherDialog(prefs: SharedPreferences) {
-        try {
-            val container = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(48, 24, 48, 8)
-            }
-            val input = EditText(this).apply {
-                hint = "e.g. Tokyo, London, Dubai, Istanbul, Lahore"
-                setTextColor(Color.WHITE)
-                setHintTextColor(Color.GRAY)
-                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
-                val existing = prefs.getString("custom_location_query", "") ?: ""
-                if (existing.isNotEmpty()) setText(existing)
-            }
-            container.addView(input)
-
-            AlertDialog.Builder(this)
-                .setTitle("World City / Country Weather")
-                .setMessage("Kisi bhi shehar ya mulk ka naam likhein:")
-                .setView(container)
-                .setPositiveButton("Show Weather") { _, _ ->
-                    val query = input.text?.toString()?.trim() ?: ""
-                    if (query.isEmpty()) {
-                        Toast.makeText(this, "Please enter a city or country name", Toast.LENGTH_SHORT).show()
-                        return@setPositiveButton
-                    }
-                    lookupAndApplyCityWeather(prefs, query)
-                }
-                .setNeutralButton("Use Live GPS") { _, _ ->
-                    prefs.edit()
-                        .putBoolean("use_custom_location", false)
-                        .putString("forced_weather", "")
-                        .apply()
-                    locationStatusText?.text = buildLocationLabel(prefs)
-                    rebuildSavedCitiesChips(prefs)
-                    broadcastRefreshWeather()
-                    Toast.makeText(this, "Switched back to Live GPS", Toast.LENGTH_SHORT).show()
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun lookupAndApplyCityWeather(prefs: SharedPreferences, rawQuery: String) {
-        Toast.makeText(this, "Finding weather for \"$rawQuery\"...", Toast.LENGTH_SHORT).show()
-        Thread {
-            try {
-                val encoded = URLEncoder.encode(rawQuery, "UTF-8")
-                val geoUrl = "https://geocoding-api.open-meteo.com/v1/search?name=$encoded&count=1&language=en&format=json"
-                val conn = (URL(geoUrl).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 7000
-                    readTimeout = 7000
-                }
-                val body = conn.inputStream.bufferedReader().readText()
-                conn.disconnect()
-
-                val json = JSONObject(body)
-                val results = json.optJSONArray("results")
-                if (results == null || results.length() == 0) {
-                    runOnUiThread {
-                        Toast.makeText(this, "City/country not found: $rawQuery", Toast.LENGTH_SHORT).show()
-                    }
-                    return@Thread
-                }
-
-                val first = results.getJSONObject(0)
-                val lat = first.getDouble("latitude")
-                val lon = first.getDouble("longitude")
-                val placeName = first.optString("name", rawQuery)
-                val country = first.optString("country", "")
-                val admin1 = first.optString("admin1", "")
-                val displayLabel = when {
-                    placeName.isNotEmpty() && country.isNotEmpty() && !placeName.equals(country, true) -> "$placeName, $country"
-                    placeName.isNotEmpty() && admin1.isNotEmpty() -> "$placeName, $admin1"
-                    placeName.isNotEmpty() -> placeName
-                    else -> rawQuery
-                }
-
-                prefs.edit()
-                    .putBoolean("use_custom_location", true)
-                    .putString("custom_location_query", rawQuery)
-                    .putString("custom_location_label", displayLabel)
-                    .putFloat("custom_lat", lat.toFloat())
-                    .putFloat("custom_lon", lon.toFloat())
-                    .putString("forced_weather", "")
-                    .apply()
-
-                runOnUiThread {
-                    saveCityToFavorites(prefs, displayLabel, lat, lon)
-                    locationStatusText?.text = buildLocationLabel(prefs)
-                    broadcastRefreshWeather()
-                    Toast.makeText(this, "Live Weather: $displayLabel", Toast.LENGTH_SHORT).show()
-                }
-            } catch (_: Exception) {
-                runOnUiThread {
-                    Toast.makeText(this, "Network error while searching city", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }.start()
-    }
-
     override fun onResume() {
         super.onResume()
         try {
             val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
-            locationStatusText?.text = buildLocationLabel(prefs)
-            rebuildSavedCitiesChips(prefs)
+            val savedArea = prefs.getString("detected_location_label", "") ?: ""
+            if (savedArea.isNotEmpty()) {
+                locationStatusText?.text = "Location: $savedArea"
+            }
         } catch (_: Exception) {
         }
     }
@@ -881,8 +624,7 @@ class MainActivity : AppCompatActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         try {
             if (requestCode == locationPermissionReqCode && hasLocationPermission()) {
-                val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
-                locationStatusText?.text = buildLocationLabel(prefs)
+                locationStatusText?.text = "GPS: Detecting Area..."
                 broadcastRefreshWeather()
             }
         } catch (_: Exception) {
@@ -1066,6 +808,13 @@ class MainActivity : AppCompatActivity() {
     private fun broadcastRefreshWeather() {
         try {
             sendBroadcast(Intent("com.tenzo.notch.REFRESH_WEATHER").setPackage(packageName))
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun broadcastTestCapsule() {
+        try {
+            sendBroadcast(Intent("com.tenzo.notch.TEST_CAPSULE").setPackage(packageName))
         } catch (_: Exception) {
         }
     }
