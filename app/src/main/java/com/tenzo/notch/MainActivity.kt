@@ -1,4 +1,4 @@
-package com.lumadynamicnotch.app
+package com.tenzo.notch
 
 import android.Manifest
 import android.animation.ValueAnimator
@@ -85,7 +85,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         try {
-            val prefs = getSharedPreferences("lumadynamicnotch_prefs", Context.MODE_PRIVATE)
+            val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
             if (prefs.contains("force_golden_hour")) {
                 prefs.edit().remove("force_golden_hour").apply()
             }
@@ -103,7 +103,7 @@ class MainActivity : AppCompatActivity() {
             setContentView(rootScrollView)
 
             val headerBadge = TextView(this).apply {
-                text = "LUMADYNAMICNOTCH • BUILD 11"
+                text = "TENZO OS • BUILD 11"
                 textSize = 11f
                 setTextColor(Color.parseColor("#30D158"))
                 paint.isFakeBoldText = true
@@ -112,7 +112,7 @@ class MainActivity : AppCompatActivity() {
             mainLayout.addView(headerBadge)
 
             val titleView = TextView(this).apply {
-                text = "LumaDynamicNotch"
+                text = "Dynamic Notch"
                 textSize = 30f
                 setTextColor(Color.WHITE)
                 paint.isFakeBoldText = true
@@ -398,6 +398,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             liveCard.addView(saveFilterBtn)
+
             mainLayout.addView(liveCard)
 
             mainLayout.addView(createSectionHeader("SCREEN COMPATIBILITY & BATTERY GUARD"))
@@ -465,6 +466,7 @@ class MainActivity : AppCompatActivity() {
             landscapeRow.addView(landscapeCol)
             landscapeRow.addView(landscapeToggle)
             guardCard.addView(landscapeRow)
+
             mainLayout.addView(guardCard)
 
             mainLayout.addView(createSectionHeader("IPHONE BATTERY OPTIMIZATION & EDGE GLOW"))
@@ -583,6 +585,7 @@ class MainActivity : AppCompatActivity() {
             }
             updateChipSelection(chargeModeButtons, savedModeIdx)
             batteryCard.addView(limitGrid)
+
             mainLayout.addView(batteryCard)
 
             mainLayout.addView(createSectionHeader("WEATHER PREFERENCES & LUNAR CONTROLS"))
@@ -650,6 +653,7 @@ class MainActivity : AppCompatActivity() {
             lunarCycleRow.addView(lunarCol)
             lunarCycleRow.addView(lunarCycleSwitch)
             weatherCtrlCard.addView(lunarCycleRow)
+
             mainLayout.addView(weatherCtrlCard)
 
             mainLayout.addView(createSectionHeader("TOP NOTCH STYLES"))
@@ -1202,7 +1206,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         try {
-            val prefs = getSharedPreferences("lumadynamicnotch_prefs", Context.MODE_PRIVATE)
+            val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
             val useCustom = prefs.getBoolean("use_custom_city", false)
             val customLabel = prefs.getString("custom_city_label", "") ?: ""
             val savedArea = prefs.getString("detected_location_label", "") ?: ""
@@ -1433,14 +1437,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun broadcastUpdate() {
         try {
-            sendBroadcast(Intent("com.lumadynamicnotch.app.UPDATE_CONFIG").setPackage(packageName))
+            sendBroadcast(Intent("com.tenzo.notch.UPDATE_CONFIG").setPackage(packageName))
         } catch (_: Exception) {
         }
     }
 
     private fun broadcastRefreshWeather() {
         try {
-            sendBroadcast(Intent("com.lumadynamicnotch.app.REFRESH_WEATHER").setPackage(packageName))
+            sendBroadcast(Intent("com.tenzo.notch.REFRESH_WEATHER").setPackage(packageName))
         } catch (_: Exception) {
         }
     }
