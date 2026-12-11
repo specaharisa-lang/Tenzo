@@ -5,6 +5,7 @@ import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
@@ -30,6 +31,7 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
@@ -446,7 +448,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyCalibration(
-        prefs: android.content.SharedPreferences,
+        prefs: SharedPreferences,
         presetIdx: Int,
         w: Int,
         h: Int,
