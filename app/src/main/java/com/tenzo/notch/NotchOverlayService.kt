@@ -15,6 +15,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -22,9 +23,12 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RadialGradient
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
 import android.location.Geocoder
 import android.location.Location
 import android.location.LocationListener
@@ -105,7 +109,13 @@ data class MediaState(
     val active: Boolean = false,
     val isPlaying: Boolean = false,
     val title: String = "",
-    val artist: String = ""
+    val artist: String = "",
+    val packageName: String = "",
+    val appLabel: String = "",
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val artwork: Bitmap? = null,
+    val appIcon: Bitmap? = null
 )
 
 data class PeekAlert(
@@ -125,6 +135,7 @@ class NotchOverlayService : Service() {
     private var isReceiverRegistered = false
     private var callStartTimeMs: Long? = null
     private var activeCallState: Int = TelephonyManager.CALL_STATE_IDLE
+    private val appIconCache = HashMap<String, Bitmap?>()
 
     @Suppress("DEPRECATION")
     private val legacyPhoneListener = object : PhoneStateListener() {
@@ -349,7 +360,7 @@ class NotchOverlayService : Service() {
             }
             val notification: Notification = NotificationCompat.Builder(this, channelId)
                 .setContentTitle("Tenzo Weather Island")
-                .setContentText("Media, call/timer, smart peek, weather & battery care active")
+                .setContentText("Media equalizer, seek bar, artwork, peek & weather active")
                 .setSmallIcon(android.R.drawable.ic_menu_compass)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setOngoing(true)
@@ -375,9 +386,50 @@ class NotchOverlayService : Service() {
             while (isActive) {
                 pollActiveMediaSession()
                 overlayView?.tickLiveActivity()
-                delay(1500)
+                delay(1000)
             }
         }
+    }
+
+    private fun resolveAppIconBitmap(pkg: String): Pair<String, Bitmap?> {
+        if (pkg.isBlank()) return Pair("Media", null)
+        val appLabel = try {
+            val info = packageManager.getApplicationInfo(pkg, 0)
+            packageManager.getApplicationLabel(info).toString()
+        } catch (_: Exception) {
+            pkg.substringAfterLast(".").replaceFirstChar { it.uppercase() }
+        }
+
+        if (appIconCache.containsKey(pkg)) {
+            return Pair(appLabel, appIconCache[pkg])
+        }
+
+        val bmp = try {
+            val drawable: Drawable = packageManager.getApplicationIcon(pkg)
+            if (drawable is BitmapDrawable && drawable.bitmap != null) {
+                Bitmap.createScaledBitmap(drawable.bitmap, 72, 72, true)
+            } else {
+                val b = Bitmap.createBitmap(72, 72, Bitmap.Config.ARGB_8888)
+                val c = Canvas(b)
+                drawable.setBounds(0, 0, 72, 72)
+                drawable.draw(c)
+                b
+            }
+        } catch (_: Exception) {
+            null
+        }
+        appIconCache[pkg] = bmp
+        return Pair(appLabel, bmp)
+    }
+
+    private fun estimateCurrentPositionMs(pb: PlaybackState?): Long {
+        if (pb == null) return 0L
+        val base = pb.position.coerceAtLeast(0L)
+        if (pb.state == PlaybackState.STATE_PLAYING && pb.lastPositionUpdateTime > 0L) {
+            val delta = ((System.currentTimeMillis() - pb.lastPositionUpdateTime) * pb.playbackSpeed).toLong()
+            return (base + delta).coerceAtLeast(0L)
+        }
+        return base
     }
 
     private fun pollActiveMediaSession() {
@@ -407,14 +459,28 @@ class NotchOverlayService : Service() {
             val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)
                 ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
                 ?: ""
-            val isPlaying = chosen.playbackState?.state == PlaybackState.STATE_PLAYING
+            val durationMs = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
+            val pb = chosen.playbackState
+            val posMs = estimateCurrentPositionMs(pb)
+            val isPlaying = pb?.state == PlaybackState.STATE_PLAYING
+            val artBitmap = meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+                ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+                ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+
+            val (appLabel, appIcon) = resolveAppIconBitmap(chosen.packageName)
 
             overlayView?.applyMediaState(
                 MediaState(
                     active = true,
                     isPlaying = isPlaying,
                     title = title,
-                    artist = artist
+                    artist = artist,
+                    packageName = chosen.packageName,
+                    appLabel = appLabel,
+                    positionMs = posMs,
+                    durationMs = durationMs,
+                    artwork = artBitmap,
+                    appIcon = appIcon
                 ),
                 controller = chosen
             )
@@ -771,6 +837,8 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
     private var prevBtnRect = RectF()
     private var playBtnRect = RectF()
     private var nextBtnRect = RectF()
+    private var seekBarRect = RectF()
+    private var iconSpinAngle = 0f
 
     private val clearSurfacePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(65, 16, 22, 32)
@@ -806,6 +874,12 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         textAlign = Paint.Align.RIGHT
         setShadowLayer(8f, 0f, 2f, Color.argb(210, 0, 0, 0))
+    }
+    private val equalizerBarPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val bgArtPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        isFilterBitmap = true
     }
 
     private val particles = ArrayList<Particle>()
@@ -854,6 +928,9 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                 if (!isAttachedToWindow || !isScreenActive) return@addUpdateListener
                 animPhase += 0.016f
                 if (animPhase > 628f) animPhase = 0f
+                if (mediaState.active && mediaState.isPlaying) {
+                    iconSpinAngle = (iconSpinAngle + 2.4f) % 360f
+                }
                 updateCloudsMotion()
                 updateWindRibbons()
                 updateNaturalParticles()
@@ -905,7 +982,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         if (currentPeek != null && now > currentPeek.expiresAtMs) {
             peekAlert = null
         }
-        if (callState == TelephonyManager.CALL_STATE_OFFHOOK || currentPeek != null) {
+        if (callState == TelephonyManager.CALL_STATE_OFFHOOK || currentPeek != null || mediaState.active) {
             invalidate()
         }
     }
@@ -1047,10 +1124,10 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val density = resources.displayMetrics.density
         val hasPeek = peekAlert != null && prefs.getBoolean("smart_peek_enabled", true)
-        val w = (if (isExpanded || hasPeek) maxOf(notchWidth * 1.78f, 366f * density) else notchWidth)
+        val w = (if (isExpanded || hasPeek) maxOf(notchWidth * 1.82f, 372f * density) else notchWidth)
             .toInt()
             .coerceAtLeast(120)
-        val h = (if (isExpanded) maxOf(notchHeight * 5.6f, 242f * density) else if (hasPeek) maxOf(notchHeight * 1.85f, 84f * density) else notchHeight)
+        val h = (if (isExpanded) maxOf(notchHeight * 6.2f, 272f * density) else if (hasPeek) maxOf(notchHeight * 1.85f, 84f * density) else notchHeight)
             .toInt()
             .coerceAtLeast(48)
         setMeasuredDimension(w, h)
@@ -1071,7 +1148,8 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                     if (isExpanded && mediaState.active) {
                         val tx = event.x
                         val ty = event.y
-                        val tc = activeMediaController?.transportControls
+                        val ctrl = activeMediaController
+                        val tc = ctrl?.transportControls
                         if (tc != null) {
                             when {
                                 prevBtnRect.contains(tx, ty) -> {
@@ -1084,6 +1162,11 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                                 }
                                 nextBtnRect.contains(tx, ty) -> {
                                     tc.skipToNext()
+                                    return true
+                                }
+                                seekBarRect.contains(tx, ty) && mediaState.durationMs > 0L -> {
+                                    val ratio = ((tx - seekBarRect.left) / seekBarRect.width().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                                    tc.seekTo((ratio * mediaState.durationMs).toLong())
                                     return true
                                 }
                             }
@@ -1104,6 +1187,40 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             }
         }
         return super.onTouchEvent(event)
+    }
+
+    private fun drawExpandedMediaBackground(canvas: Canvas, rect: RectF) {
+        if (!isExpanded || !prefs.getBoolean("media_pill_enabled", true) || !mediaState.active) return
+
+        val art = mediaState.artwork
+        if (art != null && !art.isRecycled) {
+            bgArtPaint.alpha = 52
+            val src = Rect(0, 0, art.width, art.height)
+            canvas.drawBitmap(art, src, rect, bgArtPaint)
+        } else {
+            val icon = mediaState.appIcon
+            if (icon != null && !icon.isRecycled) {
+                bgArtPaint.alpha = 36
+                val side = minOf(rect.width(), rect.height()) * 0.65f
+                val bgIconRect = RectF(
+                    rect.right - side - 16f,
+                    rect.centerY() - side / 2f,
+                    rect.right - 16f,
+                    rect.centerY() + side / 2f
+                )
+                canvas.drawBitmap(icon, Rect(0, 0, icon.width, icon.height), bgIconRect, bgArtPaint)
+            }
+            if (mediaState.appLabel.isNotBlank()) {
+                val wmPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(38, 255, 255, 255)
+                    textSize = 28f
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                    textAlign = Paint.Align.RIGHT
+                }
+                canvas.drawText(mediaState.appLabel.uppercase(Locale.US), rect.right - 28f, rect.bottom - 20f, wmPaint)
+            }
+        }
+        bgArtPaint.alpha = 255
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -1132,6 +1249,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                 canvas.save()
                 canvas.clipPath(clipPath)
                 drawSeamlessAtmosphere(canvas, rect)
+                drawExpandedMediaBackground(canvas, rect)
                 drawWeatherLayer(canvas, rect)
                 drawNaturalGlassFinish(canvas, rect, r, isClassicNotch = true)
                 canvas.restore()
@@ -1153,6 +1271,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                 canvas.save()
                 canvas.clipPath(clipPath)
                 drawSeamlessAtmosphere(canvas, mainRect)
+                drawExpandedMediaBackground(canvas, mainRect)
                 drawWeatherLayer(canvas, mainRect)
                 drawNaturalGlassFinish(canvas, mainRect, h / 2f, isClassicNotch = false)
                 canvas.restore()
@@ -1167,6 +1286,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                 canvas.save()
                 canvas.clipPath(clipPath)
                 drawSeamlessAtmosphere(canvas, capRect)
+                drawExpandedMediaBackground(canvas, capRect)
                 drawWeatherLayer(canvas, capRect)
                 drawNaturalGlassFinish(canvas, capRect, h / 2f, isClassicNotch = false)
                 canvas.restore()
@@ -1181,6 +1301,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                 canvas.save()
                 canvas.clipPath(clipPath)
                 drawSeamlessAtmosphere(canvas, rect)
+                drawExpandedMediaBackground(canvas, rect)
                 drawWeatherLayer(canvas, rect)
                 drawNaturalGlassFinish(canvas, rect, r, isClassicNotch = false)
                 canvas.restore()
@@ -1280,6 +1401,55 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         }
     }
 
+    private fun drawRightEqualizerAndSpinningIcon(canvas: Canvas, rightEdgeX: Float, centerY: Float, pillHeight: Float) {
+        val iconRadius = (pillHeight * 0.21f).coerceIn(9f, 15f)
+        val iconCenterX = rightEdgeX - iconRadius - 2f
+
+        val barCount = 4
+        val barWidth = (pillHeight * 0.055f).coerceIn(2.6f, 4.5f)
+        val barGap = barWidth * 0.85f
+        val eqTotalW = barCount * barWidth + (barCount - 1) * barGap
+        val eqStartX = iconCenterX - iconRadius - 10f - eqTotalW
+        val maxBarH = (pillHeight * 0.44f).coerceIn(12f, 24f)
+
+        equalizerBarPaint.color = Color.parseColor("#32D74B")
+        for (i in 0 until barCount) {
+            val ampFactor = if (mediaState.isPlaying) {
+                0.28f + 0.72f * abs(sin(animPhase * (5.2f + i * 1.1f) + i * 1.2f))
+            } else {
+                0.22f
+            }
+            val bh = (maxBarH * ampFactor).coerceAtLeast(4f)
+            val bx = eqStartX + i * (barWidth + barGap)
+            val barRect = RectF(bx, centerY - bh / 2f, bx + barWidth, centerY + bh / 2f)
+            canvas.drawRoundRect(barRect, barWidth / 2f, barWidth / 2f, equalizerBarPaint)
+        }
+
+        val icon = mediaState.appIcon
+        canvas.save()
+        canvas.translate(iconCenterX, centerY)
+        if (mediaState.isPlaying) {
+            canvas.rotate(iconSpinAngle)
+        }
+        val circleRect = RectF(-iconRadius, -iconRadius, iconRadius, iconRadius)
+        if (icon != null && !icon.isRecycled) {
+            val p = Path().apply { addCircle(0f, 0f, iconRadius, Path.Direction.CW) }
+            canvas.clipPath(p)
+            canvas.drawBitmap(icon, Rect(0, 0, icon.width, icon.height), circleRect, bgArtPaint)
+        } else {
+            val fallbackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#0A84FF") }
+            canvas.drawCircle(0f, 0f, iconRadius, fallbackPaint)
+        }
+        canvas.restore()
+
+        val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(170, 255, 255, 255)
+            style = Paint.Style.STROKE
+            strokeWidth = 1.5f
+        }
+        canvas.drawCircle(iconCenterX, centerY, iconRadius, ringPaint)
+    }
+
     private fun drawBoldAlignedReadout(canvas: Canvas, w: Float, h: Float) {
         val pillRect = when (notchStyle) {
             2 -> RectF(0f, 0f, (w - minOf(h, 96f) - 14f).coerceAtLeast(h), h)
@@ -1290,41 +1460,55 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             else -> RectF(0f, 0f, w, h)
         }
 
-        val fontSize = (pillRect.height() * 0.44f).coerceIn(24f, 40f)
+        val fontSize = (pillRect.height() * 0.42f).coerceIn(22f, 38f)
         tempPaint.textSize = fontSize
-        badgePaint.textSize = fontSize * 0.84f
+        badgePaint.textSize = fontSize * 0.80f
 
         val liveActivityOn = prefs.getBoolean("live_activity_enabled", true)
         val mediaPillOn = prefs.getBoolean("media_pill_enabled", true)
 
         val leftLabel = if (mediaPillOn && mediaState.active && mediaState.title.isNotEmpty()) {
-            val icon = if (mediaState.isPlaying) "▶ " else "❚❚ "
-            icon + mediaState.title.take(12)
+            mediaState.title.take(11)
         } else {
             formatTemp(snapshot.tempC)
         }
 
-        val rightText = when {
-            liveActivityOn && callState == TelephonyManager.CALL_STATE_OFFHOOK -> formatCallDuration()
-            liveActivityOn && callState == TelephonyManager.CALL_STATE_RINGING -> "CALL"
-            battery.isCharging -> "${battery.percentage}%⚡"
-            battery.percentage <= 20 -> "${battery.percentage}% LOW"
-            else -> "${battery.percentage}%"
-        }
-
-        badgePaint.color = when {
-            liveActivityOn && callState != TelephonyManager.CALL_STATE_IDLE -> Color.parseColor("#30D158")
-            battery.isCharging -> Color.parseColor("#32D74B")
-            battery.percentage <= 20 -> Color.parseColor("#FF453A")
-            else -> Color.parseColor("#F2F2F7")
-        }
-
-        val padX = (pillRect.width() * 0.055f).coerceIn(14f, 28f)
+        val padX = (pillRect.width() * 0.055f).coerceIn(14f, 26f)
         val fm = tempPaint.fontMetrics
         val baselineY = pillRect.centerY() - (fm.ascent + fm.descent) / 2f
 
         canvas.drawText(leftLabel, pillRect.left + padX, baselineY, tempPaint)
-        canvas.drawText(rightText, pillRect.right - padX, baselineY, badgePaint)
+
+        if (mediaPillOn && mediaState.active) {
+            drawRightEqualizerAndSpinningIcon(
+                canvas = canvas,
+                rightEdgeX = pillRect.right - padX,
+                centerY = pillRect.centerY(),
+                pillHeight = pillRect.height()
+            )
+        } else {
+            val rightText = when {
+                liveActivityOn && callState == TelephonyManager.CALL_STATE_OFFHOOK -> formatCallDuration()
+                liveActivityOn && callState == TelephonyManager.CALL_STATE_RINGING -> "CALL"
+                battery.isCharging -> "${battery.percentage}%⚡"
+                battery.percentage <= 20 -> "${battery.percentage}% LOW"
+                else -> "${battery.percentage}%"
+            }
+            badgePaint.color = when {
+                liveActivityOn && callState != TelephonyManager.CALL_STATE_IDLE -> Color.parseColor("#30D158")
+                battery.isCharging -> Color.parseColor("#32D74B")
+                battery.percentage <= 20 -> Color.parseColor("#FF453A")
+                else -> Color.parseColor("#F2F2F7")
+            }
+            canvas.drawText(rightText, pillRect.right - padX, baselineY, badgePaint)
+        }
+    }
+
+    private fun formatTimeMs(ms: Long): String {
+        val totalSec = (ms / 1000L).coerceAtLeast(0L)
+        val mins = totalSec / 60L
+        val secs = totalSec % 60L
+        return String.format(Locale.US, "%d:%02d", mins, secs)
     }
 
     private fun drawFullIosWeatherCard(canvas: Canvas, w: Float, h: Float) {
@@ -1333,26 +1517,26 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
 
         val cityPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = 32f
+            textSize = 31f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setShadowLayer(5f, 0f, 1.5f, Color.BLACK)
         }
         val condPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = if (golden || cond == "sunny") Color.parseColor("#FFD60A") else Color.parseColor("#8CE8FF")
-            textSize = 23f
+            textSize = 22f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setShadowLayer(4f, 0f, 1.5f, Color.BLACK)
         }
         val bigTempPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = 58f
+            textSize = 56f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textAlign = Paint.Align.RIGHT
             setShadowLayer(5f, 0f, 2f, Color.BLACK)
         }
         val metaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#F2F2F7")
-            textSize = 19.5f
+            textSize = 19f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setShadowLayer(3f, 0f, 1f, Color.BLACK)
         }
@@ -1363,13 +1547,13 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         }
         val battPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = battColor
-            textSize = 19.5f
+            textSize = 19f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setShadowLayer(3f, 0f, 1f, Color.BLACK)
         }
         val mediaTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#64D2FF")
-            textSize = 19.5f
+            textSize = 19f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setShadowLayer(3f, 0f, 1f, Color.BLACK)
         }
@@ -1380,7 +1564,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             textAlign = Paint.Align.CENTER
         }
         val ctrlBoxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(95, 255, 255, 255)
+            color = Color.argb(115, 255, 255, 255)
         }
         val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.argb(110, 255, 255, 255)
@@ -1389,7 +1573,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
 
         val pad = 32f
         val titleLabel = statusNote ?: snapshot.areaAndCity
-        canvas.drawText(titleLabel, pad, 52f, cityPaint)
+        canvas.drawText(titleLabel, pad, 50f, cityPaint)
         val prettyCond = when (cond) {
             "golden_hour" -> "Golden Hour"
             "partly_cloudy" -> "Partly Cloudy"
@@ -1398,34 +1582,35 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             else -> cond.replaceFirstChar { it.uppercase() }
         }
         val statusLine = if (golden && cond == "sunny") "Golden Hour • $prettyCond" else prettyCond
-        canvas.drawText(statusLine, pad, 82f, condPaint)
-        canvas.drawText(formatTemp(snapshot.tempC), w - pad, 76f, bigTempPaint)
+        canvas.drawText(statusLine, pad, 80f, condPaint)
+        canvas.drawText(formatTemp(snapshot.tempC), w - pad, 74f, bigTempPaint)
 
         val hlText = "H:${formatTemp(snapshot.highC)}  L:${formatTemp(snapshot.lowC)}  •  Feels ${formatTemp(snapshot.feelsLikeC)}  •  Rain ${snapshot.precipChance}%"
-        canvas.drawText(hlText, pad, 112f, metaPaint)
+        canvas.drawText(hlText, pad, 108f, metaPaint)
 
         val envText = "AQI ${snapshot.aqiUs}  •  Hum ${snapshot.humidity}%  •  Wind ${snapshot.windKmh.toInt()} km/h  •  UV ${snapshot.uvIndex.toInt()}"
-        canvas.drawText(envText, pad, 138f, metaPaint)
+        canvas.drawText(envText, pad, 132f, metaPaint)
 
         val limit80 = prefs.getBoolean("charge_limit_80", false)
         val optOn = prefs.getBoolean("optimized_battery_charging", true)
         val modeLabel = if (limit80) "80% Limit" else if (optOn) "Optimized" else "Standard"
         val activityTag = if (callState == TelephonyManager.CALL_STATE_OFFHOOK) " • Call ${formatCallDuration()}" else ""
         val battLine = "Bat ${battery.percentage}% • $modeLabel$activityTag"
-        canvas.drawText(battLine, pad, 164f, battPaint)
+        canvas.drawText(battLine, pad, 156f, battPaint)
 
-        var divY = 180f
+        var divY = 172f
         if (prefs.getBoolean("media_pill_enabled", true) && mediaState.active) {
-            val nowPlaying = if (mediaState.artist.isNotEmpty()) {
-                "${mediaState.title} — ${mediaState.artist}"
+            val appPrefix = if (mediaState.appLabel.isNotBlank()) "[${mediaState.appLabel}] " else ""
+            val trackInfo = if (mediaState.artist.isNotEmpty()) {
+                "$appPrefix${mediaState.title} — ${mediaState.artist}"
             } else {
-                mediaState.title
+                "$appPrefix${mediaState.title}"
             }
-            canvas.drawText("♪ ${nowPlaying.take(28)}", pad, 192f, mediaTextPaint)
+            canvas.drawText("♪ ${trackInfo.take(28)}", pad, 184f, mediaTextPaint)
 
-            val btnW = 52f
+            val btnW = 54f
             val btnH = 28f
-            val btnTop = 172f
+            val btnTop = 164f
             val nextLeft = w - pad - btnW
             val playLeft = nextLeft - btnW - 8f
             val prevLeft = playLeft - btnW - 8f
@@ -1442,11 +1627,46 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             canvas.drawText(if (mediaState.isPlaying) "⏸" else "▶", playBtnRect.centerX(), playBtnRect.centerY() + 6f, ctrlBtnPaint)
             canvas.drawText("⏭", nextBtnRect.centerX(), nextBtnRect.centerY() + 6f, ctrlBtnPaint)
 
-            divY = 208f
+            val timePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#E5E5EA")
+                textSize = 15.5f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            val posText = formatTimeMs(mediaState.positionMs)
+            val durText = if (mediaState.durationMs > 0L) formatTimeMs(mediaState.durationMs) else "--:--"
+            val barTop = 202f
+            val barH = 7f
+            val barLeft = pad + 52f
+            val barRight = w - pad - 56f
+
+            canvas.drawText(posText, pad, barTop + 6f, timePaint)
+            seekBarRect.set(barLeft, barTop - 8f, barRight, barTop + barH + 8f)
+
+            val trackBgRect = RectF(barLeft, barTop, barRight, barTop + barH)
+            val trackBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(95, 255, 255, 255) }
+            canvas.drawRoundRect(trackBgRect, barH / 2f, barH / 2f, trackBgPaint)
+
+            val progress = if (mediaState.durationMs > 0L) {
+                (mediaState.positionMs.toFloat() / mediaState.durationMs.toFloat()).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+            val fillRight = barLeft + (barRight - barLeft) * progress
+            if (fillRight > barLeft) {
+                val trackFillRect = RectF(barLeft, barTop, fillRight, barTop + barH)
+                val trackFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#32D74B") }
+                canvas.drawRoundRect(trackFillRect, barH / 2f, barH / 2f, trackFillPaint)
+            }
+            val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+            canvas.drawCircle(fillRight.coerceIn(barLeft, barRight), barTop + barH / 2f, 6.5f, thumbPaint)
+            canvas.drawText(durText, barRight + 10f, barTop + 6f, timePaint)
+
+            divY = 224f
         } else {
             prevBtnRect.setEmpty()
             playBtnRect.setEmpty()
             nextBtnRect.setEmpty()
+            seekBarRect.setEmpty()
         }
 
         canvas.drawLine(pad, divY, w - pad, divY, dividerPaint)
@@ -1456,25 +1676,25 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             val colWidth = (w - pad * 2f) / slots.size
             val hrPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.parseColor("#E5E5EA")
-                textSize = 19.5f
+                textSize = 19f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 textAlign = Paint.Align.CENTER
             }
             val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                textSize = 18f
+                textSize = 17.5f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 textAlign = Paint.Align.CENTER
             }
             val slotTempPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.WHITE
-                textSize = 23f
+                textSize = 22.5f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 textAlign = Paint.Align.CENTER
             }
 
             slots.forEachIndexed { idx, slot ->
                 val cx = pad + colWidth * idx + (colWidth / 2f)
-                canvas.drawText(slot.hourLabel, cx, divY + 28f, hrPaint)
+                canvas.drawText(slot.hourLabel, cx, divY + 26f, hrPaint)
                 val shortCond = when (slot.condition) {
                     "sunny" -> "SUN"
                     "partly_cloudy" -> "PCLD"
@@ -1490,8 +1710,8 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                     "night_clear" -> Color.parseColor("#D896FF")
                     else -> Color.parseColor("#64D2FF")
                 }
-                canvas.drawText(shortCond, cx, divY + 54f, iconPaint)
-                canvas.drawText(formatTemp(slot.tempC), cx, divY + 80f, slotTempPaint)
+                canvas.drawText(shortCond, cx, divY + 50f, iconPaint)
+                canvas.drawText(formatTemp(slot.tempC), cx, divY + 74f, slotTempPaint)
             }
         }
     }
