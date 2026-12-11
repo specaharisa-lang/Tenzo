@@ -27,6 +27,7 @@ import android.location.Geocoder
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
@@ -83,6 +84,11 @@ data class WeatherSnapshot(
     val hourly: List<HourlySlot>
 )
 
+data class BatteryTelemetry(
+    val percentage: Int = 100,
+    val isCharging: Boolean = false
+)
+
 class NotchOverlayService : Service() {
 
     private var windowManager: WindowManager? = null
@@ -94,10 +100,33 @@ class NotchOverlayService : Service() {
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             try {
-                updateWindowPosition()
-                overlayView?.loadPrefsAndUpdate()
-                if (intent?.action == "com.tenzo.notch.REFRESH_WEATHER") {
-                    fetchLiveGpsWeather()
+                when (intent?.action) {
+                    Intent.ACTION_BATTERY_CHANGED -> {
+                        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+                        val pct = if (level >= 0 && scale > 0) {
+                            ((level * 100f) / scale).toInt().coerceIn(0, 100)
+                        } else {
+                            100
+                        }
+                        val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+                        val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
+                        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                            status == BatteryManager.BATTERY_STATUS_FULL ||
+                            plugged != 0
+                        overlayView?.applyBatteryTelemetry(
+                            BatteryTelemetry(percentage = pct, isCharging = charging)
+                        )
+                    }
+                    "com.tenzo.notch.REFRESH_WEATHER" -> {
+                        updateWindowPosition()
+                        overlayView?.loadPrefsAndUpdate()
+                        fetchLiveGpsWeather()
+                    }
+                    else -> {
+                        updateWindowPosition()
+                        overlayView?.loadPrefsAndUpdate()
+                    }
                 }
             } catch (_: Exception) {
             }
@@ -115,6 +144,7 @@ class NotchOverlayService : Service() {
             val filter = IntentFilter().apply {
                 addAction("com.tenzo.notch.UPDATE_CONFIG")
                 addAction("com.tenzo.notch.REFRESH_WEATHER")
+                addAction(Intent.ACTION_BATTERY_CHANGED)
             }
             ContextCompat.registerReceiver(
                 this,
@@ -126,6 +156,11 @@ class NotchOverlayService : Service() {
 
             val view = AnimatedNotchWeatherView(this)
             overlayView = view
+
+            val initialBattery = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            if (initialBattery != null) {
+                receiver.onReceive(this, initialBattery)
+            }
 
             val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -191,7 +226,7 @@ class NotchOverlayService : Service() {
             }
             val notification: Notification = NotificationCompat.Builder(this, channelId)
                 .setContentTitle("Tenzo Weather Island")
-                .setContentText("Clear weather & live GPS active")
+                .setContentText("Clear weather, battery care & live GPS active")
                 .setSmallIcon(android.R.drawable.ic_menu_compass)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setOngoing(true)
@@ -511,6 +546,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
     private var isExpanded = false
     private var statusNote: String? = null
     private var frameAnimator: ValueAnimator? = null
+    private var battery = BatteryTelemetry()
 
     private val clearSurfacePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(65, 16, 22, 32)
@@ -528,6 +564,9 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         color = Color.argb(120, 255, 255, 255)
         style = Paint.Style.STROKE
         strokeWidth = 1.6f
+    }
+    private val batteryEdgeGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
     }
     private val weatherParticlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val windRibbonPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -646,6 +685,11 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         invalidate()
     }
 
+    fun applyBatteryTelemetry(newBattery: BatteryTelemetry) {
+        battery = newBattery
+        invalidate()
+    }
+
     fun applyWeatherSnapshot(newSnap: WeatherSnapshot) {
         snapshot = newSnap
         statusNote = null
@@ -681,10 +725,44 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         return "${value.toInt()}°"
     }
 
+    private fun resolveEdgeGlowColor(): Int? {
+        if (!prefs.getBoolean("battery_edge_glow", true)) return null
+        val pulse = 0.72f + 0.28f * sin(animPhase * 3.0f)
+        return if (battery.percentage <= 20) {
+            val alpha = (235 * pulse).toInt().coerceIn(90, 255)
+            Color.argb(alpha, 255, 59, 48)
+        } else {
+            val boost = if (battery.isCharging) 1.0f else 0.78f
+            val alpha = (230 * pulse * boost).toInt().coerceIn(85, 255)
+            Color.argb(alpha, 48, 209, 88)
+        }
+    }
+
+    private fun drawBatteryEdgeGlow(canvas: Canvas, rect: RectF, radius: Float, isClassicNotch: Boolean) {
+        val glowColor = resolveEdgeGlowColor() ?: return
+        val outerAlpha = (Color.alpha(glowColor) * 0.42f).toInt().coerceIn(25, 160)
+
+        batteryEdgeGlowPaint.color = Color.argb(outerAlpha, Color.red(glowColor), Color.green(glowColor), Color.blue(glowColor))
+        batteryEdgeGlowPaint.strokeWidth = 7.5f
+        if (isClassicNotch) {
+            canvas.drawPath(clipPath, batteryEdgeGlowPaint)
+        } else {
+            canvas.drawRoundRect(rect, radius, radius, batteryEdgeGlowPaint)
+        }
+
+        batteryEdgeGlowPaint.color = glowColor
+        batteryEdgeGlowPaint.strokeWidth = 3.2f
+        if (isClassicNotch) {
+            canvas.drawPath(clipPath, batteryEdgeGlowPaint)
+        } else {
+            canvas.drawRoundRect(rect, radius, radius, batteryEdgeGlowPaint)
+        }
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val density = resources.displayMetrics.density
         val w = (if (isExpanded) maxOf(notchWidth * 1.72f, 356f * density) else notchWidth).toInt().coerceAtLeast(120)
-        val h = (if (isExpanded) maxOf(notchHeight * 4.7f, 194f * density) else notchHeight).toInt().coerceAtLeast(48)
+        val h = (if (isExpanded) maxOf(notchHeight * 5.1f, 218f * density) else notchHeight).toInt().coerceAtLeast(48)
         setMeasuredDimension(w, h)
     }
 
@@ -729,6 +807,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                 drawWeatherLayer(canvas, rect)
                 drawNaturalGlassFinish(canvas, rect, r, isClassicNotch = true)
                 canvas.restore()
+                drawBatteryEdgeGlow(canvas, rect, r, isClassicNotch = true)
             }
             2 -> {
                 val gap = 14f
@@ -749,6 +828,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                 drawWeatherLayer(canvas, mainRect)
                 drawNaturalGlassFinish(canvas, mainRect, h / 2f, isClassicNotch = false)
                 canvas.restore()
+                drawBatteryEdgeGlow(canvas, mainRect, h / 2f, isClassicNotch = false)
             }
             3 -> {
                 val capW = if (isExpanded) w else w * 0.84f
@@ -763,6 +843,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                 drawNaturalGlassFinish(canvas, capRect, h / 2f, isClassicNotch = false)
                 canvas.restore()
                 canvas.drawRoundRect(capRect, h / 2f, h / 2f, borderOutlinePaint)
+                drawBatteryEdgeGlow(canvas, capRect, h / 2f, isClassicNotch = false)
             }
             else -> {
                 val r = if (isExpanded) 52f else h / 2f
@@ -776,6 +857,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                 drawNaturalGlassFinish(canvas, rect, r, isClassicNotch = false)
                 canvas.restore()
                 canvas.drawRoundRect(rect, r, r, borderOutlinePaint)
+                drawBatteryEdgeGlow(canvas, rect, r, isClassicNotch = false)
             }
         }
 
@@ -840,9 +922,6 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
     }
 
     private fun drawBoldAlignedReadout(canvas: Canvas, w: Float, h: Float) {
-        val cond = activeWeatherCondition()
-        val golden = isGoldenHourActive()
-
         val pillRect = when (notchStyle) {
             2 -> RectF(0f, 0f, (w - minOf(h, 96f) - 14f).coerceAtLeast(h), h)
             3 -> {
@@ -855,18 +934,10 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         val fontSize = (pillRect.height() * 0.48f).coerceIn(28f, 44f)
         tempPaint.textSize = fontSize
         badgePaint.textSize = fontSize * 0.90f
-        badgePaint.color = when {
-            golden || cond == "sunny" -> Color.parseColor("#FFD60A")
-            cond == "partly_cloudy" -> Color.parseColor("#FFE60A")
-            cond == "night_clear" -> Color.parseColor("#D896FF")
-            cond == "clouds" -> Color.parseColor("#FFFFFF")
-            cond == "rain" || cond == "drizzle" -> Color.parseColor("#64D2FF")
-            cond == "thunder" -> Color.parseColor("#FFCC00")
-            cond == "snow" || cond == "hail" -> Color.parseColor("#FFFFFF")
-            cond == "fog" || cond == "mist" || cond == "haze" -> Color.parseColor("#F2F2F7")
-            cond == "dust" || cond == "smoke" -> Color.parseColor("#FFB340")
-            cond == "windy" -> Color.parseColor("#70D7FF")
-            else -> Color.parseColor("#32D74B")
+        badgePaint.color = if (battery.percentage <= 20) {
+            Color.parseColor("#FF453A")
+        } else {
+            Color.parseColor("#32D74B")
         }
 
         val padX = (pillRect.width() * 0.06f).coerceIn(14f, 28f)
@@ -875,17 +946,10 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
 
         canvas.drawText(formatTemp(snapshot.tempC), pillRect.left + padX, baselineY, tempPaint)
 
-        val badgeText = when (cond) {
-            "golden_hour" -> "GOLD"
-            "sunny" -> "SUNNY"
-            "partly_cloudy" -> "PCLD"
-            "night_clear" -> "NIGHT"
-            "clouds" -> "CLOUD"
-            "thunder" -> "STORM"
-            "drizzle" -> "DRZL"
-            "mist" -> "MIST"
-            "windy" -> "WIND"
-            else -> cond.uppercase().take(6)
+        val badgeText = when {
+            battery.isCharging -> "${battery.percentage}%⚡"
+            battery.percentage <= 20 -> "${battery.percentage}% LOW"
+            else -> "${battery.percentage}%"
         }
         canvas.drawText(badgeText, pillRect.right - padX, baselineY, badgePaint)
     }
@@ -919,6 +983,13 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setShadowLayer(3f, 0f, 1f, Color.BLACK)
         }
+        val battColor = if (battery.percentage <= 20) Color.parseColor("#FF453A") else Color.parseColor("#30D158")
+        val battPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = battColor
+            textSize = 21f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setShadowLayer(3f, 0f, 1f, Color.BLACK)
+        }
         val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.argb(110, 255, 255, 255)
             strokeWidth = 2f
@@ -939,12 +1010,19 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         canvas.drawText(formatTemp(snapshot.tempC), w - pad, 82f, bigTempPaint)
 
         val hlText = "H:${formatTemp(snapshot.highC)}  L:${formatTemp(snapshot.lowC)}  •  Feels ${formatTemp(snapshot.feelsLikeC)}  •  Rain ${snapshot.precipChance}%"
-        canvas.drawText(hlText, pad, 126f, metaPaint)
+        canvas.drawText(hlText, pad, 124f, metaPaint)
 
         val envText = "AQI ${snapshot.aqiUs}  •  Hum ${snapshot.humidity}%  •  Wind ${snapshot.windKmh.toInt()} km/h  •  UV ${snapshot.uvIndex.toInt()}"
-        canvas.drawText(envText, pad, 156f, metaPaint)
+        canvas.drawText(envText, pad, 152f, metaPaint)
 
-        val divY = 180f
+        val limit80 = prefs.getBoolean("charge_limit_80", false)
+        val optOn = prefs.getBoolean("optimized_battery_charging", true)
+        val modeLabel = if (limit80) "80% Charge Limit" else if (optOn) "Optimized Charging" else "Standard Charge"
+        val chargeStateLabel = if (battery.isCharging) "Charging" else if (battery.percentage <= 20) "Low Battery" else "Normal"
+        val battLine = "Battery ${battery.percentage}% ($chargeStateLabel)  •  iPhone Care: $modeLabel"
+        canvas.drawText(battLine, pad, 179f, battPaint)
+
+        val divY = 196f
         canvas.drawLine(pad, divY, w - pad, divY, dividerPaint)
 
         val slots = snapshot.hourly
@@ -970,7 +1048,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
 
             slots.forEachIndexed { idx, slot ->
                 val cx = pad + colWidth * idx + (colWidth / 2f)
-                canvas.drawText(slot.hourLabel, cx, divY + 34f, hrPaint)
+                canvas.drawText(slot.hourLabel, cx, divY + 32f, hrPaint)
                 val shortCond = when (slot.condition) {
                     "sunny" -> "SUN"
                     "partly_cloudy" -> "PCLD"
@@ -986,8 +1064,8 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                     "night_clear" -> Color.parseColor("#D896FF")
                     else -> Color.parseColor("#64D2FF")
                 }
-                canvas.drawText(shortCond, cx, divY + 64f, iconPaint)
-                canvas.drawText(formatTemp(slot.tempC), cx, divY + 96f, slotTempPaint)
+                canvas.drawText(shortCond, cx, divY + 60f, iconPaint)
+                canvas.drawText(formatTemp(slot.tempC), cx, divY + 90f, slotTempPaint)
             }
         }
     }
