@@ -75,7 +75,7 @@ class MainActivity : AppCompatActivity() {
             setContentView(rootScrollView)
 
             val headerBadge = TextView(this).apply {
-                text = "TENZO OS • BUILD 9"
+                text = "TENZO OS • BUILD 8"
                 textSize = 11f
                 setTextColor(Color.parseColor("#30D158"))
                 paint.isFakeBoldText = true
@@ -93,7 +93,7 @@ class MainActivity : AppCompatActivity() {
             mainLayout.addView(titleView)
 
             val subtitleView = TextView(this).apply {
-                text = "Smart Capsules • Battery Care • Edge Glow • Live Weather"
+                text = "iPhone Battery Care • 80% Limit • Edge Glow • Live Weather"
                 textSize = 13f
                 setTextColor(Color.parseColor("#8E8E93"))
                 setPadding(4, 0, 0, 26)
@@ -116,7 +116,7 @@ class MainActivity : AppCompatActivity() {
                 paint.isFakeBoldText = true
             }
             val switchHint = TextView(this).apply {
-                text = "Tap notch for forecast, AQI & status • Swipe up to close"
+                text = "Tap notch on screen for hourly forecast, AQI & battery care"
                 textSize = 12f
                 setTextColor(Color.parseColor("#8E8E93"))
             }
@@ -180,70 +180,6 @@ class MainActivity : AppCompatActivity() {
             gpsRow.addView(syncGpsBtn)
             masterCard.addView(gpsRow)
             mainLayout.addView(masterCard)
-
-            mainLayout.addView(createSectionHeader("SMART SYSTEM CAPSULES (BUILD 9)"))
-            val capsuleCard = createIosCard()
-
-            val capsuleRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            val capsuleCol = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
-            }
-            capsuleCol.addView(TextView(this).apply {
-                text = "Live System Event Capsules"
-                textSize = 15f
-                setTextColor(Color.WHITE)
-                paint.isFakeBoldText = true
-            })
-            capsuleCol.addView(TextView(this).apply {
-                text = "Pop-up alerts for Charger, Silent/Vibrate & Bluetooth"
-                textSize = 11.5f
-                setTextColor(Color.parseColor("#8E8E93"))
-            })
-            val capsuleToggle = IosToggleSwitch(this).apply {
-                isChecked = prefs.getBoolean("system_capsules_enabled", true)
-                setOnCheckedChangeListener { enabled ->
-                    prefs.edit().putBoolean("system_capsules_enabled", enabled).apply()
-                    broadcastUpdate()
-                }
-            }
-            capsuleRow.addView(capsuleCol)
-            capsuleRow.addView(capsuleToggle)
-            capsuleCard.addView(capsuleRow)
-
-            capsuleCard.addView(createDivider())
-
-            val previewBtnRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, 12, 0, 0)
-            }
-            val previewText = TextView(this).apply {
-                text = "Preview Dynamic Capsule Alert"
-                textSize = 13.5f
-                setTextColor(Color.WHITE)
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
-            }
-            val previewBtn = TextView(this).apply {
-                text = "Test Capsule"
-                textSize = 12.5f
-                setTextColor(Color.WHITE)
-                background = createPillDrawable("#30D158", 16f)
-                setPadding(22, 12, 22, 12)
-                paint.isFakeBoldText = true
-                setOnClickListener {
-                    broadcastTestCapsule()
-                    Toast.makeText(this@MainActivity, "Triggered capsule preview on notch", Toast.LENGTH_SHORT).show()
-                }
-            }
-            previewBtnRow.addView(previewText)
-            previewBtnRow.addView(previewBtn)
-            capsuleCard.addView(previewBtnRow)
-
-            mainLayout.addView(capsuleCard)
 
             mainLayout.addView(createSectionHeader("IPHONE BATTERY OPTIMIZATION & EDGE GLOW"))
             val batteryCard = createIosCard()
@@ -808,13 +744,6 @@ class MainActivity : AppCompatActivity() {
     private fun broadcastRefreshWeather() {
         try {
             sendBroadcast(Intent("com.tenzo.notch.REFRESH_WEATHER").setPackage(packageName))
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun broadcastTestCapsule() {
-        try {
-            sendBroadcast(Intent("com.tenzo.notch.TEST_CAPSULE").setPackage(packageName))
         } catch (_: Exception) {
         }
     }
