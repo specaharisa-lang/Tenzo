@@ -1,8 +1,10 @@
-name: Build LumaDynamicNotch APK
+name: Build Tenzo Android CI
 
 on:
   push:
-    branches: [ main ]
+    branches: [ "main", "master" ]
+  pull_request:
+    branches: [ "main", "master" ]
   workflow_dispatch:
 
 jobs:
@@ -10,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Check out repository
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
@@ -20,13 +22,23 @@ jobs:
           distribution: 'temurin'
 
       - name: Setup Gradle
-        uses: gradle/gradle-build-action@v3
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
 
       - name: Build Debug APK
-        run: ./gradlew assembleDebug
+        run: gradle assembleDebug --stacktrace
 
-      - name: Upload APK Artifact
+      - name: Upload Tenzo Build 11 APK
         uses: actions/upload-artifact@v4
         with:
-          name: LumaDynamicNotch-Build11
+          name: Tenzo-Build-11-APK
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+```[span_2](start_span)[span_2](end_span)
+
+**Tareeqa 2 (Agar aap `./gradlew` hi chalana chahte hain):**
+To repo ke root mein `gradlew` script aur `gradle/wrapper/gradle-wrapper.jar` + `gradle/wrapper/gradle-wrapper.properties` files add karni hongi, aur agar permission ka masla aaye to `chmod +x gradlew` chalana hoga. Lekin `gradle/actions/setup-gradle@v4` ke saath **Tareeqa 1** (`gradle assembleDebug --stacktrace`) direct kaam kar jata hai[span_3](start_span)[span_3](end_span).
+
+Kya aap `.github/workflows/build.yml` ko isi tarah update karke run karna chahte hain, ya kisi aur file mein bhi red cross aa raha hai?
