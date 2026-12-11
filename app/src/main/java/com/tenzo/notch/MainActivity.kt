@@ -51,6 +51,7 @@ class MainActivity : AppCompatActivity() {
 
     private val styleButtons = ArrayList<TextView>()
     private val presetButtons = ArrayList<TextView>()
+    private val chargeModeButtons = ArrayList<TextView>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -74,9 +75,9 @@ class MainActivity : AppCompatActivity() {
             setContentView(rootScrollView)
 
             val headerBadge = TextView(this).apply {
-                text = "TENZO OS • CLEAR WEATHER"
+                text = "TENZO OS • BUILD 8"
                 textSize = 11f
-                setTextColor(Color.parseColor("#0A84FF"))
+                setTextColor(Color.parseColor("#30D158"))
                 paint.isFakeBoldText = true
                 setPadding(4, 0, 0, 4)
             }
@@ -92,7 +93,7 @@ class MainActivity : AppCompatActivity() {
             mainLayout.addView(titleView)
 
             val subtitleView = TextView(this).apply {
-                text = "Clear Open Weather • Live Area GPS • Real Animations • Bold Readout"
+                text = "iPhone Battery Care • 80% Limit • Edge Glow • Live Weather"
                 textSize = 13f
                 setTextColor(Color.parseColor("#8E8E93"))
                 setPadding(4, 0, 0, 26)
@@ -115,7 +116,7 @@ class MainActivity : AppCompatActivity() {
                 paint.isFakeBoldText = true
             }
             val switchHint = TextView(this).apply {
-                text = "Tap notch on screen for hourly forecast & AQI"
+                text = "Tap notch on screen for hourly forecast, AQI & battery care"
                 textSize = 12f
                 setTextColor(Color.parseColor("#8E8E93"))
             }
@@ -179,6 +180,126 @@ class MainActivity : AppCompatActivity() {
             gpsRow.addView(syncGpsBtn)
             masterCard.addView(gpsRow)
             mainLayout.addView(masterCard)
+
+            // iPhone Battery Optimization & Edge Glow Section
+            mainLayout.addView(createSectionHeader("IPHONE BATTERY OPTIMIZATION & EDGE GLOW"))
+            val batteryCard = createIosCard()
+
+            val glowRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val glowCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
+            }
+            glowCol.addView(TextView(this).apply {
+                text = "Battery Edge Glow"
+                textSize = 15f
+                setTextColor(Color.WHITE)
+                paint.isFakeBoldText = true
+            })
+            glowCol.addView(TextView(this).apply {
+                text = "Red glow <= 20% • Green glow > 20% & charging"
+                textSize = 11.5f
+                setTextColor(Color.parseColor("#8E8E93"))
+            })
+            val glowToggle = IosToggleSwitch(this).apply {
+                isChecked = prefs.getBoolean("battery_edge_glow", true)
+                setOnCheckedChangeListener { enabled ->
+                    prefs.edit().putBoolean("battery_edge_glow", enabled).apply()
+                    broadcastUpdate()
+                }
+            }
+            glowRow.addView(glowCol)
+            glowRow.addView(glowToggle)
+            batteryCard.addView(glowRow)
+
+            batteryCard.addView(createDivider())
+
+            val optRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, 12, 0, 0)
+            }
+            val optCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
+            }
+            optCol.addView(TextView(this).apply {
+                text = "Optimized Battery Charging"
+                textSize = 15f
+                setTextColor(Color.WHITE)
+                paint.isFakeBoldText = true
+            })
+            optCol.addView(TextView(this).apply {
+                text = "Reduces aging by learning daily charging habits"
+                textSize = 11.5f
+                setTextColor(Color.parseColor("#8E8E93"))
+            })
+            val optToggle = IosToggleSwitch(this).apply {
+                isChecked = prefs.getBoolean("optimized_battery_charging", true)
+                setOnCheckedChangeListener { enabled ->
+                    prefs.edit().putBoolean("optimized_battery_charging", enabled).apply()
+                    broadcastUpdate()
+                }
+            }
+            optRow.addView(optCol)
+            optRow.addView(optToggle)
+            batteryCard.addView(optRow)
+
+            batteryCard.addView(createDivider())
+
+            val limitTitle = TextView(this).apply {
+                text = "Charging Optimization Mode (iPhone Style)"
+                textSize = 13.5f
+                setTextColor(Color.WHITE)
+                paint.isFakeBoldText = true
+                setPadding(0, 12, 0, 8)
+            }
+            batteryCard.addView(limitTitle)
+
+            val limitGrid = GridLayout(this).apply { columnCount = 2 }
+            val chargeModes = arrayOf("Optimized Charging", "80% Charge Limit")
+            val limitActive = prefs.getBoolean("charge_limit_80", false)
+            val savedModeIdx = if (limitActive) 1 else 0
+
+            chargeModeButtons.clear()
+            chargeModes.forEachIndexed { idx, label ->
+                val chip = TextView(this).apply {
+                    text = label
+                    textSize = 12.5f
+                    gravity = Gravity.CENTER
+                    setPadding(14, 20, 14, 20)
+                    paint.isFakeBoldText = true
+                    setOnClickListener {
+                        val is80 = idx == 1
+                        prefs.edit()
+                            .putBoolean("charge_limit_80", is80)
+                            .putString("charging_profile_mode", if (is80) "80_LIMIT" else "OPTIMIZED")
+                            .apply()
+                        updateChipSelection(chargeModeButtons, idx)
+                        broadcastUpdate()
+                        Toast.makeText(
+                            this@MainActivity,
+                            if (is80) "80% Charge Limit selected" else "Optimized Charging selected",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+                val params = GridLayout.LayoutParams().apply {
+                    width = 0
+                    height = LinearLayout.LayoutParams.WRAP_CONTENT
+                    columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
+                    setMargins(8, 8, 8, 8)
+                }
+                chargeModeButtons.add(chip)
+                limitGrid.addView(chip, params)
+            }
+            updateChipSelection(chargeModeButtons, savedModeIdx)
+            batteryCard.addView(limitGrid)
+
+            mainLayout.addView(batteryCard)
 
             mainLayout.addView(createSectionHeader("WEATHER PREFERENCES"))
             val weatherCtrlCard = createIosCard()
