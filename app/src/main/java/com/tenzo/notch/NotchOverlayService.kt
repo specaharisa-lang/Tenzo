@@ -75,6 +75,7 @@ data class WeatherSnapshot(
     val highC: Double,
     val lowC: Double,
     val humidity: Int,
+    val dewPointC: Double = 14.0,
     val windKmh: Double,
     val uvIndex: Double,
     val precipChance: Int,
@@ -231,7 +232,7 @@ class NotchOverlayService : Service() {
             }
             val notification: Notification = NotificationCompat.Builder(this, channelId)
                 .setContentTitle("Tenzo Weather Island")
-                .setContentText("Realistic weather, star gazing & heat alerts active")
+                .setContentText("Vivid weather, natural clouds & live GPS active")
                 .setSmallIcon(android.R.drawable.ic_menu_compass)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setOngoing(true)
@@ -277,7 +278,7 @@ class NotchOverlayService : Service() {
 
                 val weatherUrl =
                     "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon" +
-                        "&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m,uv_index,cloud_cover,pressure_msl,visibility" +
+                        "&current=temperature_2m,relative_humidity_2m,dew_point_2m,apparent_temperature,is_day,weather_code,wind_speed_10m,uv_index,cloud_cover,pressure_msl,visibility" +
                         "&hourly=temperature_2m,weather_code,precipitation_probability" +
                         "&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max" +
                         "&timezone=auto&forecast_days=2"
@@ -306,6 +307,7 @@ class NotchOverlayService : Service() {
                 val tempC = current.getDouble("temperature_2m")
                 val feelsC = current.getDouble("apparent_temperature")
                 val humidity = current.getInt("relative_humidity_2m")
+                val dewPointC = current.optDouble("dew_point_2m", tempC - ((100 - humidity) / 5.0))
                 val windKmh = current.getDouble("wind_speed_10m")
                 val uvIndex = current.optDouble("uv_index", 3.0)
                 val cloudCover = current.optInt("cloud_cover", 15)
@@ -364,6 +366,7 @@ class NotchOverlayService : Service() {
                     highC = highC,
                     lowC = lowC,
                     humidity = humidity,
+                    dewPointC = dewPointC,
                     windKmh = windKmh,
                     uvIndex = uvIndex,
                     precipChance = precipChance,
@@ -536,11 +539,10 @@ class NotchOverlayService : Service() {
     }
 }
 
-private data class RealisticCloud(
+private data class NaturalCloud(
     var xRatio: Float,
     val yRatio: Float,
-    val radiusX: Float,
-    val radiusY: Float,
+    val scale: Float,
     val dir: Float,
     val speed: Float,
     val stormTone: Boolean
@@ -583,22 +585,23 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
     private var frameAnimator: ValueAnimator? = null
     private var battery = BatteryTelemetry()
 
+    // Stronger dark-glass base so weather colours stand out clearly against any wallpaper
     private val clearSurfacePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(65, 16, 22, 32)
+        color = Color.argb(148, 12, 17, 26)
         style = Paint.Style.FILL
     }
     private val expandedClearCardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(190, 12, 17, 26)
+        color = Color.argb(224, 11, 16, 25)
         style = Paint.Style.FILL
     }
     private val earpieceSlotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(130, 30, 34, 42)
+        color = Color.argb(150, 34, 38, 48)
         style = Paint.Style.FILL
     }
     private val borderOutlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(120, 255, 255, 255)
+        color = Color.argb(145, 255, 255, 255)
         style = Paint.Style.STROKE
-        strokeWidth = 1.6f
+        strokeWidth = 1.7f
     }
     private val batteryEdgeGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -611,16 +614,16 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
     private val tempPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        setShadowLayer(8f, 0f, 2f, Color.argb(210, 0, 0, 0))
+        setShadowLayer(9f, 0f, 2f, Color.argb(235, 0, 0, 0))
     }
     private val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         textAlign = Paint.Align.RIGHT
-        setShadowLayer(8f, 0f, 2f, Color.argb(210, 0, 0, 0))
+        setShadowLayer(9f, 0f, 2f, Color.argb(235, 0, 0, 0))
     }
 
     private val particles = ArrayList<Particle>()
-    private val realisticClouds = ArrayList<RealisticCloud>()
+    private val naturalClouds = ArrayList<NaturalCloud>()
     private val windRibbons = ArrayList<WindRibbon>()
     private val starField = ArrayList<StarNode>()
     private val shootingStar = ShootingStar()
@@ -636,6 +639,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         highC = 28.0,
         lowC = 17.0,
         humidity = 54,
+        dewPointC = 15.0,
         windKmh = 12.0,
         uvIndex = 4.0,
         precipChance = 10,
@@ -707,26 +711,25 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
     }
 
     private fun rebuildCloudDeck(cond: String) {
-        realisticClouds.clear()
+        naturalClouds.clear()
         val storm = cond == "thunder"
         when (cond) {
             "clouds", "thunder" -> {
-                realisticClouds.add(RealisticCloud(-0.05f, 0.42f, 62f, 22f, +1f, 0.0014f, storm))
-                realisticClouds.add(RealisticCloud(0.45f, 0.56f, 70f, 24f, -1f, 0.0011f, storm))
-                realisticClouds.add(RealisticCloud(0.88f, 0.36f, 58f, 20f, +1f, 0.0013f, storm))
-                realisticClouds.add(RealisticCloud(0.22f, 0.28f, 52f, 18f, -1f, 0.0009f, storm))
+                naturalClouds.add(NaturalCloud(0.08f, 0.50f, 1.05f, +1f, 0.0012f, storm))
+                naturalClouds.add(NaturalCloud(0.52f, 0.56f, 1.18f, -1f, 0.0010f, storm))
+                naturalClouds.add(NaturalCloud(0.88f, 0.44f, 0.96f, +1f, 0.0011f, storm))
             }
             "partly_cloudy" -> {
-                realisticClouds.add(RealisticCloud(0.10f, 0.56f, 54f, 19f, +1f, 0.0012f, false))
-                realisticClouds.add(RealisticCloud(0.82f, 0.48f, 58f, 20f, -1f, 0.0010f, false))
+                naturalClouds.add(NaturalCloud(0.42f, 0.58f, 1.04f, +1f, 0.0011f, false))
+                naturalClouds.add(NaturalCloud(0.82f, 0.52f, 0.92f, -1f, 0.0009f, false))
             }
             "rain", "drizzle", "snow", "hail" -> {
-                realisticClouds.add(RealisticCloud(0.22f, 0.26f, 56f, 18f, +1f, 0.0012f, storm))
-                realisticClouds.add(RealisticCloud(0.74f, 0.30f, 60f, 19f, -1f, 0.0010f, storm))
+                naturalClouds.add(NaturalCloud(0.26f, 0.30f, 0.98f, +1f, 0.0011f, storm))
+                naturalClouds.add(NaturalCloud(0.74f, 0.32f, 1.02f, -1f, 0.0009f, storm))
             }
             else -> {
-                realisticClouds.add(RealisticCloud(0.25f, 0.44f, 46f, 16f, +1f, 0.0010f, false))
-                realisticClouds.add(RealisticCloud(0.78f, 0.50f, 48f, 16f, -1f, 0.0009f, false))
+                naturalClouds.add(NaturalCloud(0.35f, 0.50f, 0.88f, +1f, 0.0009f, false))
+                naturalClouds.add(NaturalCloud(0.78f, 0.54f, 0.84f, -1f, 0.0008f, false))
             }
         }
     }
@@ -944,29 +947,29 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         val heatWave = isHeatWaveActive()
 
         val centerGlow = when {
-            heatWave -> Color.argb(105, 255, 82, 36)
-            golden -> Color.argb(95, 255, 165, 20)
-            cond == "sunny" -> Color.argb(75, 255, 214, 10)
-            cond == "partly_cloudy" -> Color.argb(75, 90, 165, 255)
-            cond == "star_gazing" -> Color.argb(95, 24, 34, 78)
-            cond == "night_clear" -> Color.argb(80, 32, 52, 108)
-            cond == "clouds" -> Color.argb(80, 115, 132, 156)
-            cond == "rain" || cond == "drizzle" -> Color.argb(85, 52, 122, 196)
-            cond == "thunder" -> Color.argb(105, 78, 56, 130)
-            cond == "snow" || cond == "hail" -> Color.argb(80, 120, 165, 215)
-            cond == "fog" || cond == "mist" || cond == "haze" -> Color.argb(85, 165, 180, 198)
-            cond == "smoke" -> Color.argb(90, 115, 120, 128)
-            cond == "dust" -> Color.argb(95, 210, 132, 42)
-            cond == "windy" -> Color.argb(75, 72, 152, 214)
-            else -> Color.argb(55, 110, 135, 165)
+            heatWave -> Color.argb(145, 255, 78, 28)
+            golden -> Color.argb(135, 255, 158, 16)
+            cond == "sunny" -> Color.argb(115, 255, 210, 12)
+            cond == "partly_cloudy" -> Color.argb(115, 64, 156, 255)
+            cond == "star_gazing" -> Color.argb(135, 26, 40, 96)
+            cond == "night_clear" -> Color.argb(120, 34, 56, 118)
+            cond == "clouds" -> Color.argb(115, 118, 136, 162)
+            cond == "rain" || cond == "drizzle" -> Color.argb(125, 42, 128, 214)
+            cond == "thunder" -> Color.argb(140, 88, 54, 148)
+            cond == "snow" || cond == "hail" -> Color.argb(115, 130, 178, 232)
+            cond == "fog" || cond == "mist" || cond == "haze" -> Color.argb(115, 170, 186, 206)
+            cond == "smoke" -> Color.argb(120, 120, 126, 136)
+            cond == "dust" -> Color.argb(135, 220, 136, 38)
+            cond == "windy" -> Color.argb(115, 56, 162, 228)
+            else -> Color.argb(95, 110, 135, 165)
         }
 
         val bgShader = RadialGradient(
             rect.centerX(),
             rect.centerY(),
-            rect.width() * 0.56f,
-            intArrayOf(centerGlow, Color.TRANSPARENT),
-            floatArrayOf(0.15f, 1.0f),
+            rect.width() * 0.62f,
+            intArrayOf(centerGlow, Color.argb(40, Color.red(centerGlow), Color.green(centerGlow), Color.blue(centerGlow)), Color.TRANSPARENT),
+            floatArrayOf(0.08f, 0.58f, 1.0f),
             Shader.TileMode.CLAMP
         )
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = bgShader }
@@ -980,7 +983,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             rect.left,
             rect.top + rect.height() * 0.36f,
             intArrayOf(
-                Color.argb(48, 255, 255, 255),
+                Color.argb(54, 255, 255, 255),
                 Color.TRANSPARENT
             ),
             floatArrayOf(0f, 1.0f),
@@ -1101,15 +1104,15 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         canvas.drawText(statusLine, pad, 90f, condPaint)
         canvas.drawText(formatTemp(snapshot.tempC), w - pad, 82f, bigTempPaint)
 
-        val hlText = "H:${formatTemp(snapshot.highC)}  L:${formatTemp(snapshot.lowC)}  •  Feels ${formatTemp(snapshot.feelsLikeC)}  •  Vis ${String.format(Locale.US, "%.1f", snapshot.visibilityKm)}km"
+        val hlText = "H:${formatTemp(snapshot.highC)} L:${formatTemp(snapshot.lowC)} • Feels ${formatTemp(snapshot.feelsLikeC)} • Dew ${formatTemp(snapshot.dewPointC)}"
         canvas.drawText(hlText, pad, 123f, metaPaint)
 
-        val envText = "AQI ${snapshot.aqiUs}  •  Hum ${snapshot.humidity}%  •  Wind ${snapshot.windKmh.toInt()}km/h  •  ${snapshot.pressureHpa}hPa"
+        val envText = "AQI ${snapshot.aqiUs} • Hum ${snapshot.humidity}% • UV ${snapshot.uvIndex.toInt()} • Vis ${String.format(Locale.US, "%.1f", snapshot.visibilityKm)}km • ${snapshot.pressureHpa}hPa"
         canvas.drawText(envText, pad, 150f, metaPaint)
 
         val chargeStateLabel = if (battery.isCharging) "Charging" else if (battery.percentage <= 20) "Low Battery" else "Normal"
-        val skyNote = if (starGazing) "Star Gazing Clear" else if (heatWave) "Heat Alert Active" else "Rain ${snapshot.precipChance}%"
-        val battLine = "Battery ${battery.percentage}% ($chargeStateLabel)  •  $skyNote"
+        val skyNote = if (starGazing) "Star Gazing Clear" else if (heatWave) "Heat Alert Active" else "Wind ${snapshot.windKmh.toInt()}km/h • Rain ${snapshot.precipChance}%"
+        val battLine = "Battery ${battery.percentage}% ($chargeStateLabel) • $skyNote"
         canvas.drawText(battLine, pad, 177f, battPaint)
 
         val divY = 194f
@@ -1170,68 +1173,52 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         canvas.drawRoundRect(slotRect, 3.5f, 3.5f, earpieceSlotPaint)
     }
 
-    private fun drawRealisticCloud(canvas: Canvas, cx: Float, cy: Float, rx: Float, ry: Float, stormTone: Boolean) {
-        val driftX = sin(animPhase * 0.9f + cx * 0.02f) * 3.5f
+    // Multi-puff organic cloud silhouette with shaded base, soft belly, and sunlit top puffs
+    private fun drawNaturalCloud(canvas: Canvas, cx: Float, cy: Float, scale: Float, stormTone: Boolean) {
+        val driftX = sin(animPhase * 0.85f + cx * 0.02f) * 3f
         val x = cx + driftX
+        val s = scale * (1.0f + 0.025f * sin(animPhase * 1.1f + cx * 0.04f))
 
-        val softBaseShader = RadialGradient(
-            x,
-            cy + ry * 0.2f,
-            rx * 1.15f,
-            if (stormTone) {
-                intArrayOf(
-                    Color.argb(170, 72, 82, 102),
-                    Color.argb(95, 52, 60, 76),
-                    Color.TRANSPARENT
-                )
-            } else {
-                intArrayOf(
-                    Color.argb(175, 224, 232, 242),
-                    Color.argb(95, 168, 182, 200),
-                    Color.TRANSPARENT
-                )
-            },
-            floatArrayOf(0f, 0.58f, 1f),
-            Shader.TileMode.CLAMP
-        )
-        val basePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = softBaseShader }
-        canvas.drawOval(RectF(x - rx * 1.1f, cy - ry * 0.6f, x + rx * 1.1f, cy + ry * 0.9f), basePaint)
+        val baseColor = if (stormTone) Color.argb(185, 76, 86, 106) else Color.argb(180, 174, 188, 206)
+        val bodyColor = if (stormTone) Color.argb(215, 108, 118, 138) else Color.argb(225, 228, 236, 246)
+        val highlightColor = if (stormTone) Color.argb(200, 152, 162, 180) else Color.argb(245, 255, 255, 255)
 
-        val topWispyShader = RadialGradient(
-            x - rx * 0.12f,
-            cy - ry * 0.25f,
-            rx * 0.85f,
-            if (stormTone) {
-                intArrayOf(
-                    Color.argb(135, 138, 148, 166),
-                    Color.argb(55, 92, 102, 120),
-                    Color.TRANSPARENT
-                )
-            } else {
-                intArrayOf(
-                    Color.argb(190, 255, 255, 255),
-                    Color.argb(85, 232, 238, 246),
-                    Color.TRANSPARENT
-                )
-            },
-            floatArrayOf(0f, 0.52f, 1f),
-            Shader.TileMode.CLAMP
+        val basePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = baseColor }
+        val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bodyColor }
+        val hiPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = highlightColor }
+
+        // Flat-ish shaded bottom base
+        canvas.drawRoundRect(
+            RectF(x - 22f * s, cy + 2f * s, x + 22f * s, cy + 12f * s),
+            7f * s,
+            7f * s,
+            basePaint
         )
-        val topPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = topWispyShader }
-        canvas.drawOval(RectF(x - rx * 0.78f, cy - ry * 0.85f, x + rx * 0.72f, cy + ry * 0.35f), topPaint)
+
+        // Fluffy cloud body puffs
+        canvas.drawCircle(x - 15f * s, cy + 2f * s, 9.5f * s, bodyPaint)
+        canvas.drawCircle(x + 15f * s, cy + 2.5f * s, 9f * s, bodyPaint)
+        canvas.drawCircle(x - 5f * s, cy - 3.5f * s, 12.5f * s, bodyPaint)
+        canvas.drawCircle(x + 7f * s, cy - 2.5f * s, 11f * s, bodyPaint)
+        canvas.drawCircle(x, cy + 3f * s, 11.5f * s, bodyPaint)
+
+        // Soft sunlit top rim puffs
+        canvas.drawCircle(x - 6f * s, cy - 5.5f * s, 9.5f * s, hiPaint)
+        canvas.drawCircle(x + 6.5f * s, cy - 4.5f * s, 8.2f * s, hiPaint)
+        canvas.drawCircle(x - 15.5f * s, cy + 0.5f * s, 6.8f * s, hiPaint)
     }
 
     private fun updateCloudsMotion() {
         val cond = activeWeatherCondition()
-        if (realisticClouds.isEmpty()) {
+        if (naturalClouds.isEmpty()) {
             rebuildCloudDeck(cond)
         }
-        realisticClouds.forEach { cloud ->
+        naturalClouds.forEach { cloud ->
             cloud.xRatio += cloud.dir * cloud.speed
-            if (cloud.dir > 0f && cloud.xRatio > 1.25f) {
-                cloud.xRatio = -0.25f
-            } else if (cloud.dir < 0f && cloud.xRatio < -0.25f) {
-                cloud.xRatio = 1.25f
+            if (cloud.dir > 0f && cloud.xRatio > 1.22f) {
+                cloud.xRatio = -0.22f
+            } else if (cloud.dir < 0f && cloud.xRatio < -0.22f) {
+                cloud.xRatio = 1.22f
             }
         }
     }
@@ -1408,21 +1395,21 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             shader = RadialGradient(
                 swayX,
                 swayY,
-                r * 2.2f,
+                r * 2.25f,
                 intArrayOf(
-                    Color.argb(245, 255, 248, 200),
-                    Color.argb(195, 255, 214, 10),
-                    Color.argb(75, 255, 149, 0),
+                    Color.argb(250, 255, 248, 200),
+                    Color.argb(205, 255, 214, 10),
+                    Color.argb(85, 255, 149, 0),
                     Color.TRANSPARENT
                 ),
                 floatArrayOf(0f, 0.35f, 0.7f, 1f),
                 Shader.TileMode.CLAMP
             )
         }
-        canvas.drawCircle(swayX, swayY, r * 2.2f, haloPaint)
+        canvas.drawCircle(swayX, swayY, r * 2.25f, haloPaint)
 
         val rayPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(150, 255, 232, 138)
+            color = Color.argb(160, 255, 232, 138)
             strokeWidth = 2.2f
             strokeCap = Paint.Cap.ROUND
         }
@@ -1443,9 +1430,9 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             rect.right,
             rect.bottom,
             intArrayOf(
-                Color.argb(115, 255, 69, 24),
-                Color.argb(95, 255, 149, 0),
-                Color.argb(65, 255, 214, 10)
+                Color.argb(125, 255, 69, 24),
+                Color.argb(105, 255, 149, 0),
+                Color.argb(75, 255, 214, 10)
             ),
             floatArrayOf(0f, 0.55f, 1f),
             Shader.TileMode.CLAMP
@@ -1459,7 +1446,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
             strokeWidth = 2.0f
-            color = Color.argb(130, 255, 180, 70)
+            color = Color.argb(135, 255, 180, 70)
         }
         for (i in 0 until 3) {
             val waveY = rect.top + rect.height() * (0.34f + i * 0.20f)
@@ -1487,9 +1474,9 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             rect.right,
             rect.bottom,
             intArrayOf(
-                Color.argb(75, 255, 107, 53),
-                Color.argb(105, 255, 159, 10),
-                Color.argb(125, 255, 214, 10)
+                Color.argb(85, 255, 107, 53),
+                Color.argb(115, 255, 159, 10),
+                Color.argb(135, 255, 214, 10)
             ),
             floatArrayOf(0f, 0.55f, 1f),
             Shader.TileMode.CLAMP
@@ -1504,9 +1491,9 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                 sunY,
                 haloRadius,
                 intArrayOf(
-                    Color.argb(235, 255, 240, 184),
-                    Color.argb(190, 255, 214, 10),
-                    Color.argb(95, 255, 149, 0),
+                    Color.argb(240, 255, 240, 184),
+                    Color.argb(195, 255, 214, 10),
+                    Color.argb(100, 255, 149, 0),
                     Color.TRANSPARENT
                 ),
                 floatArrayOf(0f, 0.25f, 0.6f, 1f),
@@ -1515,10 +1502,10 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         }
         canvas.drawCircle(sunX, sunY, haloRadius, haloPaint)
 
-        realisticClouds.forEach { c ->
+        naturalClouds.forEach { c ->
             val cx = rect.left + rect.width() * c.xRatio
             val cy = rect.top + rect.height() * c.yRatio
-            drawRealisticCloud(canvas, cx, cy, c.radiusX * 0.85f, c.radiusY * 0.85f, stormTone = false)
+            drawNaturalCloud(canvas, cx, cy, c.scale * 0.85f, stormTone = false)
         }
     }
 
@@ -1574,9 +1561,9 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             rect.right,
             rect.bottom,
             intArrayOf(
-                Color.argb(90, 198, 122, 42),
-                Color.argb(120, 224, 152, 64),
-                Color.argb(80, 166, 98, 32)
+                Color.argb(95, 198, 122, 42),
+                Color.argb(125, 224, 152, 64),
+                Color.argb(85, 166, 98, 32)
             ),
             floatArrayOf(0f, 0.5f, 1f),
             Shader.TileMode.CLAMP
@@ -1604,10 +1591,10 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
     }
 
     private fun drawThunderstormLayer(canvas: Canvas, rect: RectF) {
-        realisticClouds.take(4).forEach { c ->
+        naturalClouds.take(3).forEach { c ->
             val cx = rect.left + rect.width() * c.xRatio
             val cy = rect.top + rect.height() * 0.34f
-            drawRealisticCloud(canvas, cx, cy, c.radiusX, c.radiusY, stormTone = true)
+            drawNaturalCloud(canvas, cx, cy, c.scale * 0.92f, stormTone = true)
         }
 
         weatherParticlePaint.strokeCap = Paint.Cap.ROUND
@@ -1678,10 +1665,10 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             }
             "partly_cloudy" -> {
                 drawSunnySun(canvas, leftZoneX - 6f, midY - 3f, rect.height() * 0.28f)
-                realisticClouds.forEach { c ->
+                naturalClouds.forEach { c ->
                     val cx = rect.left + rect.width() * c.xRatio
                     val cy = rect.top + rect.height() * c.yRatio
-                    drawRealisticCloud(canvas, cx, cy, c.radiusX, c.radiusY, stormTone = false)
+                    drawNaturalCloud(canvas, cx, cy, c.scale * 0.88f, stormTone = false)
                 }
             }
             "night_clear" -> {
@@ -1689,17 +1676,17 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                 drawRealisticMoon(canvas, leftZoneX, midY, rect.height() * 0.25f)
             }
             "clouds" -> {
-                realisticClouds.forEach { c ->
+                naturalClouds.forEach { c ->
                     val cx = rect.left + rect.width() * c.xRatio
                     val cy = rect.top + rect.height() * c.yRatio
-                    drawRealisticCloud(canvas, cx, cy, c.radiusX, c.radiusY, stormTone = false)
+                    drawNaturalCloud(canvas, cx, cy, c.scale * 0.92f, stormTone = false)
                 }
             }
             "rain", "drizzle" -> {
-                realisticClouds.take(3).forEach { c ->
+                naturalClouds.take(2).forEach { c ->
                     val cx = rect.left + rect.width() * c.xRatio
-                    val cy = rect.top + rect.height() * 0.28f
-                    drawRealisticCloud(canvas, cx, cy, c.radiusX * 0.85f, c.radiusY * 0.85f, stormTone = false)
+                    val cy = rect.top + rect.height() * 0.30f
+                    drawNaturalCloud(canvas, cx, cy, c.scale * 0.82f, stormTone = false)
                 }
                 weatherParticlePaint.strokeCap = Paint.Cap.ROUND
                 particles.forEach { p ->
@@ -1711,10 +1698,10 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                 }
             }
             "snow", "hail" -> {
-                realisticClouds.take(3).forEach { c ->
+                naturalClouds.take(2).forEach { c ->
                     val cx = rect.left + rect.width() * c.xRatio
-                    val cy = rect.top + rect.height() * 0.28f
-                    drawRealisticCloud(canvas, cx, cy, c.radiusX * 0.84f, c.radiusY * 0.84f, stormTone = false)
+                    val cy = rect.top + rect.height() * 0.30f
+                    drawNaturalCloud(canvas, cx, cy, c.scale * 0.82f, stormTone = false)
                 }
                 weatherParticlePaint.style = Paint.Style.FILL
                 particles.forEach { p ->
