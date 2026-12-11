@@ -104,6 +104,7 @@ data class WeatherSnapshot(
     val windKmh: Double,
     val uvIndex: Double,
     val precipChance: Int,
+    val precipSumMm: Double,
     val aqiUs: Int,
     val isDay: Boolean,
     val isGoldenHour: Boolean,
@@ -390,8 +391,8 @@ class NotchOverlayService : Service() {
                 manager?.createNotificationChannel(channel)
             }
             val notification: Notification = NotificationCompat.Builder(this, channelId)
-                .setContentTitle("Tenzo OS • Build 13")
-                .setContentText("Locked notch width, lunar age & weather alerts active")
+                .setContentTitle("Tenzo OS • Build 14")
+                .setContentText("Flood, Landslide, Storm & Heatwave alerts active")
                 .setSmallIcon(android.R.drawable.ic_menu_compass)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setOngoing(true)
@@ -541,7 +542,6 @@ class NotchOverlayService : Service() {
     }
 
     private fun computeLunarAgeAndPhase(nowMs: Long = System.currentTimeMillis()): Pair<Double, String> {
-        // Known New Moon reference: January 6, 2000 18:14 UTC (JD 2451550.26)
         val synodicDays = 29.530588853
         val refNewMoonMs = 947182440000L
         val daysSinceRef = (nowMs - refNewMoonMs) / 86_400_000.0
@@ -560,17 +560,38 @@ class NotchOverlayService : Service() {
         return Pair(rawAge, phaseLabel)
     }
 
+    private fun isHighLandslideTerrain(locationLabel: String, lat: Double, lon: Double): Boolean {
+        val lower = locationLabel.lowercase(Locale.US)
+        val highlandKeywords = listOf(
+            "murree", "nathia", "gali", "muzaffarabad", "pir chanasi", "neelum",
+            "swat", "kalam", "malam jabba", "chitral", "dir", "kohistan", "shangla",
+            "buner", "mansehra", "abbottabad", "balakot", "naran", "kaghan", "gilgit",
+            "hunza", "skardu", "ghizer", "bagh", "rawalakot", "kashmir", "himalaya",
+            "karakoram", "hindu kush", "margalla", "quetta", "ziarat"
+        )
+        if (highlandKeywords.any { lower.contains(it) }) return true
+        // Northern Pakistan & Himalayan/Karakoram belt coordinates
+        return lat in 33.2..37.2 && lon in 71.0..77.8
+    }
+
     private fun buildWeatherAlerts(
+        locationLabel: String,
+        lat: Double,
+        lon: Double,
         tempC: Double,
         feelsC: Double,
         highC: Double,
         windKmh: Double,
         uvIndex: Double,
         precipChance: Int,
+        precipSumMm: Double,
         aqiUs: Int,
         code: Int
     ): List<WeatherAlertItem> {
         val list = ArrayList<WeatherAlertItem>()
+        val isMountainZone = isHighLandslideTerrain(locationLabel, lat, lon)
+
+        // 1. Storm / Thunderstorm Warning
         if (code in listOf(95, 96, 99)) {
             list.add(
                 WeatherAlertItem(
@@ -581,6 +602,49 @@ class NotchOverlayService : Service() {
                 )
             )
         }
+
+        // 2. Flood / Flash Flood Warning (Worldwide + Heavy Rain / Storm Surge)
+        val isSevereFlood = precipSumMm >= 45.0 || (code in listOf(65, 82, 96, 99) && precipSumMm >= 25.0)
+        val isModerateFloodRisk = precipSumMm >= 20.0 || (precipChance >= 85 && precipSumMm >= 12.0)
+        if (isSevereFlood) {
+            list.add(
+                WeatherAlertItem(
+                    code = "FLOOD",
+                    title = "Flood & Flash Flood Alert",
+                    detail = "Heavy rain ${String.format(Locale.US, "%.0f", precipSumMm)}mm • Avoid low-lying & nullah routes",
+                    severityColor = Color.parseColor("#FF2D55")
+                )
+            )
+        } else if (isModerateFloodRisk) {
+            list.add(
+                WeatherAlertItem(
+                    code = "FLOOD",
+                    title = "Urban / River Flood Watch",
+                    detail = "Rainfall ${String.format(Locale.US, "%.0f", precipSumMm)}mm • Waterlogging & drainage overflow risk",
+                    severityColor = Color.parseColor("#FF9F0A")
+                )
+            )
+        }
+
+        // 3. Landslide & Mudslide Alert (Hilly / Northern Pakistan & Global Slopes)
+        val landslideTriggered = (isMountainZone && (precipSumMm >= 12.0 || code in listOf(63, 65, 81, 82, 95, 96, 99))) ||
+            (precipSumMm >= 35.0 && windKmh >= 30.0)
+        if (landslideTriggered) {
+            list.add(
+                WeatherAlertItem(
+                    code = "SLIDE",
+                    title = "Landslide & Mudslide Alert",
+                    detail = if (isMountainZone) {
+                        "Hill slope & mountain road rockfall/slide risk"
+                    } else {
+                        "Heavy rain + wind slope instability risk"
+                    },
+                    severityColor = Color.parseColor("#FF6B00")
+                )
+            )
+        }
+
+        // 4. Heatwave Warning
         if (tempC >= 40.0 || feelsC >= 42.0 || highC >= 42.0) {
             list.add(
                 WeatherAlertItem(
@@ -600,6 +664,8 @@ class NotchOverlayService : Service() {
                 )
             )
         }
+
+        // 5. High Wind Warning
         if (windKmh >= 45.0) {
             list.add(
                 WeatherAlertItem(
@@ -610,6 +676,8 @@ class NotchOverlayService : Service() {
                 )
             )
         }
+
+        // 6. High UV Warning
         if (uvIndex >= 8.0) {
             list.add(
                 WeatherAlertItem(
@@ -620,6 +688,8 @@ class NotchOverlayService : Service() {
                 )
             )
         }
+
+        // 7. Air Quality / Rain Advisory
         if (aqiUs >= 150) {
             list.add(
                 WeatherAlertItem(
@@ -629,16 +699,17 @@ class NotchOverlayService : Service() {
                     severityColor = Color.parseColor("#FF453A")
                 )
             )
-        } else if (precipChance >= 75) {
+        } else if (precipChance >= 75 && !isSevereFlood && !isModerateFloodRisk) {
             list.add(
                 WeatherAlertItem(
                     code = "RAIN",
                     title = "Heavy Rain Advisory",
-                    detail = "Precipitation chance ${precipChance}%",
+                    detail = "Precipitation chance ${precipChance}% • ${String.format(Locale.US, "%.0f", precipSumMm)}mm",
                     severityColor = Color.parseColor("#0A84FF")
                 )
             )
         }
+
         return list
     }
 
@@ -676,7 +747,7 @@ class NotchOverlayService : Service() {
                     "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon" +
                         "&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m,uv_index" +
                         "&hourly=temperature_2m,weather_code,precipitation_probability" +
-                        "&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max" +
+                        "&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max,precipitation_sum" +
                         "&timezone=auto&forecast_days=2"
 
                 val conn = (URL(weatherUrl).openConnection() as HttpURLConnection).apply {
@@ -714,6 +785,7 @@ class NotchOverlayService : Service() {
                 val sunriseIso = daily.getJSONArray("sunrise").getString(0)
                 val sunsetIso = daily.getJSONArray("sunset").getString(0)
                 val precipChance = daily.getJSONArray("precipitation_probability_max").optInt(0, 0)
+                val precipSumMm = daily.optJSONArray("precipitation_sum")?.optDouble(0, 0.0) ?: 0.0
                 val golden = checkIsGoldenHour(sunriseIso, sunsetIso)
 
                 val hourlyObj = root.getJSONObject("hourly")
@@ -748,12 +820,16 @@ class NotchOverlayService : Service() {
 
                 val (lunarAge, moonPhaseName) = computeLunarAgeAndPhase()
                 val alerts = buildWeatherAlerts(
+                    locationLabel = locationLabel,
+                    lat = lat,
+                    lon = lon,
                     tempC = tempC,
                     feelsC = feelsC,
                     highC = highC,
                     windKmh = windKmh,
                     uvIndex = uvIndex,
                     precipChance = precipChance,
+                    precipSumMm = precipSumMm,
                     aqiUs = aqiUs,
                     code = code
                 )
@@ -769,6 +845,7 @@ class NotchOverlayService : Service() {
                     windKmh = windKmh,
                     uvIndex = uvIndex,
                     precipChance = precipChance,
+                    precipSumMm = precipSumMm,
                     aqiUs = aqiUs,
                     isDay = isDay,
                     isGoldenHour = golden,
@@ -1081,6 +1158,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         windKmh = 12.0,
         uvIndex = 4.0,
         precipChance = 10,
+        precipSumMm = 0.0,
         aqiUs = 42,
         isDay = true,
         isGoldenHour = false,
@@ -1242,7 +1320,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                 requestLayout()
             }
         }
-        if (callState == TelephonyManager.CALL_STATE_OFFHOOK || currentPeek != null || mediaState.active) {
+        if (callState == TelephonyManager.CALL_STATE_OFFHOOK || currentPeek != null || mediaState.active || snapshot.alerts.size > 1) {
             invalidate()
         }
     }
@@ -1885,7 +1963,12 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                 pillHeight = pillRect.height()
             )
         } else {
-            val activeAlert = snapshot.alerts.firstOrNull()
+            val activeAlert = if (snapshot.alerts.isNotEmpty()) {
+                val idx = ((System.currentTimeMillis() / 3500L) % snapshot.alerts.size).toInt()
+                snapshot.alerts[idx]
+            } else {
+                null
+            }
             val rightText = when {
                 liveActivityOn && callState == TelephonyManager.CALL_STATE_OFFHOOK -> formatCallDuration()
                 liveActivityOn && callState == TelephonyManager.CALL_STATE_RINGING -> "CALL"
@@ -1979,22 +2062,28 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         canvas.drawText(statusLine, pad, 66f, condPaint)
         canvas.drawText(formatTemp(snapshot.tempC), w - pad, 64f, bigTempPaint)
 
-        val hlText = "H:${formatTemp(snapshot.highC)}  L:${formatTemp(snapshot.lowC)}  •  Feels ${formatTemp(snapshot.feelsLikeC)}  •  Rain ${snapshot.precipChance}%"
-        canvas.drawText(hlText, pad, 92f, metaPaint)
+        val hlText = "H:${formatTemp(snapshot.highC)}  L:${formatTemp(snapshot.lowC)}  •  Feels ${formatTemp(snapshot.feelsLikeC)}  •  Rain ${snapshot.precipChance}% (${String.format(Locale.US, "%.0f", snapshot.precipSumMm)}mm)"
+        canvas.drawText(hlText.take(48), pad, 92f, metaPaint)
 
         val envText = "AQI ${snapshot.aqiUs}  •  Hum ${snapshot.humidity}%  •  Wind ${snapshot.windKmh.toInt()} km/h  •  UV ${snapshot.uvIndex.toInt()}"
         canvas.drawText(envText, pad, 114f, metaPaint)
 
-        val primaryAlert = snapshot.alerts.firstOrNull()
+        val primaryAlert = if (snapshot.alerts.isNotEmpty()) {
+            val idx = ((System.currentTimeMillis() / 3500L) % snapshot.alerts.size).toInt()
+            snapshot.alerts[idx]
+        } else {
+            null
+        }
+        val alertCountSuffix = if (snapshot.alerts.size > 1) " [${((System.currentTimeMillis() / 3500L) % snapshot.alerts.size).toInt() + 1}/${snapshot.alerts.size}]" else ""
         val moonAndAlertLine = if (primaryAlert != null) {
-            "☾ ${snapshot.moonPhaseName}  •  ⚠ ${primaryAlert.title}"
+            "☾ ${snapshot.moonPhaseName}  •  ⚠ ${primaryAlert.title}$alertCountSuffix"
         } else {
             "☾ ${snapshot.moonPhaseName}  •  No Severe Weather Alerts"
         }
         if (primaryAlert != null) {
             moonPaint.color = primaryAlert.severityColor
         }
-        canvas.drawText(moonAndAlertLine.take(46), pad, 136f, moonPaint)
+        canvas.drawText(moonAndAlertLine.take(48), pad, 136f, moonPaint)
 
         val limit80 = prefs.getBoolean("charge_limit_80", false)
         val optOn = prefs.getBoolean("optimized_battery_charging", true)
@@ -2233,7 +2322,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                     color = Color.WHITE
                     textSize = 15.5f
                 }
-                canvas.drawText("⚠ ${primaryAlert.title}", pad + 16f, bannerTop + 23f, alertTitlePaint)
+                canvas.drawText("⚠ ${primaryAlert.title}$alertCountSuffix", pad + 16f, bannerTop + 23f, alertTitlePaint)
                 canvas.drawText(primaryAlert.detail.take(44), pad + 16f, bannerTop + 45f, alertDetailPaint)
             }
         }
