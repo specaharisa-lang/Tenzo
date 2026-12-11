@@ -69,10 +69,8 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
-import java.util.Calendar
 import java.util.Date
 import java.util.Locale
-import java.util.TimeZone
 import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlin.math.cos
@@ -83,8 +81,7 @@ data class HourlySlot(
     val hourLabel: String,
     val tempC: Double,
     val condition: String,
-    val precipProb: Int,
-    val isDaySlot: Boolean = true
+    val precipProb: Int
 )
 
 data class WeatherSnapshot(
@@ -181,9 +178,6 @@ class NotchOverlayService : Service() {
                     Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                         overlayView?.setScreenActive(true)
                     }
-                    Intent.ACTION_TIME_TICK, Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED -> {
-                        overlayView?.syncLocalDaytimeState()
-                    }
                     Intent.ACTION_CONFIGURATION_CHANGED -> {
                         updateWindowVisibilityAndPosition()
                     }
@@ -260,9 +254,6 @@ class NotchOverlayService : Service() {
                 addAction(Intent.ACTION_SCREEN_OFF)
                 addAction(Intent.ACTION_SCREEN_ON)
                 addAction(Intent.ACTION_USER_PRESENT)
-                addAction(Intent.ACTION_TIME_TICK)
-                addAction(Intent.ACTION_TIME_CHANGED)
-                addAction(Intent.ACTION_TIMEZONE_CHANGED)
                 addAction(Intent.ACTION_CONFIGURATION_CHANGED)
             }
             ContextCompat.registerReceiver(
@@ -521,45 +512,6 @@ class NotchOverlayService : Service() {
         }
     }
 
-    private fun resolveLocationTimezone(tzId: String?): TimeZone {
-        if (!tzId.isNullOrBlank()) {
-            val resolved = TimeZone.getTimeZone(tzId)
-            if (resolved.id == tzId || tzId.equals("GMT", ignoreCase = true) || tzId.equals("UTC", ignoreCase = true)) {
-                return resolved
-            }
-        }
-        return TimeZone.getDefault()
-    }
-
-    private fun computeIsDayFromSunSchedule(
-        apiIsDay: Boolean,
-        sunriseIso: String,
-        sunsetIso: String,
-        tz: TimeZone
-    ): Boolean {
-        return try {
-            val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.US).apply {
-                timeZone = tz
-            }
-            val nowCal = Calendar.getInstance(tz)
-            val srDate = fmt.parse(sunriseIso)
-            val ssDate = fmt.parse(sunsetIso)
-            if (srDate != null && ssDate != null) {
-                val nowMinutes = nowCal.get(Calendar.HOUR_OF_DAY) * 60 + nowCal.get(Calendar.MINUTE)
-                val srCal = Calendar.getInstance(tz).apply { time = srDate }
-                val ssCal = Calendar.getInstance(tz).apply { time = ssDate }
-                val srMinutes = srCal.get(Calendar.HOUR_OF_DAY) * 60 + srCal.get(Calendar.MINUTE)
-                val ssMinutes = ssCal.get(Calendar.HOUR_OF_DAY) * 60 + ssCal.get(Calendar.MINUTE)
-                if (srMinutes < ssMinutes) {
-                    return nowMinutes in srMinutes until ssMinutes
-                }
-            }
-            apiIsDay
-        } catch (_: Exception) {
-            apiIsDay
-        }
-    }
-
     private fun fetchLiveGpsWeather() {
         scope.launch(Dispatchers.IO) {
             try {
@@ -575,10 +527,15 @@ class NotchOverlayService : Service() {
                 val lon = coords.second
                 val areaCityName = resolveExactAreaAndCity(lat, lon)
 
+                getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+                    .edit()
+                    .putString("detected_location_label", areaCityName)
+                    .apply()
+
                 val weatherUrl =
                     "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon" +
                         "&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m,uv_index" +
-                        "&hourly=temperature_2m,weather_code,precipitation_probability,is_day" +
+                        "&hourly=temperature_2m,weather_code,precipitation_probability" +
                         "&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max" +
                         "&timezone=auto&forecast_days=2"
 
@@ -602,14 +559,13 @@ class NotchOverlayService : Service() {
                 } catch (_: Exception) {
                 }
 
-                val tz = resolveLocationTimezone(root.optString("timezone", ""))
                 val current = root.getJSONObject("current")
                 val tempC = current.getDouble("temperature_2m")
                 val feelsC = current.getDouble("apparent_temperature")
                 val humidity = current.getInt("relative_humidity_2m")
                 val windKmh = current.getDouble("wind_speed_10m")
                 val uvIndex = current.optDouble("uv_index", 3.0)
-                val apiIsDay = current.optInt("is_day", 1) == 1
+                val isDay = current.optInt("is_day", 1) == 1
                 val code = current.getInt("weather_code")
 
                 val daily = root.getJSONObject("daily")
@@ -618,29 +574,15 @@ class NotchOverlayService : Service() {
                 val sunriseIso = daily.getJSONArray("sunrise").getString(0)
                 val sunsetIso = daily.getJSONArray("sunset").getString(0)
                 val precipChance = daily.getJSONArray("precipitation_probability_max").optInt(0, 0)
-                val isDay = computeIsDayFromSunSchedule(apiIsDay, sunriseIso, sunsetIso, tz)
-                val golden = checkIsGoldenHour(sunriseIso, sunsetIso, tz)
-
-                getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
-                    .edit()
-                    .putString("detected_location_label", areaCityName)
-                    .putString("weather_timezone_id", tz.id)
-                    .putString("weather_sunrise_iso", sunriseIso)
-                    .putString("weather_sunset_iso", sunsetIso)
-                    .putBoolean("weather_last_is_day", isDay)
-                    .apply()
+                val golden = checkIsGoldenHour(sunriseIso, sunsetIso)
 
                 val hourlyObj = root.getJSONObject("hourly")
                 val timesArr = hourlyObj.getJSONArray("time")
                 val tempsArr = hourlyObj.getJSONArray("temperature_2m")
                 val codesArr = hourlyObj.getJSONArray("weather_code")
                 val probArr = hourlyObj.optJSONArray("precipitation_probability")
-                val slotDayArr = hourlyObj.optJSONArray("is_day")
 
-                val hourFormatter = SimpleDateFormat("yyyy-MM-dd'T'HH", Locale.US).apply {
-                    timeZone = tz
-                }
-                val currentHourPrefix = hourFormatter.format(Date())
+                val currentHourPrefix = SimpleDateFormat("yyyy-MM-dd'T'HH", Locale.US).format(Date())
                 var startIdx = 0
                 for (i in 0 until timesArr.length()) {
                     if (timesArr.getString(i).startsWith(currentHourPrefix)) {
@@ -654,20 +596,12 @@ class NotchOverlayService : Service() {
                     val idx = (startIdx + offset).coerceAtMost(timesArr.length() - 1)
                     val timeStr = timesArr.getString(idx)
                     val hrLabel = if (offset == 0) "Now" else timeStr.substringAfter("T").take(5)
-                    val slotIsDay = if (offset == 0) {
-                        isDay
-                    } else if (slotDayArr != null && idx < slotDayArr.length()) {
-                        slotDayArr.optInt(idx, if (isDay) 1 else 0) == 1
-                    } else {
-                        isDay
-                    }
                     slots.add(
                         HourlySlot(
                             hourLabel = hrLabel,
                             tempC = tempsArr.getDouble(idx),
-                            condition = mapWmoCode(codesArr.getInt(idx), slotIsDay),
-                            precipProb = probArr?.optInt(idx, 0) ?: 0,
-                            isDaySlot = slotIsDay
+                            condition = mapWmoCode(codesArr.getInt(idx), isDay),
+                            precipProb = probArr?.optInt(idx, 0) ?: 0
                         )
                     )
                 }
@@ -694,7 +628,6 @@ class NotchOverlayService : Service() {
                 }
             } catch (_: Exception) {
                 withContext(Dispatchers.Main) {
-                    overlayView?.syncLocalDaytimeState()
                     overlayView?.setStatusNote("Sync Retry Pending")
                 }
             }
@@ -798,11 +731,9 @@ class NotchOverlayService : Service() {
         }
     }
 
-    private fun checkIsGoldenHour(sunriseIso: String, sunsetIso: String, tz: TimeZone): Boolean {
+    private fun checkIsGoldenHour(sunriseIso: String, sunsetIso: String): Boolean {
         return try {
-            val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.US).apply {
-                timeZone = tz
-            }
+            val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.US)
             val now = System.currentTimeMillis()
             val sr = fmt.parse(sunriseIso)?.time ?: return false
             val ss = fmt.parse(sunsetIso)?.time ?: return false
@@ -999,12 +930,12 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         isDay = true,
         isGoldenHour = false,
         hourly = listOf(
-            HourlySlot("Now", 25.0, "sunny", 10, true),
-            HourlySlot("+1h", 26.0, "sunny", 10, true),
-            HourlySlot("+2h", 25.0, "partly_cloudy", 15, true),
-            HourlySlot("+3h", 23.0, "clouds", 20, true),
-            HourlySlot("+4h", 21.0, "night_clear", 5, false),
-            HourlySlot("+5h", 19.0, "night_clear", 5, false)
+            HourlySlot("Now", 25.0, "sunny", 10),
+            HourlySlot("+1h", 26.0, "sunny", 10),
+            HourlySlot("+2h", 25.0, "partly_cloudy", 15),
+            HourlySlot("+3h", 23.0, "clouds", 20),
+            HourlySlot("+4h", 21.0, "night_clear", 5),
+            HourlySlot("+5h", 19.0, "night_clear", 5)
         )
     )
 
@@ -1045,46 +976,6 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             } else if (frameAnimator?.isPaused == true) {
                 frameAnimator?.resume()
             }
-            syncLocalDaytimeState()
-            invalidate()
-        }
-    }
-
-    fun syncLocalDaytimeState() {
-        val tzId = prefs.getString("weather_timezone_id", "") ?: ""
-        val tz = if (tzId.isNotBlank()) TimeZone.getTimeZone(tzId) else TimeZone.getDefault()
-        val sunriseIso = prefs.getString("weather_sunrise_iso", "") ?: ""
-        val sunsetIso = prefs.getString("weather_sunset_iso", "") ?: ""
-
-        val computedIsDay = try {
-            val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.US).apply { timeZone = tz }
-            val nowCal = Calendar.getInstance(tz)
-            val srDate = if (sunriseIso.isNotBlank()) fmt.parse(sunriseIso) else null
-            val ssDate = if (sunsetIso.isNotBlank()) fmt.parse(sunsetIso) else null
-            if (srDate != null && ssDate != null) {
-                val nowMin = nowCal.get(Calendar.HOUR_OF_DAY) * 60 + nowCal.get(Calendar.MINUTE)
-                val srCal = Calendar.getInstance(tz).apply { time = srDate }
-                val ssCal = Calendar.getInstance(tz).apply { time = ssDate }
-                val srMin = srCal.get(Calendar.HOUR_OF_DAY) * 60 + srCal.get(Calendar.MINUTE)
-                val ssMin = ssCal.get(Calendar.HOUR_OF_DAY) * 60 + ssCal.get(Calendar.MINUTE)
-                if (srMin < ssMin) nowMin in srMin until ssMin else snapshot.isDay
-            } else {
-                val hr = nowCal.get(Calendar.HOUR_OF_DAY)
-                hr in 6..17
-            }
-        } catch (_: Exception) {
-            snapshot.isDay
-        }
-
-        val updatedCondition = when (snapshot.condition) {
-            "sunny", "night_clear" -> if (computedIsDay) "sunny" else "night_clear"
-            else -> snapshot.condition
-        }
-
-        if (computedIsDay != snapshot.isDay || updatedCondition != snapshot.condition) {
-            snapshot = snapshot.copy(isDay = computedIsDay, condition = updatedCondition)
-            prefs.edit().putBoolean("weather_last_is_day", computedIsDay).apply()
-            rebuildCloudDeck(activeWeatherCondition())
             invalidate()
         }
     }
@@ -2078,11 +1969,10 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                 slots.forEachIndexed { idx, slot ->
                     val cx = pad + colWidth * idx + (colWidth / 2f)
                     canvas.drawText(slot.hourLabel, cx, divY + 26f, hrPaint)
-                    val slotDay = slot.isDaySlot
                     val shortCond = when (slot.condition) {
-                        "sunny" -> if (slotDay) "SUN" else "MOON"
-                        "partly_cloudy" -> if (slotDay) "PCLD" else "PMOON"
-                        "night_clear" -> if (slotDay) "SUN" else "MOON"
+                        "sunny" -> "SUN"
+                        "partly_cloudy" -> if (snapshot.isDay) "PCLD" else "PMOON"
+                        "night_clear" -> "MOON"
                         "clouds" -> "CLD"
                         "rain", "drizzle" -> "${slot.precipProb}%"
                         "snow", "hail" -> "SNOW"
@@ -2090,9 +1980,9 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                         else -> "FOG"
                     }
                     iconPaint.color = when (slot.condition) {
-                        "sunny" -> if (slotDay) Color.parseColor("#FFD60A") else Color.parseColor("#D896FF")
-                        "partly_cloudy" -> if (slotDay) Color.parseColor("#FFD60A") else Color.parseColor("#D896FF")
-                        "night_clear" -> if (slotDay) Color.parseColor("#FFD60A") else Color.parseColor("#D896FF")
+                        "sunny" -> Color.parseColor("#FFD60A")
+                        "partly_cloudy" -> if (snapshot.isDay) Color.parseColor("#FFD60A") else Color.parseColor("#D896FF")
+                        "night_clear" -> Color.parseColor("#D896FF")
                         else -> Color.parseColor("#64D2FF")
                     }
                     canvas.drawText(shortCond, cx, divY + 50f, iconPaint)
@@ -2289,6 +2179,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         )
         val washPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = skyWash }
         canvas.drawRect(rect, washPaint)
+
         val haloRadius = rect.height() * 0.90f
         val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = RadialGradient(
