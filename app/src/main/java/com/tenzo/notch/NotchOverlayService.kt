@@ -81,7 +81,7 @@ data class WeatherSnapshot(
     val cityLocalTime: String = "",
     val alertBannerText: String = "",
     val smartAdviceText: String = "Carry light comfort layers",
-    val peakWindowText: String = "Peak Rain: None in 6h",
+    val peakWindowText: String = "Peak Wind: 18 km/h NW",
     val condition: String,
     val tempC: Double,
     val feelsLikeC: Double,
@@ -96,7 +96,7 @@ data class WeatherSnapshot(
     val precipChance: Int,
     val precipIntensityLabel: String = "Dry Sky",
     val precipTrendLabel: String = "Steady",
-    val comfortNote: String = "Pleasant & Mild",
+    val comfortNote: String = "Pleasant",
     val daylightProgressPct: Int = 50,
     val aqiUs: Int,
     val pressureHpa: Int = 1013,
@@ -105,6 +105,7 @@ data class WeatherSnapshot(
     val sunriseTime: String = "06:45",
     val sunsetTime: String = "17:40",
     val moonPhaseLabel: String = "Waxing",
+    val moonAgeDays: Double = 2.0,
     val isDay: Boolean,
     val isGoldenHour: Boolean,
     val isStarGazingPossible: Boolean = false,
@@ -255,7 +256,7 @@ class NotchOverlayService : Service() {
             }
             val notification: Notification = NotificationCompat.Builder(this, channelId)
                 .setContentTitle("Tenzo Weather Island")
-                .setContentText("World city clock, alerts & live GPS active")
+                .setContentText("Real lunar phase, city clock & live GPS active")
                 .setSmallIcon(android.R.drawable.ic_menu_compass)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setOngoing(true)
@@ -358,7 +359,8 @@ class NotchOverlayService : Service() {
                 val golden = checkIsGoldenHour(sunriseIso, sunsetIso)
                 val sunriseShort = sunriseIso.substringAfter("T").take(5)
                 val sunsetShort = sunsetIso.substringAfter("T").take(5)
-                val moonPhase = computeMoonPhaseLabel()
+                val moonAge = computeMoonAgeDays()
+                val moonPhase = moonAgeToLabel(moonAge)
                 val windDir = degreesToCompass(windDirDeg)
                 val precipLabel = classifyPrecipIntensity(precipMm, code)
                 val daylightPct = computeDaylightProgressPct(sunriseIso, sunsetIso)
@@ -524,6 +526,7 @@ class NotchOverlayService : Service() {
                     sunriseTime = sunriseShort,
                     sunsetTime = sunsetShort,
                     moonPhaseLabel = moonPhase,
+                    moonAgeDays = moonAge,
                     isDay = isDay,
                     isGoldenHour = golden && effectiveCloud < 50,
                     isStarGazingPossible = starGazingLive,
@@ -618,20 +621,24 @@ class NotchOverlayService : Service() {
         }
     }
 
-    private fun computeMoonPhaseLabel(): String {
+    private fun computeMoonAgeDays(): Double {
         val synodicDays = 29.53058867
         val knownNewMoonMs = 947182440000L
         val daysSince = ((System.currentTimeMillis() - knownNewMoonMs) / 86_400_000.0) % synodicDays
-        val age = if (daysSince < 0) daysSince + synodicDays else daysSince
+        return if (daysSince < 0) daysSince + synodicDays else daysSince
+    }
+
+    private fun moonAgeToLabel(age: Double): String {
+        val d = age.toInt()
         return when {
-            age < 1.85 -> "New Moon"
-            age < 7.38 -> "Waxing Crescent"
-            age < 9.23 -> "First Quarter"
-            age < 14.77 -> "Waxing Gibbous"
-            age < 16.61 -> "Full Moon"
-            age < 22.15 -> "Waning Gibbous"
-            age < 23.99 -> "Last Quarter"
-            else -> "Waning Crescent"
+            age < 1.85 -> "Day $d • New"
+            age < 7.38 -> "Day $d • Crescent"
+            age < 9.23 -> "Day $d • 1st Qtr"
+            age < 14.77 -> "Day $d • Gibbous"
+            age < 16.61 -> "Day $d • Full"
+            age < 22.15 -> "Day $d • Waning Gib"
+            age < 23.99 -> "Day $d • Last Qtr"
+            else -> "Day $d • Waning"
         }
     }
 
@@ -889,7 +896,8 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         cloudCoverPct = 35,
         sunriseTime = "06:45",
         sunsetTime = "17:40",
-        moonPhaseLabel = "Waxing",
+        moonPhaseLabel = "Day 2 • Crescent",
+        moonAgeDays = 2.0,
         isDay = true,
         isGoldenHour = false,
         isStarGazingPossible = false,
@@ -1028,6 +1036,11 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             snapshot.condition == "sunny" && snapshot.cloudCoverPct >= 22 -> "partly_cloudy"
             else -> snapshot.condition
         }
+    }
+
+    private fun effectiveMoonAgeDays(): Double {
+        val overrideAge = prefs.getFloat("debug_moon_age_override", -1f)
+        return if (overrideAge >= 0f) overrideAge.toDouble() else snapshot.moonAgeDays
     }
 
     private fun isGoldenHourActive(): Boolean {
@@ -1236,8 +1249,8 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             golden -> Color.argb(135, 255, 158, 16)
             cond == "sunny" -> Color.argb(115, 255, 210, 12)
             cond == "partly_cloudy" -> Color.argb(115, 64, 156, 255)
-            cond == "star_gazing" -> Color.argb(135, 26, 40, 96)
-            cond == "night_clear" -> Color.argb(120, 34, 56, 118)
+            cond == "star_gazing" -> Color.argb(145, 32, 52, 118)
+            cond == "night_clear" -> Color.argb(130, 42, 68, 138)
             cond == "clouds" -> Color.argb(115, 118, 136, 162)
             cond == "rain" || cond == "drizzle" -> Color.argb(125, 42, 128, 214)
             cond == "thunder" -> Color.argb(140, 88, 54, 148)
@@ -1334,17 +1347,6 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setShadowLayer(4f, 0f, 1f, Color.BLACK)
         }
-        val condPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = when {
-                heatWave -> Color.parseColor("#FF6961")
-                starGazing -> Color.parseColor("#A5C8FF")
-                golden || cond == "sunny" -> Color.parseColor("#FFD60A")
-                else -> Color.parseColor("#8CE8FF")
-            }
-            textSize = 20.5f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            setShadowLayer(4f, 0f, 1.5f, Color.BLACK)
-        }
         val bigTempPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = if (heatWave) Color.parseColor("#FF9F0A") else Color.WHITE
             textSize = 56f
@@ -1392,16 +1394,23 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         canvas.drawText(formatTemp(snapshot.tempC), w - pad, 76f, bigTempPaint)
 
         val adviceLine = if (snapshot.alertBannerText.isNotEmpty()) snapshot.alertBannerText else "${snapshot.comfortNote} • ${snapshot.smartAdviceText}"
-        val advicePaint = condPaint.apply {
+        val advicePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = if (snapshot.alertBannerText.isNotEmpty()) Color.parseColor("#FF6961") else Color.parseColor("#FFD60A")
             textSize = 18.5f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setShadowLayer(4f, 0f, 1.5f, Color.BLACK)
         }
         canvas.drawText(adviceLine, pad, 100f, advicePaint)
 
         val hlText = "H:${formatTemp(snapshot.highC)} L:${formatTemp(snapshot.lowC)} • Feels ${formatTemp(snapshot.feelsLikeC)} • Dew ${formatTemp(snapshot.dewPointC)}"
         canvas.drawText(hlText, pad, 126f, metaPaint)
 
-        val astroText = "↑ ${snapshot.sunriseTime}  ↓ ${snapshot.sunsetTime} (${snapshot.daylightProgressPct}%) • ${snapshot.moonPhaseLabel}"
+        val moonInfo = if (prefs.getFloat("debug_moon_age_override", -1f) >= 0f) {
+            moonAgeToLabel(effectiveMoonAgeDays())
+        } else {
+            snapshot.moonPhaseLabel
+        }
+        val astroText = "↑ ${snapshot.sunriseTime}  ↓ ${snapshot.sunsetTime} (${snapshot.daylightProgressPct}%) • $moonInfo"
         canvas.drawText(astroText, pad, 150f, metaPaint)
 
         val barLeft = pad
@@ -1622,53 +1631,132 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         }
     }
 
+    /**
+     * Phase-accurate, bright glowing moon with rich maria patches and realistic craters
+     * matching the real moon age (1-day crescent, 2-day crescent, quarter, gibbous, full).
+     */
     private fun drawRealisticMoon(canvas: Canvas, mx: Float, my: Float, radius: Float) {
-        val floatY = my + sin(animPhase * 1.1f) * 1.8f
-        val glowRadius = radius * 2.2f
-        val moonGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val moonAge = effectiveMoonAgeDays().coerceIn(0.0, 29.53)
+        val synodic = 29.53058867
+        val phaseAngle = (moonAge / synodic) * Math.PI * 2.0
+        val illumination = ((1.0 - cos(phaseAngle)) * 0.5).toFloat().coerceIn(0.03f, 1.0f)
+        val isWaxing = moonAge <= synodic * 0.5
+
+        val glowPulse = 1.0f + 0.06f * sin(animPhase * 1.9f)
+        val floatY = my + sin(animPhase * 1.1f) * 1.6f
+        val r = radius * 1.12f
+
+        // Bright multi-layered outer lunar glow
+        val outerGlowRadius = r * (2.55f + illumination * 0.55f) * glowPulse
+        val outerGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = RadialGradient(
                 mx,
                 floatY,
-                glowRadius,
+                outerGlowRadius,
                 intArrayOf(
-                    Color.argb(120, 210, 222, 240),
-                    Color.argb(45, 145, 165, 200),
+                    Color.argb((175 + (illumination * 65).toInt()).coerceIn(0, 245), 240, 248, 255),
+                    Color.argb((105 + (illumination * 45).toInt()).coerceIn(0, 175), 175, 210, 255),
+                    Color.argb(48, 120, 165, 235),
                     Color.TRANSPARENT
                 ),
-                floatArrayOf(0f, 0.55f, 1f),
+                floatArrayOf(0f, 0.34f, 0.68f, 1f),
                 Shader.TileMode.CLAMP
             )
         }
-        canvas.drawCircle(mx, floatY, glowRadius, moonGlow)
+        canvas.drawCircle(mx, floatY, outerGlowRadius, outerGlow)
 
+        canvas.save()
+        val moonClip = Path().apply {
+            addCircle(mx, floatY, r, Path.Direction.CW)
+        }
+        canvas.clipPath(moonClip)
+
+        // Luminous lunar surface gradient
         val discPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = RadialGradient(
-                mx - radius * 0.25f,
-                floatY - radius * 0.25f,
-                radius * 1.15f,
+                mx - r * 0.24f,
+                floatY - r * 0.24f,
+                r * 1.25f,
                 intArrayOf(
-                    Color.parseColor("#E6E8EE"),
-                    Color.parseColor("#C2C5CE"),
-                    Color.parseColor("#9A9EA8")
+                    Color.parseColor("#FFFFFF"),
+                    Color.parseColor("#E6ECF5"),
+                    Color.parseColor("#C5CEDB"),
+                    Color.parseColor("#9AA6B8")
                 ),
-                floatArrayOf(0f, 0.65f, 1f),
+                floatArrayOf(0f, 0.42f, 0.78f, 1f),
                 Shader.TileMode.CLAMP
             )
         }
-        canvas.drawCircle(mx, floatY, radius, discPaint)
+        canvas.drawCircle(mx, floatY, r, discPaint)
 
-        val craterDark = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(145, 118, 122, 132) }
-        val craterMid = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(120, 134, 138, 148) }
-        val craterRim = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(115, 238, 241, 246) }
+        // Realistic dark grey lunar maria (seas)
+        val mariaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(122, 128, 136, 150)
+        }
+        canvas.drawCircle(mx - r * 0.24f, floatY - r * 0.12f, r * 0.30f, mariaPaint)
+        canvas.drawCircle(mx - r * 0.05f, floatY - r * 0.28f, r * 0.22f, mariaPaint)
+        canvas.drawCircle(mx + r * 0.24f, floatY + r * 0.14f, r * 0.26f, mariaPaint)
+        canvas.drawCircle(mx - r * 0.14f, floatY + r * 0.28f, r * 0.21f, mariaPaint)
 
-        canvas.drawCircle(mx - radius * 0.28f, floatY - radius * 0.14f, radius * 0.23f, craterDark)
-        canvas.drawCircle(mx - radius * 0.24f, floatY - radius * 0.17f, radius * 0.24f, craterRim)
-        canvas.drawCircle(mx - radius * 0.28f, floatY - radius * 0.14f, radius * 0.20f, craterDark)
+        // Detailed craters (gadday) with inner shadow and bright sunward rim
+        val craterFloor = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(158, 104, 112, 126) }
+        val craterWall = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(132, 124, 132, 146) }
+        val craterRim = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(165, 255, 255, 255) }
 
-        canvas.drawCircle(mx + radius * 0.22f, floatY + radius * 0.18f, radius * 0.18f, craterMid)
-        canvas.drawCircle(mx + radius * 0.12f, floatY - radius * 0.34f, radius * 0.13f, craterDark)
-        canvas.drawCircle(mx - radius * 0.04f, floatY + radius * 0.32f, radius * 0.12f, craterMid)
-        canvas.drawCircle(mx + radius * 0.34f, floatY - radius * 0.12f, radius * 0.10f, craterDark)
+        val craters = arrayOf(
+            floatArrayOf(-0.34f, -0.18f, 0.21f),
+            floatArrayOf(-0.12f, 0.04f, 0.15f),
+            floatArrayOf(0.18f, -0.26f, 0.17f),
+            floatArrayOf(0.28f, 0.18f, 0.19f),
+            floatArrayOf(-0.04f, 0.34f, 0.14f),
+            floatArrayOf(0.36f, -0.06f, 0.11f),
+            floatArrayOf(-0.28f, 0.22f, 0.12f),
+            floatArrayOf(0.05f, -0.06f, 0.09f)
+        )
+        craters.forEach { c ->
+            val cx = mx + r * c[0]
+            val cy = floatY + r * c[1]
+            val cr = r * c[2]
+            canvas.drawCircle(cx + cr * 0.14f, cy + cr * 0.12f, cr * 1.06f, craterRim)
+            canvas.drawCircle(cx, cy, cr, craterWall)
+            canvas.drawCircle(cx - cr * 0.10f, cy - cr * 0.08f, cr * 0.78f, craterFloor)
+        }
+
+        // Phase shadow overlay so 1-day, 2-day, quarter, gibbous & full match real moon age
+        if (illumination < 0.96f) {
+            val shadowAmount = (1.0f - illumination).coerceIn(0.0f, 1.0f)
+            val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(214, 14, 20, 34)
+                style = Paint.Style.FILL
+            }
+            if (isWaxing) {
+                // Darken left side, keep right crescent/lit side bright
+                val litWidth = r * 2.0f * illumination
+                val darkRightEdge = (mx + r) - litWidth
+                canvas.drawRect(mx - r - 2f, floatY - r - 2f, darkRightEdge, floatY + r + 2f, shadowPaint)
+            } else {
+                // Darken right side, keep left waning side bright
+                val litWidth = r * 2.0f * illumination
+                val darkLeftEdge = (mx - r) + litWidth
+                canvas.drawRect(darkLeftEdge, floatY - r - 2f, mx + r + 2f, floatY + r + 2f, shadowPaint)
+            }
+            // Soft terminator blend
+            val terminatorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb((95 * shadowAmount).toInt().coerceIn(20, 120), 28, 38, 58)
+            }
+            val termX = if (isWaxing) (mx + r) - (r * 2.0f * illumination) else (mx - r) + (r * 2.0f * illumination)
+            canvas.drawCircle(termX, floatY, r * 0.42f, terminatorPaint)
+        }
+
+        canvas.restore()
+
+        // Crisp luminous rim around the visible moon
+        val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb((130 + (illumination * 105).toInt()).coerceIn(90, 240), 235, 245, 255)
+            style = Paint.Style.STROKE
+            strokeWidth = 1.5f
+        }
+        canvas.drawCircle(mx, floatY, r, rimPaint)
     }
 
     private fun drawFlowingWind(canvas: Canvas, rect: RectF) {
@@ -2077,7 +2165,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
 
         if (cond == "star_gazing" || starGazing) {
             drawStarFieldAndMeteor(canvas, rect, includeShootingStar = true)
-            drawRealisticMoon(canvas, leftZoneX, midY, rect.height() * 0.25f)
+            drawRealisticMoon(canvas, leftZoneX, midY, rect.height() * 0.26f)
             return
         }
 
@@ -2095,7 +2183,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             }
             "night_clear" -> {
                 drawStarFieldAndMeteor(canvas, rect, includeShootingStar = false)
-                drawRealisticMoon(canvas, leftZoneX, midY, rect.height() * 0.25f)
+                drawRealisticMoon(canvas, leftZoneX, midY, rect.height() * 0.26f)
             }
             "clouds" -> {
                 naturalClouds.forEach { c ->
