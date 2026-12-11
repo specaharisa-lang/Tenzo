@@ -8,11 +8,13 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -27,14 +29,24 @@ import android.location.Geocoder
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.os.Looper
+import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
+import android.telephony.PhoneStateListener
+import android.telephony.TelephonyCallback
+import android.telephony.TelephonyManager
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -89,6 +101,21 @@ data class BatteryTelemetry(
     val isCharging: Boolean = false
 )
 
+data class MediaState(
+    val active: Boolean = false,
+    val isPlaying: Boolean = false,
+    val title: String = "",
+    val artist: String = ""
+)
+
+data class PeekAlert(
+    val packageName: String,
+    val appLabel: String,
+    val title: String,
+    val text: String,
+    val expiresAtMs: Long
+)
+
 class NotchOverlayService : Service() {
 
     private var windowManager: WindowManager? = null
@@ -96,6 +123,15 @@ class NotchOverlayService : Service() {
     private var windowParams: WindowManager.LayoutParams? = null
     private val scope = CoroutineScope(Dispatchers.Main + Job())
     private var isReceiverRegistered = false
+    private var callStartTimeMs: Long? = null
+    private var activeCallState: Int = TelephonyManager.CALL_STATE_IDLE
+
+    @Suppress("DEPRECATION")
+    private val legacyPhoneListener = object : PhoneStateListener() {
+        override fun onCallStateChanged(state: Int, phoneNumber: String?) {
+            handleCallStateChange(state)
+        }
+    }
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -118,19 +154,73 @@ class NotchOverlayService : Service() {
                             BatteryTelemetry(percentage = pct, isCharging = charging)
                         )
                     }
+                    Intent.ACTION_SCREEN_OFF -> {
+                        val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+                        if (prefs.getBoolean("pause_when_screen_off", true)) {
+                            overlayView?.setScreenActive(false)
+                        }
+                    }
+                    Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                        overlayView?.setScreenActive(true)
+                    }
+                    Intent.ACTION_CONFIGURATION_CHANGED -> {
+                        updateWindowVisibilityAndPosition()
+                    }
+                    "com.tenzo.notch.PEEK_NOTIFICATION" -> {
+                        val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+                        if (prefs.getBoolean("smart_peek_enabled", true)) {
+                            val pkg = intent.getStringExtra("pkg") ?: ""
+                            if (isPackageAllowedForPeek(pkg, prefs.getString("peek_allowed_apps", "") ?: "")) {
+                                val appLabel = intent.getStringExtra("app_label") ?: "Alert"
+                                val title = intent.getStringExtra("title") ?: ""
+                                val text = intent.getStringExtra("text") ?: ""
+                                overlayView?.showPeekAlert(
+                                    PeekAlert(
+                                        packageName = pkg,
+                                        appLabel = appLabel,
+                                        title = title,
+                                        text = text,
+                                        expiresAtMs = System.currentTimeMillis() + 5000L
+                                    )
+                                )
+                            }
+                        }
+                    }
                     "com.tenzo.notch.REFRESH_WEATHER" -> {
-                        updateWindowPosition()
+                        updateWindowVisibilityAndPosition()
                         overlayView?.loadPrefsAndUpdate()
                         fetchLiveGpsWeather()
                     }
                     else -> {
-                        updateWindowPosition()
+                        updateWindowVisibilityAndPosition()
                         overlayView?.loadPrefsAndUpdate()
                     }
                 }
             } catch (_: Exception) {
             }
         }
+    }
+
+    private fun isPackageAllowedForPeek(pkg: String, rawFilter: String): Boolean {
+        val trimmed = rawFilter.trim()
+        if (trimmed.isEmpty()) return true
+        val tokens = trimmed.split(",").map { it.trim().lowercase(Locale.US) }.filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return true
+        val lowerPkg = pkg.lowercase(Locale.US)
+        return tokens.any { lowerPkg.contains(it) }
+    }
+
+    private fun handleCallStateChange(state: Int) {
+        activeCallState = state
+        when (state) {
+            TelephonyManager.CALL_STATE_OFFHOOK -> {
+                if (callStartTimeMs == null) callStartTimeMs = System.currentTimeMillis()
+            }
+            TelephonyManager.CALL_STATE_IDLE -> {
+                callStartTimeMs = null
+            }
+        }
+        overlayView?.updateCallState(activeCallState, callStartTimeMs)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -144,7 +234,12 @@ class NotchOverlayService : Service() {
             val filter = IntentFilter().apply {
                 addAction("com.tenzo.notch.UPDATE_CONFIG")
                 addAction("com.tenzo.notch.REFRESH_WEATHER")
+                addAction("com.tenzo.notch.PEEK_NOTIFICATION")
                 addAction(Intent.ACTION_BATTERY_CHANGED)
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+                addAction(Intent.ACTION_CONFIGURATION_CHANGED)
             }
             ContextCompat.registerReceiver(
                 this,
@@ -161,6 +256,8 @@ class NotchOverlayService : Service() {
             if (initialBattery != null) {
                 receiver.onReceive(this, initialBattery)
             }
+
+            registerPhoneCallTracker()
 
             val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -190,13 +287,34 @@ class NotchOverlayService : Service() {
             windowParams = params
 
             windowManager?.addView(view, params)
-            startWeatherEngine()
+            updateWindowVisibilityAndPosition()
+            startWeatherAndLiveLoops()
         } catch (_: Exception) {
             stopSelf()
         }
     }
 
-    private fun updateWindowPosition() {
+    private fun registerPhoneCallTracker() {
+        try {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+                return
+            }
+            val tm = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                tm.registerTelephonyCallback(mainExecutor, object : TelephonyCallback(), TelephonyCallback.CallStateListener {
+                    override fun onCallStateChanged(state: Int) {
+                        handleCallStateChange(state)
+                    }
+                })
+            } else {
+                @Suppress("DEPRECATION")
+                tm.listen(legacyPhoneListener, PhoneStateListener.LISTEN_CALL_STATE)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun updateWindowVisibilityAndPosition() {
         val wm = windowManager ?: return
         val view = overlayView ?: return
         val params = windowParams ?: return
@@ -205,6 +323,11 @@ class NotchOverlayService : Service() {
             val density = resources.displayMetrics.density
             params.x = (prefs.getInt("notch_offset_x", 0) * density).toInt()
             params.y = (prefs.getInt("notch_top_margin", 8) * density).toInt()
+
+            val hideLandscape = prefs.getBoolean("hide_in_landscape", true)
+            val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            view.visibility = if (hideLandscape && isLandscape) View.GONE else View.VISIBLE
+
             if (view.isAttachedToWindow) {
                 wm.updateViewLayout(view, params)
             }
@@ -226,7 +349,7 @@ class NotchOverlayService : Service() {
             }
             val notification: Notification = NotificationCompat.Builder(this, channelId)
                 .setContentTitle("Tenzo Weather Island")
-                .setContentText("Clear weather, battery care & live GPS active")
+                .setContentText("Media, call/timer, smart peek, weather & battery care active")
                 .setSmallIcon(android.R.drawable.ic_menu_compass)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setOngoing(true)
@@ -241,12 +364,63 @@ class NotchOverlayService : Service() {
         }
     }
 
-    private fun startWeatherEngine() {
+    private fun startWeatherAndLiveLoops() {
         scope.launch {
             while (isActive) {
                 fetchLiveGpsWeather()
                 delay(600_000)
             }
+        }
+        scope.launch {
+            while (isActive) {
+                pollActiveMediaSession()
+                overlayView?.tickLiveActivity()
+                delay(1500)
+            }
+        }
+    }
+
+    private fun pollActiveMediaSession() {
+        val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("media_pill_enabled", true)) {
+            overlayView?.applyMediaState(MediaState(active = false))
+            return
+        }
+        try {
+            val msm = getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: return
+            val comp = ComponentName(this, NotchNotificationListenerService::class.java)
+            val controllers: List<MediaController> = msm.getActiveSessions(comp)
+            val chosen = controllers.firstOrNull { ctrl ->
+                val state = ctrl.playbackState?.state
+                state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_PAUSED || state == PlaybackState.STATE_BUFFERING
+            } ?: controllers.firstOrNull()
+
+            if (chosen == null) {
+                overlayView?.applyMediaState(MediaState(active = false))
+                return
+            }
+
+            val meta = chosen.metadata
+            val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)
+                ?: meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
+                ?: chosen.packageName.substringAfterLast(".")
+            val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+                ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+                ?: ""
+            val isPlaying = chosen.playbackState?.state == PlaybackState.STATE_PLAYING
+
+            overlayView?.applyMediaState(
+                MediaState(
+                    active = true,
+                    isPlaying = isPlaying,
+                    title = title,
+                    artist = artist
+                ),
+                controller = chosen
+            )
+        } catch (_: SecurityException) {
+            overlayView?.applyMediaState(MediaState(active = false))
+        } catch (_: Exception) {
         }
     }
 
@@ -505,6 +679,12 @@ class NotchOverlayService : Service() {
             }
             isReceiverRegistered = false
         }
+        try {
+            val tm = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+            @Suppress("DEPRECATION")
+            tm?.listen(legacyPhoneListener, PhoneStateListener.LISTEN_NONE)
+        } catch (_: Exception) {
+        }
         scope.cancel()
         overlayView?.stopAnimator()
         overlayView?.let { v ->
@@ -516,6 +696,36 @@ class NotchOverlayService : Service() {
             }
         }
         overlayView = null
+    }
+}
+
+class NotchNotificationListenerService : NotificationListenerService() {
+    override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        try {
+            val item = sbn ?: return
+            if (item.packageName == packageName) return
+            val extras = item.notification?.extras ?: return
+            val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim() ?: ""
+            val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim() ?: ""
+            if (title.isEmpty() && text.isEmpty()) return
+
+            val appLabel = try {
+                val info = packageManager.getApplicationInfo(item.packageName, 0)
+                packageManager.getApplicationLabel(info).toString()
+            } catch (_: Exception) {
+                item.packageName.substringAfterLast(".")
+            }
+
+            sendBroadcast(
+                Intent("com.tenzo.notch.PEEK_NOTIFICATION")
+                    .setPackage(packageName)
+                    .putExtra("pkg", item.packageName)
+                    .putExtra("app_label", appLabel)
+                    .putExtra("title", title)
+                    .putExtra("text", text)
+            )
+        } catch (_: Exception) {
+        }
     }
 }
 
@@ -544,16 +754,30 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
     private var notchWidth = 580f
     private var notchHeight = 114f
     private var isExpanded = false
+    private var isScreenActive = true
     private var statusNote: String? = null
     private var frameAnimator: ValueAnimator? = null
     private var battery = BatteryTelemetry()
+    private var mediaState = MediaState()
+    private var activeMediaController: MediaController? = null
+    private var peekAlert: PeekAlert? = null
+    private var callState: Int = TelephonyManager.CALL_STATE_IDLE
+    private var callStartMs: Long? = null
+
+    private var downRawX = 0f
+    private var downRawY = 0f
+    private val touchSlopPx = ViewConfiguration.get(context).scaledTouchSlop.coerceAtLeast(24)
+
+    private var prevBtnRect = RectF()
+    private var playBtnRect = RectF()
+    private var nextBtnRect = RectF()
 
     private val clearSurfacePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(65, 16, 22, 32)
         style = Paint.Style.FILL
     }
     private val expandedClearCardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(185, 14, 19, 28)
+        color = Color.argb(195, 14, 19, 28)
         style = Paint.Style.FILL
     }
     private val earpieceSlotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -618,11 +842,16 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
     init {
         initWindRibbons()
         loadPrefsAndUpdate()
+        startAnimatorLoop()
+    }
+
+    private fun startAnimatorLoop() {
+        if (frameAnimator != null) return
         frameAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 16
             repeatCount = ValueAnimator.INFINITE
             addUpdateListener {
-                if (!isAttachedToWindow) return@addUpdateListener
+                if (!isAttachedToWindow || !isScreenActive) return@addUpdateListener
                 animPhase += 0.016f
                 if (animPhase > 628f) animPhase = 0f
                 updateCloudsMotion()
@@ -634,9 +863,59 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         }
     }
 
+    fun setScreenActive(active: Boolean) {
+        isScreenActive = active
+        if (!active) {
+            frameAnimator?.pause()
+        } else {
+            if (frameAnimator == null) {
+                startAnimatorLoop()
+            } else if (frameAnimator?.isPaused == true) {
+                frameAnimator?.resume()
+            }
+            invalidate()
+        }
+    }
+
     fun stopAnimator() {
         frameAnimator?.cancel()
         frameAnimator = null
+    }
+
+    fun applyMediaState(state: MediaState, controller: MediaController? = null) {
+        mediaState = state
+        activeMediaController = if (state.active) controller else null
+        invalidate()
+    }
+
+    fun updateCallState(state: Int, startMs: Long?) {
+        callState = state
+        callStartMs = startMs
+        invalidate()
+    }
+
+    fun showPeekAlert(alert: PeekAlert) {
+        peekAlert = alert
+        invalidate()
+    }
+
+    fun tickLiveActivity() {
+        val now = System.currentTimeMillis()
+        val currentPeek = peekAlert
+        if (currentPeek != null && now > currentPeek.expiresAtMs) {
+            peekAlert = null
+        }
+        if (callState == TelephonyManager.CALL_STATE_OFFHOOK || currentPeek != null) {
+            invalidate()
+        }
+    }
+
+    private fun formatCallDuration(): String {
+        val start = callStartMs ?: return "In Call"
+        val elapsedSec = ((System.currentTimeMillis() - start) / 1000L).coerceAtLeast(0L)
+        val mins = elapsedSec / 60L
+        val secs = elapsedSec % 60L
+        return String.format(Locale.US, "%02d:%02d", mins, secs)
     }
 
     private fun initWindRibbons() {
@@ -679,6 +958,9 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         notchStyle = prefs.getInt("notch_style", 0)
         notchWidth = (prefs.getInt("notch_width", 225).coerceIn(130, 340)) * density
         notchHeight = (prefs.getInt("notch_height", 44).coerceIn(30, 72)) * density
+        if (!prefs.getBoolean("smart_peek_enabled", true)) {
+            peekAlert = null
+        }
         particles.clear()
         rebuildCloudDeck(activeWeatherCondition())
         requestLayout()
@@ -764,19 +1046,62 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val density = resources.displayMetrics.density
-        val w = (if (isExpanded) maxOf(notchWidth * 1.72f, 356f * density) else notchWidth).toInt().coerceAtLeast(120)
-        val h = (if (isExpanded) maxOf(notchHeight * 5.1f, 218f * density) else notchHeight).toInt().coerceAtLeast(48)
+        val hasPeek = peekAlert != null && prefs.getBoolean("smart_peek_enabled", true)
+        val w = (if (isExpanded || hasPeek) maxOf(notchWidth * 1.78f, 366f * density) else notchWidth)
+            .toInt()
+            .coerceAtLeast(120)
+        val h = (if (isExpanded) maxOf(notchHeight * 5.6f, 242f * density) else if (hasPeek) maxOf(notchHeight * 1.85f, 84f * density) else notchHeight)
+            .toInt()
+            .coerceAtLeast(48)
         setMeasuredDimension(w, h)
     }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (event.action == MotionEvent.ACTION_DOWN) {
-            isExpanded = !isExpanded
-            particles.clear()
-            requestLayout()
-            invalidate()
-            return true
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downRawX = event.rawX
+                downRawY = event.rawY
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                val dx = abs(event.rawX - downRawX)
+                val dy = abs(event.rawY - downRawY)
+                if (dx <= touchSlopPx && dy <= touchSlopPx) {
+                    if (isExpanded && mediaState.active) {
+                        val tx = event.x
+                        val ty = event.y
+                        val tc = activeMediaController?.transportControls
+                        if (tc != null) {
+                            when {
+                                prevBtnRect.contains(tx, ty) -> {
+                                    tc.skipToPrevious()
+                                    return true
+                                }
+                                playBtnRect.contains(tx, ty) -> {
+                                    if (mediaState.isPlaying) tc.pause() else tc.play()
+                                    return true
+                                }
+                                nextBtnRect.contains(tx, ty) -> {
+                                    tc.skipToNext()
+                                    return true
+                                }
+                            }
+                        }
+                    }
+                    if (peekAlert != null) {
+                        peekAlert = null
+                        requestLayout()
+                        invalidate()
+                        return true
+                    }
+                    isExpanded = !isExpanded
+                    particles.clear()
+                    requestLayout()
+                    invalidate()
+                }
+                return true
+            }
         }
         return super.onTouchEvent(event)
     }
@@ -864,10 +1189,41 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             }
         }
 
-        if (isExpanded) {
+        val currentPeek = peekAlert
+        if (!isExpanded && currentPeek != null && prefs.getBoolean("smart_peek_enabled", true)) {
+            drawSmartPeekBanner(canvas, w, h, currentPeek)
+        } else if (isExpanded) {
             drawFullIosWeatherCard(canvas, w, h)
         } else {
             drawBoldAlignedReadout(canvas, w, h)
+        }
+    }
+
+    private fun drawSmartPeekBanner(canvas: Canvas, w: Float, h: Float, alert: PeekAlert) {
+        val pad = 26f
+        val appPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#64D2FF")
+            textSize = 20f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setShadowLayer(4f, 0f, 1f, Color.BLACK)
+        }
+        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 23f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setShadowLayer(4f, 0f, 1f, Color.BLACK)
+        }
+        val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#E5E5EA")
+            textSize = 19f
+            setShadowLayer(3f, 0f, 1f, Color.BLACK)
+        }
+
+        canvas.drawText(alert.appLabel.take(24), pad, h * 0.34f, appPaint)
+        val headerText = if (alert.title.isNotEmpty()) alert.title.take(36) else alert.text.take(36)
+        canvas.drawText(headerText, pad, h * 0.63f, titlePaint)
+        if (alert.title.isNotEmpty() && alert.text.isNotEmpty()) {
+            canvas.drawText(alert.text.take(46), pad, h * 0.87f, bodyPaint)
         }
     }
 
@@ -934,27 +1290,41 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             else -> RectF(0f, 0f, w, h)
         }
 
-        val fontSize = (pillRect.height() * 0.48f).coerceIn(28f, 44f)
+        val fontSize = (pillRect.height() * 0.44f).coerceIn(24f, 40f)
         tempPaint.textSize = fontSize
-        badgePaint.textSize = fontSize * 0.90f
+        badgePaint.textSize = fontSize * 0.84f
+
+        val liveActivityOn = prefs.getBoolean("live_activity_enabled", true)
+        val mediaPillOn = prefs.getBoolean("media_pill_enabled", true)
+
+        val leftLabel = if (mediaPillOn && mediaState.active && mediaState.title.isNotEmpty()) {
+            val icon = if (mediaState.isPlaying) "▶ " else "❚❚ "
+            icon + mediaState.title.take(12)
+        } else {
+            formatTemp(snapshot.tempC)
+        }
+
+        val rightText = when {
+            liveActivityOn && callState == TelephonyManager.CALL_STATE_OFFHOOK -> formatCallDuration()
+            liveActivityOn && callState == TelephonyManager.CALL_STATE_RINGING -> "CALL"
+            battery.isCharging -> "${battery.percentage}%⚡"
+            battery.percentage <= 20 -> "${battery.percentage}% LOW"
+            else -> "${battery.percentage}%"
+        }
+
         badgePaint.color = when {
+            liveActivityOn && callState != TelephonyManager.CALL_STATE_IDLE -> Color.parseColor("#30D158")
             battery.isCharging -> Color.parseColor("#32D74B")
             battery.percentage <= 20 -> Color.parseColor("#FF453A")
             else -> Color.parseColor("#F2F2F7")
         }
 
-        val padX = (pillRect.width() * 0.06f).coerceIn(14f, 28f)
+        val padX = (pillRect.width() * 0.055f).coerceIn(14f, 28f)
         val fm = tempPaint.fontMetrics
         val baselineY = pillRect.centerY() - (fm.ascent + fm.descent) / 2f
 
-        canvas.drawText(formatTemp(snapshot.tempC), pillRect.left + padX, baselineY, tempPaint)
-
-        val badgeText = when {
-            battery.isCharging -> "${battery.percentage}%⚡"
-            battery.percentage <= 20 -> "${battery.percentage}% LOW"
-            else -> "${battery.percentage}%"
-        }
-        canvas.drawText(badgeText, pillRect.right - padX, baselineY, badgePaint)
+        canvas.drawText(leftLabel, pillRect.left + padX, baselineY, tempPaint)
+        canvas.drawText(rightText, pillRect.right - padX, baselineY, badgePaint)
     }
 
     private fun drawFullIosWeatherCard(canvas: Canvas, w: Float, h: Float) {
@@ -963,26 +1333,26 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
 
         val cityPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = 34f
+            textSize = 32f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setShadowLayer(5f, 0f, 1.5f, Color.BLACK)
         }
         val condPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = if (golden || cond == "sunny") Color.parseColor("#FFD60A") else Color.parseColor("#8CE8FF")
-            textSize = 25f
+            textSize = 23f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setShadowLayer(4f, 0f, 1.5f, Color.BLACK)
         }
         val bigTempPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = 62f
+            textSize = 58f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textAlign = Paint.Align.RIGHT
             setShadowLayer(5f, 0f, 2f, Color.BLACK)
         }
         val metaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#F2F2F7")
-            textSize = 20.5f
+            textSize = 19.5f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setShadowLayer(3f, 0f, 1f, Color.BLACK)
         }
@@ -993,18 +1363,33 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         }
         val battPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = battColor
-            textSize = 21f
+            textSize = 19.5f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setShadowLayer(3f, 0f, 1f, Color.BLACK)
+        }
+        val mediaTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#64D2FF")
+            textSize = 19.5f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setShadowLayer(3f, 0f, 1f, Color.BLACK)
+        }
+        val ctrlBtnPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 19f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        val ctrlBoxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(95, 255, 255, 255)
         }
         val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.argb(110, 255, 255, 255)
             strokeWidth = 2f
         }
 
-        val pad = 34f
+        val pad = 32f
         val titleLabel = statusNote ?: snapshot.areaAndCity
-        canvas.drawText(titleLabel, pad, 56f, cityPaint)
+        canvas.drawText(titleLabel, pad, 52f, cityPaint)
         val prettyCond = when (cond) {
             "golden_hour" -> "Golden Hour"
             "partly_cloudy" -> "Partly Cloudy"
@@ -1013,23 +1398,57 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             else -> cond.replaceFirstChar { it.uppercase() }
         }
         val statusLine = if (golden && cond == "sunny") "Golden Hour • $prettyCond" else prettyCond
-        canvas.drawText(statusLine, pad, 90f, condPaint)
-        canvas.drawText(formatTemp(snapshot.tempC), w - pad, 82f, bigTempPaint)
+        canvas.drawText(statusLine, pad, 82f, condPaint)
+        canvas.drawText(formatTemp(snapshot.tempC), w - pad, 76f, bigTempPaint)
 
         val hlText = "H:${formatTemp(snapshot.highC)}  L:${formatTemp(snapshot.lowC)}  •  Feels ${formatTemp(snapshot.feelsLikeC)}  •  Rain ${snapshot.precipChance}%"
-        canvas.drawText(hlText, pad, 124f, metaPaint)
+        canvas.drawText(hlText, pad, 112f, metaPaint)
 
         val envText = "AQI ${snapshot.aqiUs}  •  Hum ${snapshot.humidity}%  •  Wind ${snapshot.windKmh.toInt()} km/h  •  UV ${snapshot.uvIndex.toInt()}"
-        canvas.drawText(envText, pad, 152f, metaPaint)
+        canvas.drawText(envText, pad, 138f, metaPaint)
 
         val limit80 = prefs.getBoolean("charge_limit_80", false)
         val optOn = prefs.getBoolean("optimized_battery_charging", true)
-        val modeLabel = if (limit80) "80% Charge Limit" else if (optOn) "Optimized Charging" else "Standard Charge"
-        val chargeStateLabel = if (battery.isCharging) "Charging" else if (battery.percentage <= 20) "Low Battery" else "Normal"
-        val battLine = "Battery ${battery.percentage}% ($chargeStateLabel)  •  iPhone Care: $modeLabel"
-        canvas.drawText(battLine, pad, 179f, battPaint)
+        val modeLabel = if (limit80) "80% Limit" else if (optOn) "Optimized" else "Standard"
+        val activityTag = if (callState == TelephonyManager.CALL_STATE_OFFHOOK) " • Call ${formatCallDuration()}" else ""
+        val battLine = "Bat ${battery.percentage}% • $modeLabel$activityTag"
+        canvas.drawText(battLine, pad, 164f, battPaint)
 
-        val divY = 196f
+        var divY = 180f
+        if (prefs.getBoolean("media_pill_enabled", true) && mediaState.active) {
+            val nowPlaying = if (mediaState.artist.isNotEmpty()) {
+                "${mediaState.title} — ${mediaState.artist}"
+            } else {
+                mediaState.title
+            }
+            canvas.drawText("♪ ${nowPlaying.take(28)}", pad, 192f, mediaTextPaint)
+
+            val btnW = 52f
+            val btnH = 28f
+            val btnTop = 172f
+            val nextLeft = w - pad - btnW
+            val playLeft = nextLeft - btnW - 8f
+            val prevLeft = playLeft - btnW - 8f
+
+            prevBtnRect.set(prevLeft, btnTop, prevLeft + btnW, btnTop + btnH)
+            playBtnRect.set(playLeft, btnTop, playLeft + btnW, btnTop + btnH)
+            nextBtnRect.set(nextLeft, btnTop, nextLeft + btnW, btnTop + btnH)
+
+            canvas.drawRoundRect(prevBtnRect, 10f, 10f, ctrlBoxPaint)
+            canvas.drawRoundRect(playBtnRect, 10f, 10f, ctrlBoxPaint)
+            canvas.drawRoundRect(nextBtnRect, 10f, 10f, ctrlBoxPaint)
+
+            canvas.drawText("⏮", prevBtnRect.centerX(), prevBtnRect.centerY() + 6f, ctrlBtnPaint)
+            canvas.drawText(if (mediaState.isPlaying) "⏸" else "▶", playBtnRect.centerX(), playBtnRect.centerY() + 6f, ctrlBtnPaint)
+            canvas.drawText("⏭", nextBtnRect.centerX(), nextBtnRect.centerY() + 6f, ctrlBtnPaint)
+
+            divY = 208f
+        } else {
+            prevBtnRect.setEmpty()
+            playBtnRect.setEmpty()
+            nextBtnRect.setEmpty()
+        }
+
         canvas.drawLine(pad, divY, w - pad, divY, dividerPaint)
 
         val slots = snapshot.hourly
@@ -1037,25 +1456,25 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             val colWidth = (w - pad * 2f) / slots.size
             val hrPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.parseColor("#E5E5EA")
-                textSize = 20.5f
+                textSize = 19.5f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 textAlign = Paint.Align.CENTER
             }
             val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                textSize = 18.5f
+                textSize = 18f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 textAlign = Paint.Align.CENTER
             }
             val slotTempPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.WHITE
-                textSize = 24.5f
+                textSize = 23f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 textAlign = Paint.Align.CENTER
             }
 
             slots.forEachIndexed { idx, slot ->
                 val cx = pad + colWidth * idx + (colWidth / 2f)
-                canvas.drawText(slot.hourLabel, cx, divY + 32f, hrPaint)
+                canvas.drawText(slot.hourLabel, cx, divY + 28f, hrPaint)
                 val shortCond = when (slot.condition) {
                     "sunny" -> "SUN"
                     "partly_cloudy" -> "PCLD"
@@ -1071,8 +1490,8 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                     "night_clear" -> Color.parseColor("#D896FF")
                     else -> Color.parseColor("#64D2FF")
                 }
-                canvas.drawText(shortCond, cx, divY + 60f, iconPaint)
-                canvas.drawText(formatTemp(slot.tempC), cx, divY + 90f, slotTempPaint)
+                canvas.drawText(shortCond, cx, divY + 54f, iconPaint)
+                canvas.drawText(formatTemp(slot.tempC), cx, divY + 80f, slotTempPaint)
             }
         }
     }
