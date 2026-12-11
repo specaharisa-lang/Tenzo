@@ -93,7 +93,7 @@ class MainActivity : AppCompatActivity() {
             mainLayout.addView(titleView)
 
             val subtitleView = TextView(this).apply {
-                text = "Vivid Weather • Real Clouds • Star Gazing • Heat & Dew Alerts"
+                text = "Pro Weather • Sun/Moon Cycle • Star Gazing • Heat & Alerts"
                 textSize = 13f
                 setTextColor(Color.parseColor("#8E8E93"))
                 setPadding(4, 0, 0, 26)
@@ -116,7 +116,7 @@ class MainActivity : AppCompatActivity() {
                 paint.isFakeBoldText = true
             }
             val switchHint = TextView(this).apply {
-                text = "Tap notch for forecast, AQI, pressure, dew & alerts"
+                text = "Tap notch for forecast, sun/moon times, AQI & alerts"
                 textSize = 12f
                 setTextColor(Color.parseColor("#8E8E93"))
             }
