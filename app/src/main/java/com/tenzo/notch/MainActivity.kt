@@ -84,7 +84,7 @@ class MainActivity : AppCompatActivity() {
             setContentView(rootScrollView)
 
             val headerBadge = TextView(this).apply {
-                text = "TENZO OS • BUILD 11"
+                text = "TENZO OS • BUILD 12"
                 textSize = 11f
                 setTextColor(Color.parseColor("#30D158"))
                 paint.isFakeBoldText = true
@@ -102,7 +102,7 @@ class MainActivity : AppCompatActivity() {
             mainLayout.addView(titleView)
 
             val subtitleView = TextView(this).apply {
-                text = "Saved Cities • City Clock • 3-Day Forecast • Alerts • Mist & Fog"
+                text = "Phase-Accurate Moon • Bright Lunar Glow • Saved Cities • Mist & Fog"
                 textSize = 12.5f
                 setTextColor(Color.parseColor("#8E8E93"))
                 setPadding(4, 0, 0, 26)
@@ -176,6 +176,7 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener {
                     prefs.edit()
                         .putString("forced_weather", "")
+                        .putFloat("debug_moon_age_override", -1f)
                         .putBoolean("use_custom_location", false)
                         .apply()
                     ensureLocationPermission()
@@ -520,7 +521,7 @@ class MainActivity : AppCompatActivity() {
 
             mainLayout.addView(dimCard)
 
-            mainLayout.addView(createSectionHeader("TEST WEATHER CONDITIONS"))
+            mainLayout.addView(createSectionHeader("TEST WEATHER & MOON PHASES"))
             val weatherCard = createIosCard()
             val weatherGrid = GridLayout(this).apply {
                 columnCount = 3
@@ -529,32 +530,29 @@ class MainActivity : AppCompatActivity() {
             val weathers = arrayOf(
                 "Live GPS", "Sunny", "Partly Cloudy",
                 "Golden Hour", "Night Clear", "Star Gazing",
-                "Clouds", "Rain", "Thunder",
-                "Snow", "Drizzle", "Hail",
-                "Fog", "Mist", "Windy",
-                "Dust", "Heat Wave", "World City"
+                "1-Day Moon", "Full Moon", "Clouds",
+                "Rain", "Thunder", "Snow",
+                "Drizzle", "Hail", "Fog",
+                "Mist", "Windy", "Dust"
             )
             weathers.forEach { weatherType ->
                 val isLiveBtn = weatherType == "Live GPS"
-                val isCityBtn = weatherType == "World City"
                 val isGoldenBtn = weatherType == "Golden Hour"
                 val isSunnyBtn = weatherType == "Sunny"
                 val isStarBtn = weatherType == "Star Gazing"
-                val isHeatBtn = weatherType == "Heat Wave"
+                val isMoonBtn = weatherType == "1-Day Moon" || weatherType == "Full Moon"
                 val bgHex = when {
                     isLiveBtn -> "#0A84FF"
-                    isCityBtn -> "#174A2C"
+                    isMoonBtn -> "#1D2B53"
                     isGoldenBtn -> "#5C3D06"
                     isSunnyBtn -> "#4D3B00"
                     isStarBtn -> "#1E2248"
-                    isHeatBtn -> "#5A1A14"
                     else -> "#2C2C2E"
                 }
                 val txtColor = when {
-                    isCityBtn -> Color.parseColor("#30D158")
+                    isMoonBtn -> Color.parseColor("#E6EEFF")
                     isGoldenBtn || isSunnyBtn -> Color.parseColor("#FFD60A")
                     isStarBtn -> Color.parseColor("#A5C8FF")
-                    isHeatBtn -> Color.parseColor("#FF6961")
                     else -> Color.WHITE
                 }
                 val btn = Button(this).apply {
@@ -564,28 +562,43 @@ class MainActivity : AppCompatActivity() {
                     setTextColor(txtColor)
                     background = createPillDrawable(bgHex, 18f)
                     setOnClickListener {
-                        if (isCityBtn) {
-                            showWorldCityWeatherDialog(prefs)
-                        } else if (isLiveBtn) {
+                        if (isLiveBtn) {
                             prefs.edit()
                                 .putString("forced_weather", "")
+                                .putFloat("debug_moon_age_override", -1f)
                                 .putBoolean("use_custom_location", false)
                                 .apply()
                             ensureLocationPermission()
                             locationStatusText?.text = buildLocationLabel(prefs)
                             rebuildSavedCitiesChips(prefs)
                             broadcastRefreshWeather()
-                            Toast.makeText(this@MainActivity, "Live GPS Weather Active", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(this@MainActivity, "Live GPS Weather & Real Moon Active", Toast.LENGTH_SHORT).show()
+                        } else if (weatherType == "1-Day Moon") {
+                            prefs.edit()
+                                .putString("forced_weather", "night_clear")
+                                .putFloat("debug_moon_age_override", 1.2f)
+                                .apply()
+                            broadcastUpdate()
+                            Toast.makeText(this@MainActivity, "Preview: 1-Day Crescent Moon", Toast.LENGTH_SHORT).show()
+                        } else if (weatherType == "Full Moon") {
+                            prefs.edit()
+                                .putString("forced_weather", "night_clear")
+                                .putFloat("debug_moon_age_override", 14.8f)
+                                .apply()
+                            broadcastUpdate()
+                            Toast.makeText(this@MainActivity, "Preview: Full Moon", Toast.LENGTH_SHORT).show()
                         } else {
                             val key = when (weatherType) {
                                 "Golden Hour" -> "golden_hour"
                                 "Partly Cloudy" -> "partly_cloudy"
                                 "Night Clear" -> "night_clear"
                                 "Star Gazing" -> "star_gazing"
-                                "Heat Wave" -> "heat_wave"
                                 else -> weatherType.lowercase(Locale.US)
                             }
-                            prefs.edit().putString("forced_weather", key).apply()
+                            prefs.edit()
+                                .putString("forced_weather", key)
+                                .putFloat("debug_moon_age_override", -1f)
+                                .apply()
                             broadcastUpdate()
                             Toast.makeText(this@MainActivity, "Weather: $weatherType", Toast.LENGTH_SHORT).show()
                         }
