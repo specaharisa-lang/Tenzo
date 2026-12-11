@@ -728,13 +728,16 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
     private fun resolveEdgeGlowColor(): Int? {
         if (!prefs.getBoolean("battery_edge_glow", true)) return null
         val pulse = 0.72f + 0.28f * sin(animPhase * 3.0f)
-        return if (battery.percentage <= 20) {
-            val alpha = (235 * pulse).toInt().coerceIn(90, 255)
-            Color.argb(alpha, 255, 59, 48)
-        } else {
-            val boost = if (battery.isCharging) 1.0f else 0.78f
-            val alpha = (230 * pulse * boost).toInt().coerceIn(85, 255)
-            Color.argb(alpha, 48, 209, 88)
+        return when {
+            battery.isCharging -> {
+                val alpha = (235 * pulse).toInt().coerceIn(95, 255)
+                Color.argb(alpha, 48, 209, 88)
+            }
+            battery.percentage <= 20 -> {
+                val alpha = (235 * pulse).toInt().coerceIn(95, 255)
+                Color.argb(alpha, 255, 59, 48)
+            }
+            else -> null
         }
     }
 
@@ -934,10 +937,10 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         val fontSize = (pillRect.height() * 0.48f).coerceIn(28f, 44f)
         tempPaint.textSize = fontSize
         badgePaint.textSize = fontSize * 0.90f
-        badgePaint.color = if (battery.percentage <= 20) {
-            Color.parseColor("#FF453A")
-        } else {
-            Color.parseColor("#32D74B")
+        badgePaint.color = when {
+            battery.isCharging -> Color.parseColor("#32D74B")
+            battery.percentage <= 20 -> Color.parseColor("#FF453A")
+            else -> Color.parseColor("#F2F2F7")
         }
 
         val padX = (pillRect.width() * 0.06f).coerceIn(14f, 28f)
@@ -983,7 +986,11 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setShadowLayer(3f, 0f, 1f, Color.BLACK)
         }
-        val battColor = if (battery.percentage <= 20) Color.parseColor("#FF453A") else Color.parseColor("#30D158")
+        val battColor = when {
+            battery.isCharging -> Color.parseColor("#30D158")
+            battery.percentage <= 20 -> Color.parseColor("#FF453A")
+            else -> Color.parseColor("#E5E5EA")
+        }
         val battPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = battColor
             textSize = 21f
