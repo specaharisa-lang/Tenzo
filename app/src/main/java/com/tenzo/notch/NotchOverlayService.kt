@@ -364,7 +364,7 @@ class NotchOverlayService : Service() {
             }
             val notification: Notification = NotificationCompat.Builder(this, channelId)
                 .setContentTitle("Tenzo Weather Island")
-                .setContentText("Media equalizer, synced timeline, bottom controls, artwork & weather active")
+                .setContentText("Media equalizer, scrubbable timeline, bottom controls, artwork & weather active")
                 .setSmallIcon(android.R.drawable.ic_menu_compass)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setOngoing(true)
@@ -857,6 +857,10 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
     private var downRawY = 0f
     private val touchSlopPx = ViewConfiguration.get(context).scaledTouchSlop.coerceAtLeast(24)
 
+    private var isScrubbingTimeline = false
+    private var scrubTargetMs = 0L
+    private var manualSeekGraceUntilElapsedMs = 0L
+
     private var prevBtnRect = RectF()
     private var playBtnRect = RectF()
     private var nextBtnRect = RectF()
@@ -983,10 +987,32 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
     }
 
     fun applyMediaState(state: MediaState, controller: MediaController? = null) {
+        val nowElapsed = SystemClock.elapsedRealtime()
         val prev = mediaState
         val trackChanged = prev.title != state.title || prev.artist != state.artist || prev.packageName != state.packageName
+
+        if (isScrubbingTimeline) {
+            mediaState = state.copy(
+                positionMs = scrubTargetMs,
+                syncedAtElapsedMs = nowElapsed
+            )
+            activeMediaController = if (state.active) controller else null
+            return
+        }
+
+        if (!trackChanged && nowElapsed < manualSeekGraceUntilElapsedMs) {
+            mediaState = state.copy(
+                positionMs = prev.positionMs,
+                syncedAtElapsedMs = prev.syncedAtElapsedMs,
+                playbackSpeed = if (state.isPlaying) 1.0f else 0.0f
+            )
+            activeMediaController = if (state.active) controller else null
+            invalidate()
+            return
+        }
+
         mediaState = if (trackChanged && state.durationMs > 0L && state.positionMs >= state.durationMs) {
-            state.copy(positionMs = 0L, syncedAtElapsedMs = SystemClock.elapsedRealtime())
+            state.copy(positionMs = 0L, syncedAtElapsedMs = nowElapsed)
         } else {
             state
         }
@@ -996,6 +1022,13 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
 
     private fun computeLivePositionMs(): Long {
         if (!mediaState.active) return 0L
+        if (isScrubbingTimeline) {
+            return if (mediaState.durationMs > 0L) {
+                scrubTargetMs.coerceIn(0L, mediaState.durationMs)
+            } else {
+                scrubTargetMs.coerceAtLeast(0L)
+            }
+        }
         val basePos = mediaState.positionMs.coerceAtLeast(0L)
         val livePos = if (mediaState.isPlaying && mediaState.syncedAtElapsedMs > 0L) {
             val elapsed = (SystemClock.elapsedRealtime() - mediaState.syncedAtElapsedMs).coerceAtLeast(0L)
@@ -1008,6 +1041,24 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         } else {
             livePos.coerceAtLeast(0L)
         }
+    }
+
+    private fun xToSeekPositionMs(touchX: Float): Long {
+        if (mediaState.durationMs <= 0L || seekBarRect.width() <= 1f) return 0L
+        val ratio = ((touchX - seekBarRect.left) / seekBarRect.width()).coerceIn(0f, 1f)
+        return (ratio * mediaState.durationMs).toLong()
+    }
+
+    private fun commitSeekPosition(targetMs: Long) {
+        val clamped = if (mediaState.durationMs > 0L) targetMs.coerceIn(0L, mediaState.durationMs) else targetMs.coerceAtLeast(0L)
+        val nowElapsed = SystemClock.elapsedRealtime()
+        activeMediaController?.transportControls?.seekTo(clamped)
+        manualSeekGraceUntilElapsedMs = nowElapsed + 1200L
+        mediaState = mediaState.copy(
+            positionMs = clamped,
+            syncedAtElapsedMs = nowElapsed
+        )
+        invalidate()
     }
 
     fun updateCallState(state: Int, startMs: Long?) {
@@ -1191,25 +1242,61 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        val tx = event.x
+        val ty = event.y
+
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downRawX = event.rawX
                 downRawY = event.rawY
+
+                if (isExpanded && mediaState.active && mediaState.durationMs > 0L && seekBarRect.contains(tx, ty)) {
+                    isScrubbingTimeline = true
+                    scrubTargetMs = xToSeekPositionMs(tx)
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    invalidate()
+                    return true
+                }
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (isScrubbingTimeline) {
+                    scrubTargetMs = xToSeekPositionMs(tx)
+                    invalidate()
+                    return true
+                }
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                if (isScrubbingTimeline) {
+                    val target = scrubTargetMs
+                    isScrubbingTimeline = false
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    commitSeekPosition(target)
+                    return true
+                }
                 return true
             }
             MotionEvent.ACTION_UP -> {
+                if (isScrubbingTimeline) {
+                    val target = xToSeekPositionMs(tx)
+                    isScrubbingTimeline = false
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    commitSeekPosition(target)
+                    return true
+                }
+
                 val dx = abs(event.rawX - downRawX)
                 val dy = abs(event.rawY - downRawY)
                 if (dx <= touchSlopPx && dy <= touchSlopPx) {
                     if (isExpanded && mediaState.active) {
-                        val tx = event.x
-                        val ty = event.y
                         val ctrl = activeMediaController
                         val tc = ctrl?.transportControls
                         if (tc != null) {
                             when {
                                 prevBtnRect.contains(tx, ty) -> {
                                     tc.skipToPrevious()
+                                    manualSeekGraceUntilElapsedMs = SystemClock.elapsedRealtime() + 800L
                                     mediaState = mediaState.copy(positionMs = 0L, syncedAtElapsedMs = SystemClock.elapsedRealtime())
                                     invalidate()
                                     return true
@@ -1238,19 +1325,13 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                                 }
                                 nextBtnRect.contains(tx, ty) -> {
                                     tc.skipToNext()
+                                    manualSeekGraceUntilElapsedMs = SystemClock.elapsedRealtime() + 800L
                                     mediaState = mediaState.copy(positionMs = 0L, syncedAtElapsedMs = SystemClock.elapsedRealtime())
                                     invalidate()
                                     return true
                                 }
                                 seekBarRect.contains(tx, ty) && mediaState.durationMs > 0L -> {
-                                    val ratio = ((tx - seekBarRect.left) / seekBarRect.width().coerceAtLeast(1f)).coerceIn(0f, 1f)
-                                    val targetMs = (ratio * mediaState.durationMs).toLong()
-                                    tc.seekTo(targetMs)
-                                    mediaState = mediaState.copy(
-                                        positionMs = targetMs,
-                                        syncedAtElapsedMs = SystemClock.elapsedRealtime()
-                                    )
-                                    invalidate()
+                                    commitSeekPosition(xToSeekPositionMs(tx))
                                     return true
                                 }
                             }
@@ -1757,19 +1838,24 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             }
             canvas.drawText(subLine.take(32), infoLeft, artTop + 69f, subInfoPaint)
 
-            // Bottom-anchored controls with generous spacing (top-notch flagship style)
+            // Bottom-anchored scrubbable timeline & spacious flagship buttons
             val btnH = 56f
             val btnBottom = h - 20f
             val btnTop = btnBottom - btnH
 
             val barBottom = btnTop - 22f
-            val barH = 12f
+            val barH = if (isScrubbingTimeline) 16f else 12f
             val barTop = barBottom - barH
 
             val livePosMs = computeLivePositionMs()
             val hasValidDuration = mediaState.durationMs > 0L
 
             val timePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (isScrubbingTimeline) accent else Color.WHITE
+                textSize = 17f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            val durPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.WHITE
                 textSize = 17f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
@@ -1780,10 +1866,10 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             val barRight = w - pad - 62f
 
             canvas.drawText(posText, pad, barTop + barH - 1f, timePaint)
-            seekBarRect.set(barLeft, barTop - 16f, barRight, barBottom + 16f)
+            seekBarRect.set(barLeft, barTop - 22f, barRight, barBottom + 22f)
 
             val trackBgRect = RectF(barLeft, barTop, barRight, barBottom)
-            val trackBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(115, 255, 255, 255) }
+            val trackBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(120, 255, 255, 255) }
             canvas.drawRoundRect(trackBgRect, barH / 2f, barH / 2f, trackBgPaint)
 
             val progress = if (hasValidDuration) {
@@ -1797,11 +1883,17 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                 val trackFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent }
                 canvas.drawRoundRect(trackFillRect, barH / 2f, barH / 2f, trackFillPaint)
             }
+            val thumbRadius = if (isScrubbingTimeline) 14f else 10.5f
+            if (isScrubbingTimeline) {
+                val thumbHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(95, Color.red(accent), Color.green(accent), Color.blue(accent))
+                }
+                canvas.drawCircle(thumbX.coerceIn(barLeft, barRight), barTop + barH / 2f, thumbRadius + 6f, thumbHaloPaint)
+            }
             val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
-            canvas.drawCircle(thumbX.coerceIn(barLeft, barRight), barTop + barH / 2f, 10f, thumbPaint)
-            canvas.drawText(durText, barRight + 12f, barTop + barH - 1f, timePaint)
+            canvas.drawCircle(thumbX.coerceIn(barLeft, barRight), barTop + barH / 2f, thumbRadius, thumbPaint)
+            canvas.drawText(durText, barRight + 12f, barTop + barH - 1f, durPaint)
 
-            // Wider gap between buttons so fingers never mis-tap
             val gap = 26f
             val totalBtnW = w - pad * 2f
             val singleBtnW = ((totalBtnW - gap * 2f) / 3f).coerceAtLeast(62f)
