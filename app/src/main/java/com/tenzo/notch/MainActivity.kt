@@ -16,8 +16,12 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
+import android.text.Editable
 import android.text.TextUtils
+import android.text.TextWatcher
 import android.util.AttributeSet
 import android.view.Gravity
 import android.view.MotionEvent
@@ -34,11 +38,14 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
+import kotlin.math.max
+import kotlin.math.min
 
 class MainActivity : AppCompatActivity() {
 
@@ -61,6 +68,18 @@ class MainActivity : AppCompatActivity() {
     private val styleButtons = ArrayList<TextView>()
     private val presetButtons = ArrayList<TextView>()
     private val chargeModeButtons = ArrayList<TextView>()
+
+    private val suggestionHandler = Handler(Looper.getMainLooper())
+    private var pendingSuggestionRunnable: Runnable? = null
+    private var lastSuggestedCities: List<CitySuggestion> = emptyList()
+
+    data class CitySuggestion(
+        val displayLabel: String,
+        val subtitle: String,
+        val lat: Double,
+        val lon: Double,
+        val score: Int
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -153,6 +172,7 @@ class MainActivity : AppCompatActivity() {
             masterCard.addView(switchRow)
 
             masterCard.addView(createDivider())
+
             val gpsRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -198,84 +218,7 @@ class MainActivity : AppCompatActivity() {
             mainLayout.addView(masterCard)
 
             mainLayout.addView(createSectionHeader("GLOBAL WEATHER ANYWHERE (WORLDWIDE CITY SEARCH)"))
-            val globalCard = createIosCard()
-
-            val globalStatus = TextView(this).apply {
-                text = if (useCustomCity && customCityLabel.isNotEmpty()) {
-                    "Active Global City: $customCityLabel"
-                } else {
-                    "Mode: Live GPS Weather Active"
-                }
-                textSize = 12.5f
-                setTextColor(Color.parseColor("#64D2FF"))
-                paint.isFakeBoldText = true
-                setPadding(0, 0, 0, 10)
-            }
-            globalCityStatusText = globalStatus
-            globalCard.addView(globalStatus)
-
-            val cityInput = EditText(this).apply {
-                setText(customCityLabel)
-                hint = "Search any city worldwide (e.g. Tokyo, London, Dubai, Karachi)"
-                setTextColor(Color.WHITE)
-                setHintTextColor(Color.parseColor("#636366"))
-                textSize = 13.5f
-                background = createPillDrawable("#2C2C2E", 16f)
-                setPadding(22, 16, 22, 16)
-            }
-            globalCard.addView(cityInput)
-
-            val cityBtnRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setPadding(0, 12, 0, 0)
-            }
-            val searchCityBtn = TextView(this).apply {
-                text = "Set Global City"
-                textSize = 13f
-                setTextColor(Color.WHITE)
-                gravity = Gravity.CENTER
-                background = createPillDrawable("#0A84FF", 16f)
-                setPadding(18, 16, 18, 16)
-                paint.isFakeBoldText = true
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f).apply {
-                    marginEnd = 8
-                }
-                setOnClickListener {
-                    val query = cityInput.text.toString().trim()
-                    if (query.isEmpty()) {
-                        Toast.makeText(this@MainActivity, "Enter a city name first", Toast.LENGTH_SHORT).show()
-                        return@setOnClickListener
-                    }
-                    searchAndSelectGlobalCity(prefs, query)
-                }
-            }
-            val backToGpsBtn = TextView(this).apply {
-                text = "Use Live GPS"
-                textSize = 13f
-                setTextColor(Color.WHITE)
-                gravity = Gravity.CENTER
-                background = createPillDrawable("#2C2C2E", 16f)
-                setPadding(18, 16, 18, 16)
-                paint.isFakeBoldText = true
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f).apply {
-                    marginStart = 8
-                }
-                setOnClickListener {
-                    prefs.edit()
-                        .putBoolean("use_custom_city", false)
-                        .putString("forced_weather", "")
-                        .apply()
-                    globalCityStatusText?.text = "Mode: Live GPS Weather Active"
-                    locationStatusText?.text = "GPS: Syncing..."
-                    ensureLocationPermission()
-                    broadcastRefreshWeather()
-                    Toast.makeText(this@MainActivity, "Switched back to Live GPS", Toast.LENGTH_SHORT).show()
-                }
-            }
-            cityBtnRow.addView(searchCityBtn)
-            cityBtnRow.addView(backToGpsBtn)
-            globalCard.addView(cityBtnRow)
-            mainLayout.addView(globalCard)
+            mainLayout.addView(buildGlobalCitySearchCard(prefs))
 
             mainLayout.addView(createSectionHeader("LIVE MEDIA, CALL/TIMER & SMART PEEK"))
             val liveCard = createIosCard()
@@ -644,6 +587,7 @@ class MainActivity : AppCompatActivity() {
 
             mainLayout.addView(createSectionHeader("WEATHER PREFERENCES & LUNAR CONTROLS"))
             val weatherCtrlCard = createIosCard()
+
             val unitRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -923,63 +867,336 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun searchAndSelectGlobalCity(prefs: SharedPreferences, rawQuery: String) {
-        globalCityStatusText?.text = "Searching '$rawQuery'..."
-        Thread {
-            try {
-                val encoded = URLEncoder.encode(rawQuery, "UTF-8")
-                val geoUrl = "https://geocoding-api.open-meteo.com/v1/search?name=$encoded&count=1&language=en&format=json"
-                val conn = (URL(geoUrl).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 7000
-                    readTimeout = 7000
+    private fun buildGlobalCitySearchCard(prefs: SharedPreferences): LinearLayout {
+        val globalCard = createIosCard()
+
+        val globalStatus = TextView(this).apply {
+            val useCustom = prefs.getBoolean("use_custom_city", false)
+            val customCityLabel = prefs.getString("custom_city_label", "") ?: ""
+            text = if (useCustom && customCityLabel.isNotEmpty()) {
+                "Active Global City: $customCityLabel"
+            } else {
+                "Mode: Live GPS Weather Active"
+            }
+            textSize = 12.5f
+            setTextColor(Color.parseColor("#64D2FF"))
+            paint.isFakeBoldText = true
+            setPadding(0, 0, 0, 10)
+        }
+        globalCityStatusText = globalStatus
+        globalCard.addView(globalStatus)
+
+        val suggestionsContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = createPillDrawable("#252527", 16f)
+            setPadding(12, 8, 12, 8)
+            visibility = View.GONE
+        }
+
+        val cityInput = EditText(this).apply {
+            val customCityLabel = prefs.getString("custom_city_label", "") ?: ""
+            setText(customCityLabel)
+            hint = "Type any city worldwide (e.g. Karachi, Tokyo, London)..."
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#636366"))
+            textSize = 13.5f
+            background = createPillDrawable("#2C2C2E", 16f)
+            setPadding(22, 16, 22, 16)
+        }
+        globalCard.addView(cityInput)
+
+        val spacer = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 8)
+        }
+        globalCard.addView(spacer)
+        globalCard.addView(suggestionsContainer)
+
+        cityInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                val typed = s?.toString()?.trim() ?: ""
+                pendingSuggestionRunnable?.let { suggestionHandler.removeCallbacks(it) }
+
+                if (typed.length < 2) {
+                    suggestionsContainer.removeAllViews()
+                    suggestionsContainer.visibility = View.GONE
+                    return
                 }
-                val body = conn.inputStream.bufferedReader().readText()
-                conn.disconnect()
 
-                val root = JSONObject(body)
-                val results = root.optJSONArray("results")
-                if (results == null || results.length() == 0) {
-                    runOnUiThread {
-                        globalCityStatusText?.text = "City not found: $rawQuery"
-                        Toast.makeText(this, "City not found. Try another spelling.", Toast.LENGTH_SHORT).show()
-                    }
-                    return@Thread
+                pendingSuggestionRunnable = Runnable {
+                    fetchCitySuggestionsWithSpellingMatch(prefs, cityInput, suggestionsContainer, typed)
                 }
+                suggestionHandler.postDelayed(pendingSuggestionRunnable!!, 260L)
+            }
+        })
 
-                val first = results.getJSONObject(0)
-                val name = first.optString("name", rawQuery)
-                val admin1 = first.optString("admin1", "")
-                val country = first.optString("country", "")
-                val lat = first.getDouble("latitude")
-                val lon = first.getDouble("longitude")
+        val cityBtnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 12, 0, 0)
+        }
 
-                val fullLabel = listOf(name, admin1, country)
-                    .filter { it.isNotBlank() }
-                    .distinct()
-                    .take(2)
-                    .joinToString(", ")
+        val searchCityBtn = TextView(this).apply {
+            text = "Set Global City"
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            background = createPillDrawable("#0A84FF", 16f)
+            setPadding(18, 16, 18, 16)
+            paint.isFakeBoldText = true
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f).apply {
+                marginEnd = 8
+            }
+            setOnClickListener {
+                val query = cityInput.text.toString().trim()
+                if (query.isEmpty()) {
+                    Toast.makeText(this@MainActivity, "Enter a city name first", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                val bestMatch = lastSuggestedCities.firstOrNull()
+                if (bestMatch != null) {
+                    applySelectedCity(prefs, cityInput, suggestionsContainer, bestMatch)
+                } else {
+                    fetchCitySuggestionsWithSpellingMatch(prefs, cityInput, suggestionsContainer, query, autoSelectFirst = true)
+                }
+            }
+        }
 
+        val backToGpsBtn = TextView(this).apply {
+            text = "Use Live GPS"
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            background = createPillDrawable("#2C2C2E", 16f)
+            setPadding(18, 16, 18, 16)
+            paint.isFakeBoldText = true
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f).apply {
+                marginStart = 8
+            }
+            setOnClickListener {
                 prefs.edit()
-                    .putBoolean("use_custom_city", true)
-                    .putString("custom_city_label", fullLabel)
-                    .putFloat("custom_city_lat", lat.toFloat())
-                    .putFloat("custom_city_lon", lon.toFloat())
+                    .putBoolean("use_custom_city", false)
                     .putString("forced_weather", "")
                     .apply()
+                suggestionsContainer.removeAllViews()
+                suggestionsContainer.visibility = View.GONE
+                globalCityStatusText?.text = "Mode: Live GPS Weather Active"
+                locationStatusText?.text = "GPS: Syncing..."
+                ensureLocationPermission()
+                broadcastRefreshWeather()
+                Toast.makeText(this@MainActivity, "Switched back to Live GPS", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        cityBtnRow.addView(searchCityBtn)
+        cityBtnRow.addView(backToGpsBtn)
+        globalCard.addView(cityBtnRow)
+        return globalCard
+    }
+
+    private fun fetchCitySuggestionsWithSpellingMatch(
+        prefs: SharedPreferences,
+        cityInput: EditText,
+        suggestionsContainer: LinearLayout,
+        rawQuery: String,
+        autoSelectFirst: Boolean = false
+    ) {
+        val candidates = ArrayList<CitySuggestion>()
+        val seenKeys = HashSet<String>()
+
+        Thread {
+            try {
+                val queriesToTry = buildSpellingVariants(rawQuery)
+                for (variant in queriesToTry) {
+                    val encoded = URLEncoder.encode(variant, "UTF-8")
+                    val geoUrl = "https://geocoding-api.open-meteo.com/v1/search?name=$encoded&count=6&language=en&format=json"
+                    val conn = (URL(geoUrl).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 6000
+                        readTimeout = 6000
+                    }
+                    val body = conn.inputStream.bufferedReader().readText()
+                    conn.disconnect()
+
+                    val results: JSONArray? = JSONObject(body).optJSONArray("results")
+                    if (results != null) {
+                        for (i in 0 until results.length()) {
+                            val item = results.getJSONObject(i)
+                            val name = item.optString("name", "").trim()
+                            if (name.isEmpty()) continue
+                            val admin1 = item.optString("admin1", "").trim()
+                            val country = item.optString("country", "").trim()
+                            val lat = item.getDouble("latitude")
+                            val lon = item.getDouble("longitude")
+
+                            val dedupeKey = "${name.lowercase(Locale.US)}|${country.lowercase(Locale.US)}|${String.format(Locale.US, "%.1f", lat)}|${String.format(Locale.US, "%.1f", lon)}"
+                            if (seenKeys.contains(dedupeKey)) continue
+                            seenKeys.add(dedupeKey)
+
+                            val shortLabel = listOf(name, country)
+                                .filter { it.isNotBlank() }
+                                .distinct()
+                                .joinToString(", ")
+
+                            val detailSub = listOf(admin1, country, String.format(Locale.US, "%.2f°, %.2f°", lat, lon))
+                                .filter { it.isNotBlank() }
+                                .distinct()
+                                .joinToString(" • ")
+
+                            val score = computeSpellingMatchScore(rawQuery, name, country)
+                            candidates.add(
+                                CitySuggestion(
+                                    displayLabel = shortLabel,
+                                    subtitle = detailSub,
+                                    lat = lat,
+                                    lon = lon,
+                                    score = score
+                                )
+                            )
+                        }
+                    }
+                    if (candidates.size >= 6) break
+                }
+
+                val ranked = candidates.sortedByDescending { it.score }.take(6)
+                lastSuggestedCities = ranked
 
                 runOnUiThread {
-                    globalCityStatusText?.text = "Active Global City: $fullLabel"
-                    locationStatusText?.text = "Global City: $fullLabel"
-                    broadcastRefreshWeather()
-                    Toast.makeText(this, "Loaded weather for $fullLabel", Toast.LENGTH_SHORT).show()
+                    if (autoSelectFirst && ranked.isNotEmpty()) {
+                        applySelectedCity(prefs, cityInput, suggestionsContainer, ranked.first())
+                        return@runOnUiThread
+                    }
+                    renderSuggestionRows(prefs, cityInput, suggestionsContainer, ranked, rawQuery)
                 }
             } catch (_: Exception) {
                 runOnUiThread {
-                    globalCityStatusText?.text = "Network error searching city"
-                    Toast.makeText(this, "Unable to search city right now", Toast.LENGTH_SHORT).show()
+                    suggestionsContainer.removeAllViews()
+                    suggestionsContainer.visibility = View.GONE
                 }
             }
         }.start()
+    }
+
+    private fun buildSpellingVariants(raw: String): List<String> {
+        val clean = raw.trim()
+        val variants = LinkedHashSet<String>()
+        variants.add(clean)
+        if (clean.length >= 4) {
+            variants.add(clean.dropLast(1))
+        }
+        if (clean.endsWith("i", ignoreCase = true) && clean.length >= 4) {
+            variants.add(clean + "e")
+        }
+        return variants.toList()
+    }
+
+    private fun computeSpellingMatchScore(query: String, cityName: String, country: String): Int {
+        val q = query.lowercase(Locale.US).trim()
+        val c = cityName.lowercase(Locale.US).trim()
+        val ctr = country.lowercase(Locale.US).trim()
+
+        if (c == q) return 1000
+        if (c.startsWith(q)) return 850 - (c.length - q.length) * 8
+        if (c.contains(q)) return 650 - (c.length - q.length) * 5
+
+        val dist = levenshteinDistance(q, c)
+        val maxLen = max(q.length, c.length).coerceAtLeast(1)
+        val similarity = ((1.0 - (dist.toDouble() / maxLen.toDouble())) * 500.0).toInt()
+        val countryBonus = if (ctr.contains(q)) 60 else 0
+        return similarity + countryBonus
+    }
+
+    private fun levenshteinDistance(a: String, b: String): Int {
+        val m = a.length
+        val n = b.length
+        val dp = Array(m + 1) { IntArray(n + 1) }
+        for (i in 0..m) dp[i][0] = i
+        for (j in 0..n) dp[0][j] = j
+        for (i in 1..m) {
+            for (j in 1..n) {
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                dp[i][j] = min(
+                    min(dp[i - 1][j] + 1, dp[i][j - 1] + 1),
+                    dp[i - 1][j - 1] + cost
+                )
+            }
+        }
+        return dp[m][n]
+    }
+
+    private fun renderSuggestionRows(
+        prefs: SharedPreferences,
+        cityInput: EditText,
+        suggestionsContainer: LinearLayout,
+        items: List<CitySuggestion>,
+        rawQuery: String
+    ) {
+        suggestionsContainer.removeAllViews()
+        if (items.isEmpty()) {
+            val emptyTv = TextView(this).apply {
+                text = "No matching city found for \"$rawQuery\""
+                textSize = 12.5f
+                setTextColor(Color.parseColor("#FF9F0A"))
+                setPadding(12, 10, 12, 10)
+            }
+            suggestionsContainer.addView(emptyTv)
+            suggestionsContainer.visibility = View.VISIBLE
+            return
+        }
+
+        items.forEachIndexed { index, sug ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(12, 10, 12, 10)
+                background = createPillDrawable("#323236", 12f)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    if (index > 0) topMargin = 6
+                }
+                setOnClickListener {
+                    applySelectedCity(prefs, cityInput, suggestionsContainer, sug)
+                }
+            }
+            val titleTv = TextView(this).apply {
+                text = sug.displayLabel
+                textSize = 13.5f
+                setTextColor(Color.WHITE)
+                paint.isFakeBoldText = true
+            }
+            val subTv = TextView(this).apply {
+                text = sug.subtitle
+                textSize = 11f
+                setTextColor(Color.parseColor("#A1A1A6"))
+            }
+            row.addView(titleTv)
+            row.addView(subTv)
+            suggestionsContainer.addView(row)
+        }
+        suggestionsContainer.visibility = View.VISIBLE
+    }
+
+    private fun applySelectedCity(
+        prefs: SharedPreferences,
+        cityInput: EditText,
+        suggestionsContainer: LinearLayout,
+        city: CitySuggestion
+    ) {
+        prefs.edit()
+            .putBoolean("use_custom_city", true)
+            .putString("custom_city_label", city.displayLabel)
+            .putFloat("custom_city_lat", city.lat.toFloat())
+            .putFloat("custom_city_lon", city.lon.toFloat())
+            .putString("forced_weather", "")
+            .apply()
+
+        cityInput.setText(city.displayLabel)
+        suggestionsContainer.removeAllViews()
+        suggestionsContainer.visibility = View.GONE
+        globalCityStatusText?.text = "Active Global City: ${city.displayLabel}"
+        locationStatusText?.text = "Global City: ${city.displayLabel}"
+        broadcastRefreshWeather()
+        Toast.makeText(this, "Weather set for ${city.displayLabel}", Toast.LENGTH_SHORT).show()
     }
 
     override fun onResume() {
