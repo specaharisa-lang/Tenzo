@@ -126,7 +126,7 @@ class MainActivity : AppCompatActivity() {
                 if (enabled) {
                     ensureLocationPermission()
                     if (checkOverlayPermission()) {
-                        startNotchService()
+                        startNotchService(forceSync = true)
                     } else {
                         requestOverlayPermission()
                     }
@@ -149,7 +149,7 @@ class MainActivity : AppCompatActivity() {
         locationStatusText = TextView(this).apply {
             text = when {
                 savedArea.isNotEmpty() -> "Location: $savedArea"
-                hasLocationPermission() -> "GPS: Detecting Area..."
+                hasLocationPermission() -> "GPS: Ready to Sync"
                 else -> "GPS: Tap Sync to Allow"
             }
             textSize = 13f
@@ -166,8 +166,9 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener {
                 ensureLocationPermission()
                 prefs.edit().putString("forced_weather", "").apply()
-                broadcastRefreshWeather()
-                Toast.makeText(this@MainActivity, "Syncing exact live weather...", Toast.LENGTH_SHORT).show()
+                locationStatusText.text = "GPS: Syncing Live Weather..."
+                triggerDirectServiceCommand(forceSync = true)
+                Toast.makeText(this@MainActivity, "Fetching fresh GPS weather...", Toast.LENGTH_SHORT).show()
             }
         }
         gpsRow.addView(locationStatusText)
@@ -200,7 +201,7 @@ class MainActivity : AppCompatActivity() {
             isChecked = prefs.getBoolean("use_fahrenheit", false)
             setOnCheckedChangeListener { useF ->
                 prefs.edit().putBoolean("use_fahrenheit", useF).apply()
-                broadcastUpdate()
+                triggerDirectServiceCommand(forceSync = false)
             }
         }
         unitRow.addView(unitCol)
@@ -233,7 +234,7 @@ class MainActivity : AppCompatActivity() {
                         topMarginSeek.progress = 9
                         topMarginValText.text = "9 dp"
                     }
-                    broadcastUpdate()
+                    triggerDirectServiceCommand(forceSync = false)
                 }
             }
             val params = GridLayout.LayoutParams().apply {
@@ -297,7 +298,7 @@ class MainActivity : AppCompatActivity() {
         val initW = prefs.getInt("notch_width", 212)
         val wRow = createIosSliderRow("Width", 130, 340, initW) { v ->
             prefs.edit().putInt("notch_width", v).apply()
-            broadcastUpdate()
+            triggerDirectServiceCommand(forceSync = false)
         }
         widthValText = wRow.first
         widthSeek = wRow.second
@@ -306,7 +307,7 @@ class MainActivity : AppCompatActivity() {
         val initH = prefs.getInt("notch_height", 38)
         val hRow = createIosSliderRow("Height", 28, 70, initH) { v ->
             prefs.edit().putInt("notch_height", v).apply()
-            broadcastUpdate()
+            triggerDirectServiceCommand(forceSync = false)
         }
         heightValText = hRow.first
         heightSeek = hRow.second
@@ -315,7 +316,7 @@ class MainActivity : AppCompatActivity() {
         val initTop = prefs.getInt("notch_top_margin", 9)
         val tRow = createIosSliderRow("Top Position (Y)", 0, 50, initTop) { v ->
             prefs.edit().putInt("notch_top_margin", v).apply()
-            broadcastUpdate()
+            triggerDirectServiceCommand(forceSync = false)
         }
         topMarginValText = tRow.first
         topMarginSeek = tRow.second
@@ -324,7 +325,7 @@ class MainActivity : AppCompatActivity() {
         val initX = prefs.getInt("notch_offset_x", 0)
         val xRow = createIosSliderRow("Left / Right Offset (X)", -60, 60, initX) { v ->
             prefs.edit().putInt("notch_offset_x", v).apply()
-            broadcastUpdate()
+            triggerDirectServiceCommand(forceSync = false)
         }
         offsetXValText = xRow.first
         offsetXSeek = xRow.second
@@ -369,7 +370,7 @@ class MainActivity : AppCompatActivity() {
                     if (isLiveBtn) {
                         ensureLocationPermission()
                         prefs.edit().putString("forced_weather", "").apply()
-                        broadcastRefreshWeather()
+                        triggerDirectServiceCommand(forceSync = true)
                         Toast.makeText(this@MainActivity, "Live GPS Weather Active", Toast.LENGTH_SHORT).show()
                     } else {
                         val key = when (weatherType) {
@@ -379,7 +380,7 @@ class MainActivity : AppCompatActivity() {
                             else -> weatherType.lowercase()
                         }
                         prefs.edit().putString("forced_weather", key).apply()
-                        broadcastUpdate()
+                        triggerDirectServiceCommand(forceSync = false)
                         Toast.makeText(this@MainActivity, "Preview: $weatherType", Toast.LENGTH_SHORT).show()
                     }
                 }
@@ -396,6 +397,9 @@ class MainActivity : AppCompatActivity() {
         mainLayout.addView(weatherCard)
 
         ensureLocationPermission()
+        if (prefs.getBoolean("overlay_enabled", false) && checkOverlayPermission()) {
+            startNotchService(forceSync = true)
+        }
     }
 
     override fun onResume() {
@@ -426,7 +430,7 @@ class MainActivity : AppCompatActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == locationPermissionReqCode && hasLocationPermission()) {
             locationStatusText.text = "GPS: Detecting Area..."
-            broadcastRefreshWeather()
+            triggerDirectServiceCommand(forceSync = true)
         }
     }
 
@@ -456,7 +460,7 @@ class MainActivity : AppCompatActivity() {
         topMarginValText.text = "$top dp"
         offsetXValText.text = "$offX dp"
 
-        broadcastUpdate()
+        triggerDirectServiceCommand(forceSync = false)
     }
 
     private fun updateChipSelection(chips: List<TextView>, selectedIndex: Int) {
@@ -575,8 +579,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun startNotchService() {
-        val intent = Intent(this, NotchOverlayService::class.java)
+    private fun startNotchService(forceSync: Boolean = false) {
+        val intent = Intent(this, NotchOverlayService::class.java).apply {
+            action = if (forceSync) {
+                NotchOverlayService.ACTION_FORCE_LIVE_SYNC
+            } else {
+                NotchOverlayService.ACTION_APPLY_CONFIG
+            }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             startForegroundService(intent)
         } else {
@@ -588,12 +598,13 @@ class MainActivity : AppCompatActivity() {
         stopService(Intent(this, NotchOverlayService::class.java))
     }
 
-    private fun broadcastUpdate() {
-        sendBroadcast(Intent("com.tenzo.notch.UPDATE_CONFIG").setPackage(packageName))
-    }
-
-    private fun broadcastRefreshWeather() {
-        sendBroadcast(Intent("com.tenzo.notch.REFRESH_WEATHER").setPackage(packageName))
+    private fun triggerDirectServiceCommand(forceSync: Boolean) {
+        val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("overlay_enabled", false) && checkOverlayPermission()) {
+            startNotchService(forceSync = forceSync)
+        }
+        val legacyAction = if (forceSync) "com.tenzo.notch.REFRESH_WEATHER" else "com.tenzo.notch.UPDATE_CONFIG"
+        sendBroadcast(Intent(legacyAction).setPackage(packageName))
     }
 }
 
