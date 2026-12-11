@@ -81,6 +81,8 @@ data class WeatherSnapshot(
     val uvIndex: Double,
     val precipChance: Int,
     val precipIntensityLabel: String = "Dry Sky",
+    val precipTrendLabel: String = "Steady",
+    val comfortNote: String = "Pleasant & Mild",
     val daylightProgressPct: Int = 50,
     val aqiUs: Int,
     val pressureHpa: Int = 1013,
@@ -238,7 +240,7 @@ class NotchOverlayService : Service() {
             }
             val notification: Notification = NotificationCompat.Builder(this, channelId)
                 .setContentTitle("Tenzo Weather Island")
-                .setContentText("iOS live weather, daylight arc & GPS active")
+                .setContentText("Smart cloud & GPS weather active")
                 .setSmallIcon(android.R.drawable.ic_menu_compass)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setOngoing(true)
@@ -281,7 +283,7 @@ class NotchOverlayService : Service() {
                 val weatherUrl =
                     "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon" +
                         "&current=temperature_2m,relative_humidity_2m,dew_point_2m,apparent_temperature,is_day,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m,precipitation,uv_index,cloud_cover,pressure_msl,visibility" +
-                        "&hourly=temperature_2m,weather_code,precipitation_probability" +
+                        "&hourly=temperature_2m,weather_code,precipitation_probability,cloud_cover" +
                         "&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max" +
                         "&timezone=auto&forecast_days=2"
 
@@ -328,8 +330,6 @@ class NotchOverlayService : Service() {
                 val sunsetIso = daily.getJSONArray("sunset").getString(0)
                 val precipChance = daily.getJSONArray("precipitation_probability_max").optInt(0, 0)
                 val golden = checkIsGoldenHour(sunriseIso, sunsetIso)
-                val starGazingLive = !isDay && cloudCover <= 25 && (code == 0 || code == 1)
-                val heatWaveLive = tempC >= 38.0 || feelsC >= 40.0 || highC >= 40.0
                 val sunriseShort = sunriseIso.substringAfter("T").take(5)
                 val sunsetShort = sunsetIso.substringAfter("T").take(5)
                 val moonPhase = computeMoonPhaseLabel()
@@ -342,6 +342,7 @@ class NotchOverlayService : Service() {
                 val tempsArr = hourlyObj.getJSONArray("temperature_2m")
                 val codesArr = hourlyObj.getJSONArray("weather_code")
                 val probArr = hourlyObj.optJSONArray("precipitation_probability")
+                val hrCloudsArr = hourlyObj.optJSONArray("cloud_cover")
 
                 val currentHourPrefix = SimpleDateFormat("yyyy-MM-dd'T'HH", Locale.US).format(Date())
                 var startIdx = 0
@@ -357,21 +358,56 @@ class NotchOverlayService : Service() {
                     val idx = (startIdx + offset).coerceAtMost(timesArr.length() - 1)
                     val timeStr = timesArr.getString(idx)
                     val hrLabel = if (offset == 0) "Now" else timeStr.substringAfter("T").take(5)
+                    val hrCloud = hrCloudsArr?.optInt(idx, cloudCover) ?: cloudCover
+                    val hrCond = resolveSmartCondition(
+                        wmoCode = codesArr.getInt(idx),
+                        isDay = isDay,
+                        cloudCoverPct = hrCloud,
+                        precipMm = if (offset == 0) precipMm else 0.0
+                    )
                     slots.add(
                         HourlySlot(
                             hourLabel = hrLabel,
                             tempC = tempsArr.getDouble(idx),
-                            condition = mapWmoCode(codesArr.getInt(idx), isDay),
+                            condition = hrCond,
                             precipProb = probArr?.optInt(idx, 0) ?: 0
                         )
                     )
                 }
 
-                val mappedCond = if (starGazingLive) "star_gazing" else mapWmoCode(code, isDay)
+                val effectiveCloud = maxOf(cloudCover, hrCloudsArr?.optInt(startIdx, cloudCover) ?: cloudCover)
+                val mappedCond = resolveSmartCondition(
+                    wmoCode = code,
+                    isDay = isDay,
+                    cloudCoverPct = effectiveCloud,
+                    precipMm = precipMm
+                )
+                val starGazingLive = !isDay && effectiveCloud <= 20 && (code == 0 || code == 1)
+                val heatWaveLive = tempC >= 38.0 || feelsC >= 40.0 || highC >= 40.0
+                val finalCond = if (starGazingLive) "star_gazing" else mappedCond
+
+                val firstProb = slots.firstOrNull()?.precipProb ?: precipChance
+                val nextProb = slots.getOrNull(2)?.precipProb ?: firstProb
+                val precipTrend = when {
+                    nextProb - firstProb >= 20 -> "Rising"
+                    firstProb - nextProb >= 20 -> "Easing"
+                    firstProb >= 50 -> "Likely"
+                    else -> "Steady"
+                }
+
+                val comfortNote = when {
+                    heatWaveLive -> "Extreme Heat • Stay Hydrated"
+                    humidity >= 75 && feelsC >= 30.0 -> "Warm & Humid"
+                    windKmh >= 24.0 -> "Breezy ($windDir)"
+                    effectiveCloud >= 65 -> "Overcast Sky ($effectiveCloud%)"
+                    tempC in 18.0..29.0 -> "Pleasant & Comfortable"
+                    tempC < 18.0 -> "Cool Air • Light Layer"
+                    else -> "Warm & Clear"
+                }
 
                 val snapshot = WeatherSnapshot(
                     areaAndCity = areaCityName,
-                    condition = mappedCond,
+                    condition = finalCond,
                     tempC = tempC,
                     feelsLikeC = feelsC,
                     highC = highC,
@@ -384,16 +420,18 @@ class NotchOverlayService : Service() {
                     uvIndex = uvIndex,
                     precipChance = precipChance,
                     precipIntensityLabel = precipLabel,
+                    precipTrendLabel = precipTrend,
+                    comfortNote = comfortNote,
                     daylightProgressPct = daylightPct,
                     aqiUs = aqiUs,
                     pressureHpa = pressureHpa,
                     visibilityKm = visibilityKm,
-                    cloudCoverPct = cloudCover,
+                    cloudCoverPct = effectiveCloud,
                     sunriseTime = sunriseShort,
                     sunsetTime = sunsetShort,
                     moonPhaseLabel = moonPhase,
                     isDay = isDay,
-                    isGoldenHour = golden,
+                    isGoldenHour = golden && effectiveCloud < 50,
                     isStarGazingPossible = starGazingLive,
                     isHeatWave = heatWaveLive,
                     hourly = slots
@@ -407,6 +445,25 @@ class NotchOverlayService : Service() {
                     overlayView?.setStatusNote("Sync Retry Pending")
                 }
             }
+        }
+    }
+
+    private fun resolveSmartCondition(
+        wmoCode: Int,
+        isDay: Boolean,
+        cloudCoverPct: Int,
+        precipMm: Double
+    ): String {
+        return when {
+            wmoCode in 95..99 -> "thunder"
+            wmoCode in 71..77 || wmoCode in 85..86 -> "snow"
+            precipMm > 0.0 || wmoCode in 61..67 || wmoCode in 80..82 -> "rain"
+            wmoCode in 51..57 -> "drizzle"
+            wmoCode in 45..48 -> "fog"
+            cloudCoverPct >= 65 || wmoCode == 3 -> "clouds"
+            cloudCoverPct >= 22 || wmoCode in 1..2 -> "partly_cloudy"
+            wmoCode == 0 -> if (isDay) "sunny" else "night_clear"
+            else -> if (cloudCoverPct >= 50) "clouds" else if (isDay) "sunny" else "night_clear"
         }
     }
 
@@ -567,20 +624,6 @@ class NotchOverlayService : Service() {
         }
     }
 
-    private fun mapWmoCode(code: Int, isDay: Boolean): String {
-        return when (code) {
-            0 -> if (isDay) "sunny" else "night_clear"
-            1, 2 -> "partly_cloudy"
-            3 -> "clouds"
-            45, 48 -> "fog"
-            51, 53, 55, 56, 57 -> "drizzle"
-            61, 63, 65, 66, 67, 80, 81, 82 -> "rain"
-            71, 73, 75, 77, 85, 86 -> "snow"
-            95, 96, 99 -> "thunder"
-            else -> "clouds"
-        }
-    }
-
     override fun onDestroy() {
         super.onDestroy()
         if (isReceiverRegistered) {
@@ -655,7 +698,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         style = Paint.Style.FILL
     }
     private val expandedClearCardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(228, 11, 16, 25)
+        color = Color.argb(230, 11, 16, 25)
         style = Paint.Style.FILL
     }
     private val earpieceSlotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -697,7 +740,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
 
     private var snapshot = WeatherSnapshot(
         areaAndCity = "Detecting GPS Area...",
-        condition = "sunny",
+        condition = "partly_cloudy",
         tempC = 25.0,
         feelsLikeC = 26.0,
         highC = 28.0,
@@ -710,11 +753,13 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         uvIndex = 4.0,
         precipChance = 10,
         precipIntensityLabel = "Dry Sky",
+        precipTrendLabel = "Steady",
+        comfortNote = "Pleasant & Comfortable",
         daylightProgressPct = 42,
         aqiUs = 42,
         pressureHpa = 1013,
         visibilityKm = 10.0,
-        cloudCoverPct = 15,
+        cloudCoverPct = 35,
         sunriseTime = "06:45",
         sunsetTime = "17:40",
         moonPhaseLabel = "Waxing",
@@ -723,9 +768,9 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         isStarGazingPossible = false,
         isHeatWave = false,
         hourly = listOf(
-            HourlySlot("Now", 25.0, "sunny", 10),
-            HourlySlot("+1h", 26.0, "sunny", 10),
-            HourlySlot("+2h", 25.0, "partly_cloudy", 15),
+            HourlySlot("Now", 25.0, "partly_cloudy", 10),
+            HourlySlot("+1h", 26.0, "partly_cloudy", 10),
+            HourlySlot("+2h", 25.0, "clouds", 15),
             HourlySlot("+3h", 23.0, "clouds", 20),
             HourlySlot("+4h", 21.0, "night_clear", 5),
             HourlySlot("+5h", 19.0, "night_clear", 5)
@@ -836,12 +881,18 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
 
     private fun activeWeatherCondition(): String {
         val forced = (prefs.getString("forced_weather", "") ?: "").lowercase(Locale.US)
+        if (forced.isNotEmpty()) {
+            return when (forced) {
+                "clear" -> "sunny"
+                "thunderstorm" -> "thunder"
+                "dusty" -> "dust"
+                else -> forced
+            }
+        }
         return when {
-            forced.isEmpty() -> snapshot.condition
-            forced == "clear" -> "sunny"
-            forced == "thunderstorm" -> "thunder"
-            forced == "dusty" -> "dust"
-            else -> forced
+            snapshot.condition == "sunny" && snapshot.cloudCoverPct >= 65 -> "clouds"
+            snapshot.condition == "sunny" && snapshot.cloudCoverPct >= 22 -> "partly_cloudy"
+            else -> snapshot.condition
         }
     }
 
@@ -857,7 +908,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
 
     private fun isStarGazingActive(): Boolean {
         val cond = activeWeatherCondition()
-        return cond == "star_gazing" || (cond == "night_clear" && snapshot.isStarGazingPossible)
+        return cond == "star_gazing" || (cond == "night_clear" && snapshot.isStarGazingPossible && snapshot.cloudCoverPct <= 20)
     }
 
     private fun formatTemp(tempC: Double): String {
@@ -923,7 +974,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val density = resources.displayMetrics.density
         val w = (if (isExpanded) maxOf(notchWidth * 1.72f, 356f * density) else notchWidth).toInt().coerceAtLeast(120)
-        val h = (if (isExpanded) maxOf(notchHeight * 5.55f, 240f * density) else notchHeight).toInt().coerceAtLeast(48)
+        val h = (if (isExpanded) maxOf(notchHeight * 5.75f, 248f * density) else notchHeight).toInt().coerceAtLeast(48)
         setMeasuredDimension(w, h)
     }
 
@@ -1126,7 +1177,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
 
         val cityPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = 33f
+            textSize = 32f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setShadowLayer(5f, 0f, 1.5f, Color.BLACK)
         }
@@ -1137,20 +1188,20 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                 golden || cond == "sunny" -> Color.parseColor("#FFD60A")
                 else -> Color.parseColor("#8CE8FF")
             }
-            textSize = 23f
+            textSize = 22.5f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setShadowLayer(4f, 0f, 1.5f, Color.BLACK)
         }
         val bigTempPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = if (heatWave) Color.parseColor("#FF9F0A") else Color.WHITE
-            textSize = 60f
+            textSize = 58f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textAlign = Paint.Align.RIGHT
             setShadowLayer(5f, 0f, 2f, Color.BLACK)
         }
         val metaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#F2F2F7")
-            textSize = 19f
+            textSize = 18.5f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setShadowLayer(3f, 0f, 1f, Color.BLACK)
         }
@@ -1161,7 +1212,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         }
         val battPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = battColor
-            textSize = 19.5f
+            textSize = 19f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setShadowLayer(3f, 0f, 1f, Color.BLACK)
         }
@@ -1172,7 +1223,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
 
         val pad = 34f
         val titleLabel = statusNote ?: snapshot.areaAndCity
-        canvas.drawText(titleLabel, pad, 54f, cityPaint)
+        canvas.drawText(titleLabel, pad, 52f, cityPaint)
 
         val baseCondName = when (cond) {
             "golden_hour" -> "Golden Hour"
@@ -1184,28 +1235,41 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             else -> cond.replaceFirstChar { it.uppercase() }
         }
         val statusLine = when {
-            heatWave -> "HEAT WAVE WARNING • $baseCondName"
+            heatWave -> "HEAT WAVE • $baseCondName • Cloud ${snapshot.cloudCoverPct}%"
             starGazing && cond != "star_gazing" -> "Star Gazing • $baseCondName"
             golden && cond == "sunny" -> "Golden Hour • $baseCondName"
-            else -> "$baseCondName • ${snapshot.precipIntensityLabel}"
+            else -> "$baseCondName (${snapshot.cloudCoverPct}%) • ${snapshot.comfortNote}"
         }
-        canvas.drawText(statusLine, pad, 85f, condPaint)
-        canvas.drawText(formatTemp(snapshot.tempC), w - pad, 79f, bigTempPaint)
+        canvas.drawText(statusLine, pad, 82f, condPaint)
+        canvas.drawText(formatTemp(snapshot.tempC), w - pad, 78f, bigTempPaint)
 
         val hlText = "H:${formatTemp(snapshot.highC)} L:${formatTemp(snapshot.lowC)} • Feels ${formatTemp(snapshot.feelsLikeC)} • Dew ${formatTemp(snapshot.dewPointC)}"
-        canvas.drawText(hlText, pad, 116f, metaPaint)
+        canvas.drawText(hlText, pad, 112f, metaPaint)
 
         val astroText = "↑ ${snapshot.sunriseTime}  ↓ ${snapshot.sunsetTime} (${snapshot.daylightProgressPct}%) • ${snapshot.moonPhaseLabel}"
-        canvas.drawText(astroText, pad, 142f, metaPaint)
+        canvas.drawText(astroText, pad, 138f, metaPaint)
+
+        // Daylight progress bar
+        val barLeft = pad
+        val barRight = w - pad
+        val barTop = 146f
+        val barBottom = 152f
+        val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(65, 255, 255, 255) }
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (golden || cond == "sunny") Color.parseColor("#FFD60A") else Color.parseColor("#64D2FF")
+        }
+        canvas.drawRoundRect(RectF(barLeft, barTop, barRight, barBottom), 3f, 3f, trackPaint)
+        val progFrac = (snapshot.daylightProgressPct.coerceIn(0, 100)) / 100f
+        canvas.drawRoundRect(RectF(barLeft, barTop, barLeft + (barRight - barLeft) * progFrac, barBottom), 3f, 3f, fillPaint)
 
         val envText = "AQI ${snapshot.aqiUs} (${aqiRatingLabel(snapshot.aqiUs)}) • UV ${snapshot.uvIndex.toInt()} (${uvRatingLabel(snapshot.uvIndex)}) • Wind ${snapshot.windKmh.toInt()} ${snapshot.windDirLabel} (G:${snapshot.windGustKmh.toInt()})"
-        canvas.drawText(envText, pad, 168f, metaPaint)
+        canvas.drawText(envText, pad, 174f, metaPaint)
 
         val chargeStateLabel = if (battery.isCharging) "Charging" else if (battery.percentage <= 20) "Low Battery" else "Normal"
-        val battLine = "Hum ${snapshot.humidity}% • Rain ${snapshot.precipChance}% • ${snapshot.pressureHpa}hPa • Bat ${battery.percentage}% ($chargeStateLabel)"
-        canvas.drawText(battLine, pad, 194f, battPaint)
+        val battLine = "Rain ${snapshot.precipChance}% (${snapshot.precipTrendLabel}) • Hum ${snapshot.humidity}% • ${snapshot.pressureHpa}hPa • Bat ${battery.percentage}% ($chargeStateLabel)"
+        canvas.drawText(battLine, pad, 198f, battPaint)
 
-        val divY = 208f
+        val divY = 212f
         canvas.drawLine(pad, divY, w - pad, divY, dividerPaint)
 
         val slots = snapshot.hourly
