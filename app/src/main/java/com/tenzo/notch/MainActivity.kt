@@ -71,7 +71,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(rootScrollView)
 
         val headerBadge = TextView(this).apply {
-            text = "TENZO OS • BUILD 5 PRO"
+            text = "TENZO OS • BUILD 6 PRO"
             textSize = 11f
             setTextColor(Color.parseColor("#0A84FF"))
             paint.isFakeBoldText = true
@@ -89,7 +89,7 @@ class MainActivity : AppCompatActivity() {
         mainLayout.addView(titleView)
 
         val subtitleView = TextView(this).apply {
-            text = "Worldwide Auto GPS • Drifting Clouds • Flowing Wind • OLED Blend"
+            text = "Precision Cloud Detection • Pure Sky Gradients • Sun Arc • Live AQI"
             textSize = 13f
             setTextColor(Color.parseColor("#8E8E93"))
             setPadding(4, 0, 0, 26)
@@ -112,7 +112,7 @@ class MainActivity : AppCompatActivity() {
             paint.isFakeBoldText = true
         }
         val switchHint = TextView(this).apply {
-            text = "Tap notch on screen for hourly forecast & AQI"
+            text = "Tap notch on screen for Sun Arc, hourly forecast & AQI"
             textSize = 12f
             setTextColor(Color.parseColor("#8E8E93"))
         }
@@ -167,7 +167,7 @@ class MainActivity : AppCompatActivity() {
                 ensureLocationPermission()
                 prefs.edit().putString("forced_weather", "").apply()
                 broadcastRefreshWeather()
-                Toast.makeText(this@MainActivity, "Updating exact area weather...", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@MainActivity, "Syncing exact live weather...", Toast.LENGTH_SHORT).show()
             }
         }
         gpsRow.addView(locationStatusText)
@@ -352,11 +352,11 @@ class MainActivity : AppCompatActivity() {
             val bgHex = when {
                 isLiveBtn -> "#0A84FF"
                 isGoldenBtn -> "#5C3D06"
-                isSunnyBtn -> "#4D3B00"
+                isSunnyBtn -> "#007AFF"
                 else -> "#2C2C2E"
             }
             val txtColor = when {
-                isGoldenBtn || isSunnyBtn -> Color.parseColor("#FFD60A")
+                isGoldenBtn -> Color.parseColor("#FFD60A")
                 else -> Color.WHITE
             }
             val btn = Button(this).apply {
@@ -380,7 +380,7 @@ class MainActivity : AppCompatActivity() {
                         }
                         prefs.edit().putString("forced_weather", key).apply()
                         broadcastUpdate()
-                        Toast.makeText(this@MainActivity, "Weather: $weatherType", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this@MainActivity, "Preview: $weatherType", Toast.LENGTH_SHORT).show()
                     }
                 }
             }
