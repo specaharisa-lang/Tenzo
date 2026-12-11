@@ -121,7 +121,7 @@ class MainActivity : AppCompatActivity() {
             setContentView(rootScrollView)
 
             val headerBadge = TextView(this).apply {
-                text = "TENZO OS • BUILD 12"
+                text = "TENZO OS • BUILD 13"
                 textSize = 11f
                 setTextColor(Color.parseColor("#30D158"))
                 paint.isFakeBoldText = true
@@ -139,7 +139,7 @@ class MainActivity : AppCompatActivity() {
             mainLayout.addView(titleView)
 
             val subtitleView = TextView(this).apply {
-                text = "Locked Notch Width • Smart City Search • Grey Sky Overcast • Media & Battery Care"
+                text = "Locked Notch Width • Lunar Age Moon • Mist vs Fog • Weather Alerts"
                 textSize = 12.5f
                 setTextColor(Color.parseColor("#8E8E93"))
                 setPadding(4, 0, 0, 26)
