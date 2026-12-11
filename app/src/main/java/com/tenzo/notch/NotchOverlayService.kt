@@ -1171,7 +1171,6 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
     fun loadPrefsAndUpdate() {
         val density = resources.displayMetrics.density
         notchStyle = prefs.getInt("notch_style", 0)
-        // Strictly lock unexpanded width to the configured notchWidth value
         notchWidth = (prefs.getInt("notch_width", 225).coerceIn(130, 340)) * density
         notchHeight = (prefs.getInt("notch_height", 44).coerceIn(30, 72)) * density
         if (!prefs.getBoolean("smart_peek_enabled", true)) {
@@ -1264,7 +1263,6 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         val density = resources.displayMetrics.density
         val hasPeek = peekAlert != null && prefs.getBoolean("smart_peek_enabled", true)
 
-        // When unexpanded and no peek alert is active, lock width strictly to notchWidth
         val w = if (isExpanded) {
             maxOf(notchWidth * 1.92f, 396f * density).toInt().coerceAtLeast(120)
         } else if (hasPeek) {
@@ -2426,7 +2424,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             "rain", "drizzle" -> {
                 driftingClouds.take(3).forEach { c ->
                     val cx = rect.left + rect.width() * c.xRatio
-                    val cy = rect.top + rect.height() * 0.28f
+                    val cy = rect.top + rect.height() * c.yRatio
                     drawLushCloud(canvas, cx, cy, c.scale * 0.85f, stormTone = false)
                 }
                 weatherParticlePaint.strokeCap = Paint.Cap.ROUND
@@ -2441,7 +2439,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             "snow", "hail" -> {
                 driftingClouds.take(3).forEach { c ->
                     val cx = rect.left + rect.width() * c.xRatio
-                    val cy = rect.top + rect.height() * 0.28f
+                    val cy = rect.top + rect.height() * c.yRatio
                     drawLushCloud(canvas, cx, cy, c.scale * 0.84f, stormTone = false)
                 }
                 weatherParticlePaint.style = Paint.Style.FILL
