@@ -77,8 +77,12 @@ data class WeatherSnapshot(
     val humidity: Int,
     val dewPointC: Double = 14.0,
     val windKmh: Double,
+    val windDirLabel: String = "NW",
+    val windGustKmh: Double = 18.0,
     val uvIndex: Double,
     val precipChance: Int,
+    val precipIntensityLabel: String = "Dry",
+    val daylightProgressPct: Int = 50,
     val aqiUs: Int,
     val pressureHpa: Int = 1013,
     val visibilityKm: Double = 10.0,
@@ -235,7 +239,7 @@ class NotchOverlayService : Service() {
             }
             val notification: Notification = NotificationCompat.Builder(this, channelId)
                 .setContentTitle("Tenzo Weather Island")
-                .setContentText("Vivid weather, natural clouds & live GPS active")
+                .setContentText("iOS live weather, daylight arc & GPS active")
                 .setSmallIcon(android.R.drawable.ic_menu_compass)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setOngoing(true)
@@ -281,7 +285,7 @@ class NotchOverlayService : Service() {
 
                 val weatherUrl =
                     "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon" +
-                        "&current=temperature_2m,relative_humidity_2m,dew_point_2m,apparent_temperature,is_day,weather_code,wind_speed_10m,uv_index,cloud_cover,pressure_msl,visibility" +
+                        "&current=temperature_2m,relative_humidity_2m,dew_point_2m,apparent_temperature,is_day,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m,precipitation,uv_index,cloud_cover,pressure_msl,visibility" +
                         "&hourly=temperature_2m,weather_code,precipitation_probability" +
                         "&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max" +
                         "&timezone=auto&forecast_days=2"
@@ -312,6 +316,9 @@ class NotchOverlayService : Service() {
                 val humidity = current.getInt("relative_humidity_2m")
                 val dewPointC = current.optDouble("dew_point_2m", tempC - ((100 - humidity) / 5.0))
                 val windKmh = current.getDouble("wind_speed_10m")
+                val windDirDeg = current.optInt("wind_direction_10m", 315)
+                val windGustKmh = current.optDouble("wind_gusts_10m", windKmh * 1.35)
+                val precipMm = current.optDouble("precipitation", 0.0)
                 val uvIndex = current.optDouble("uv_index", 3.0)
                 val cloudCover = current.optInt("cloud_cover", 15)
                 val pressureHpa = current.optDouble("pressure_msl", 1013.0).toInt()
@@ -331,6 +338,9 @@ class NotchOverlayService : Service() {
                 val sunriseShort = sunriseIso.substringAfter("T").take(5)
                 val sunsetShort = sunsetIso.substringAfter("T").take(5)
                 val moonPhase = computeMoonPhaseLabel()
+                val windDir = degreesToCompass(windDirDeg)
+                val precipLabel = classifyPrecipIntensity(precipMm, code)
+                val daylightPct = computeDaylightProgressPct(sunriseIso, sunsetIso)
 
                 val hourlyObj = root.getJSONObject("hourly")
                 val timesArr = hourlyObj.getJSONArray("time")
@@ -374,8 +384,12 @@ class NotchOverlayService : Service() {
                     humidity = humidity,
                     dewPointC = dewPointC,
                     windKmh = windKmh,
+                    windDirLabel = windDir,
+                    windGustKmh = windGustKmh,
                     uvIndex = uvIndex,
                     precipChance = precipChance,
+                    precipIntensityLabel = precipLabel,
+                    daylightProgressPct = daylightPct,
                     aqiUs = aqiUs,
                     pressureHpa = pressureHpa,
                     visibilityKm = visibilityKm,
@@ -401,9 +415,39 @@ class NotchOverlayService : Service() {
         }
     }
 
+    private fun degreesToCompass(deg: Int): String {
+        val dirs = arrayOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")
+        val idx = (((deg % 360) + 360) % 360 / 45.0).toInt() % 8
+        return dirs[idx]
+    }
+
+    private fun classifyPrecipIntensity(mm: Double, code: Int): String {
+        return when {
+            code in 71..77 || code in 85..86 -> "Snowfall"
+            code in 95..99 -> "Storm Rain"
+            mm >= 7.5 || code in listOf(65, 82) -> "Heavy Rain"
+            mm >= 2.0 || code in listOf(63, 81) -> "Moderate Rain"
+            mm > 0.0 || code in listOf(51, 53, 55, 61, 80) -> "Light Rain"
+            else -> "Dry Sky"
+        }
+    }
+
+    private fun computeDaylightProgressPct(sunriseIso: String, sunsetIso: String): Int {
+        return try {
+            val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.US)
+            val now = System.currentTimeMillis()
+            val sr = fmt.parse(sunriseIso)?.time ?: return 50
+            val ss = fmt.parse(sunsetIso)?.time ?: return 50
+            if (ss <= sr) return 50
+            (((now - sr).toDouble() / (ss - sr).toDouble()) * 100.0).toInt().coerceIn(0, 100)
+        } catch (_: Exception) {
+            50
+        }
+    }
+
     private fun computeMoonPhaseLabel(): String {
         val synodicDays = 29.53058867
-        val knownNewMoonMs = 947182440000L // Jan 6, 2000 reference
+        val knownNewMoonMs = 947182440000L
         val daysSince = ((System.currentTimeMillis() - knownNewMoonMs) / 86_400_000.0) % synodicDays
         val age = if (daysSince < 0) daysSince + synodicDays else daysSince
         return when {
@@ -616,7 +660,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         style = Paint.Style.FILL
     }
     private val expandedClearCardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(226, 11, 16, 25)
+        color = Color.argb(228, 11, 16, 25)
         style = Paint.Style.FILL
     }
     private val earpieceSlotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -666,8 +710,12 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         humidity = 54,
         dewPointC = 15.0,
         windKmh = 12.0,
+        windDirLabel = "NW",
+        windGustKmh = 18.0,
         uvIndex = 4.0,
         precipChance = 10,
+        precipIntensityLabel = "Dry Sky",
+        daylightProgressPct = 42,
         aqiUs = 42,
         pressureHpa = 1013,
         visibilityKm = 10.0,
@@ -823,6 +871,23 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         return "${value.toInt()}°"
     }
 
+    private fun aqiRatingLabel(aqi: Int): String {
+        return when {
+            aqi <= 50 -> "Good"
+            aqi <= 100 -> "Moderate"
+            aqi <= 150 -> "Sensitive"
+            else -> "Unhealthy"
+        }
+    }
+
+    private fun uvRatingLabel(uv: Double): String {
+        return when {
+            uv >= 8.0 -> "High"
+            uv >= 3.0 -> "Mod"
+            else -> "Low"
+        }
+    }
+
     private fun resolveEdgeGlowColor(): Int? {
         if (!prefs.getBoolean("battery_edge_glow", true)) return null
         val pulse = 0.72f + 0.28f * sin(animPhase * 3.0f)
@@ -863,7 +928,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val density = resources.displayMetrics.density
         val w = (if (isExpanded) maxOf(notchWidth * 1.72f, 356f * density) else notchWidth).toInt().coerceAtLeast(120)
-        val h = (if (isExpanded) maxOf(notchHeight * 5.35f, 232f * density) else notchHeight).toInt().coerceAtLeast(48)
+        val h = (if (isExpanded) maxOf(notchHeight * 5.55f, 240f * density) else notchHeight).toInt().coerceAtLeast(48)
         setMeasuredDimension(w, h)
     }
 
@@ -1077,7 +1142,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                 golden || cond == "sunny" -> Color.parseColor("#FFD60A")
                 else -> Color.parseColor("#8CE8FF")
             }
-            textSize = 23.5f
+            textSize = 23f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setShadowLayer(4f, 0f, 1.5f, Color.BLACK)
         }
@@ -1090,7 +1155,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         }
         val metaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#F2F2F7")
-            textSize = 19.5f
+            textSize = 19f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setShadowLayer(3f, 0f, 1f, Color.BLACK)
         }
@@ -1101,7 +1166,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         }
         val battPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = battColor
-            textSize = 20f
+            textSize = 19.5f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setShadowLayer(3f, 0f, 1f, Color.BLACK)
         }
@@ -1127,32 +1192,25 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             heatWave -> "HEAT WAVE WARNING • $baseCondName"
             starGazing && cond != "star_gazing" -> "Star Gazing • $baseCondName"
             golden && cond == "sunny" -> "Golden Hour • $baseCondName"
-            else -> baseCondName
+            else -> "$baseCondName • ${snapshot.precipIntensityLabel}"
         }
-        canvas.drawText(statusLine, pad, 86f, condPaint)
-        canvas.drawText(formatTemp(snapshot.tempC), w - pad, 80f, bigTempPaint)
+        canvas.drawText(statusLine, pad, 85f, condPaint)
+        canvas.drawText(formatTemp(snapshot.tempC), w - pad, 79f, bigTempPaint)
 
         val hlText = "H:${formatTemp(snapshot.highC)} L:${formatTemp(snapshot.lowC)} • Feels ${formatTemp(snapshot.feelsLikeC)} • Dew ${formatTemp(snapshot.dewPointC)}"
-        canvas.drawText(hlText, pad, 118f, metaPaint)
+        canvas.drawText(hlText, pad, 116f, metaPaint)
 
-        val astroText = "↑ ${snapshot.sunriseTime}  ↓ ${snapshot.sunsetTime}  •  Moon: ${snapshot.moonPhaseLabel}  •  UV ${snapshot.uvIndex.toInt()}"
-        canvas.drawText(astroText, pad, 145f, metaPaint)
+        val astroText = "↑ ${snapshot.sunriseTime}  ↓ ${snapshot.sunsetTime} (${snapshot.daylightProgressPct}%) • ${snapshot.moonPhaseLabel}"
+        canvas.drawText(astroText, pad, 142f, metaPaint)
 
-        val envText = "AQI ${snapshot.aqiUs} • Hum ${snapshot.humidity}% • Wind ${snapshot.windKmh.toInt()}km/h • Vis ${String.format(Locale.US, "%.1f", snapshot.visibilityKm)}km • ${snapshot.pressureHpa}hPa"
-        canvas.drawText(envText, pad, 171f, metaPaint)
+        val envText = "AQI ${snapshot.aqiUs} (${aqiRatingLabel(snapshot.aqiUs)}) • UV ${snapshot.uvIndex.toInt()} (${uvRatingLabel(snapshot.uvIndex)}) • Wind ${snapshot.windKmh.toInt()} ${snapshot.windDirLabel} (G:${snapshot.windGustKmh.toInt()})"
+        canvas.drawText(envText, pad, 168f, metaPaint)
 
         val chargeStateLabel = if (battery.isCharging) "Charging" else if (battery.percentage <= 20) "Low Battery" else "Normal"
-        val alertNote = when {
-            heatWave -> "Alert: Extreme Heat"
-            snapshot.precipChance >= 60 -> "Alert: Rain ${snapshot.precipChance}%"
-            snapshot.uvIndex >= 8.0 -> "Alert: High UV"
-            starGazing -> "Sky: Star Gazing Ready"
-            else -> "Rain ${snapshot.precipChance}%"
-        }
-        val battLine = "Battery ${battery.percentage}% ($chargeStateLabel) • $alertNote"
-        canvas.drawText(battLine, pad, 196f, battPaint)
+        val battLine = "Hum ${snapshot.humidity}% • Rain ${snapshot.precipChance}% • ${snapshot.pressureHpa}hPa • Bat ${battery.percentage}% ($chargeStateLabel)"
+        canvas.drawText(battLine, pad, 194f, battPaint)
 
-        val divY = 210f
+        val divY = 208f
         canvas.drawLine(pad, divY, w - pad, divY, dividerPaint)
 
         val slots = snapshot.hourly
