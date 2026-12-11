@@ -7,7 +7,6 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
-import android.bluetooth.BluetoothDevice
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -28,7 +27,6 @@ import android.location.Geocoder
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
-import android.media.AudioManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
@@ -38,7 +36,6 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
-import android.view.animation.AccelerateDecelerateInterpolator
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
@@ -92,13 +89,6 @@ data class BatteryTelemetry(
     val isCharging: Boolean = false
 )
 
-data class SystemCapsuleAlert(
-    val title: String,
-    val detail: String,
-    val accentColor: Int,
-    val expiresAtMs: Long
-)
-
 class NotchOverlayService : Service() {
 
     private var windowManager: WindowManager? = null
@@ -106,9 +96,6 @@ class NotchOverlayService : Service() {
     private var windowParams: WindowManager.LayoutParams? = null
     private val scope = CoroutineScope(Dispatchers.Main + Job())
     private var isReceiverRegistered = false
-    private var lastChargingState: Boolean? = null
-    private var lastRingerMode: Int? = null
-    private var lastSystemStateLabel: String = "Ringer Normal"
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -127,68 +114,8 @@ class NotchOverlayService : Service() {
                         val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
                             status == BatteryManager.BATTERY_STATUS_FULL ||
                             plugged != 0
-
-                        val prevCharging = lastChargingState
-                        lastChargingState = charging
-                        if (prevCharging != null && !prevCharging && charging) {
-                            overlayView?.triggerSystemCapsule(
-                                title = "CHARGING",
-                                detail = "$pct% ⚡",
-                                accentColor = Color.parseColor("#30D158"),
-                                durationMs = 3000L
-                            )
-                        }
-
                         overlayView?.applyBatteryTelemetry(
                             BatteryTelemetry(percentage = pct, isCharging = charging)
-                        )
-                    }
-                    AudioManager.RINGER_MODE_CHANGED_ACTION -> {
-                        val mode = intent.getIntExtra(AudioManager.EXTRA_RINGER_MODE, AudioManager.RINGER_MODE_NORMAL)
-                        val prevMode = lastRingerMode
-                        lastRingerMode = mode
-                        val (label, shortTag, colorHex) = when (mode) {
-                            AudioManager.RINGER_MODE_SILENT -> Triple("Silent Mode", "SILENT", "#FF453A")
-                            AudioManager.RINGER_MODE_VIBRATE -> Triple("Vibrate Only", "VIBRATE", "#FF9F0A")
-                            else -> Triple("Ringer Normal", "SOUND ON", "#30D158")
-                        }
-                        lastSystemStateLabel = label
-                        overlayView?.updateSystemStatusSummary(lastSystemStateLabel)
-                        if (prevMode != null && prevMode != mode) {
-                            overlayView?.triggerSystemCapsule(
-                                title = shortTag,
-                                detail = "AUDIO",
-                                accentColor = Color.parseColor(colorHex),
-                                durationMs = 2600L
-                            )
-                        }
-                    }
-                    BluetoothDevice.ACTION_ACL_CONNECTED -> {
-                        lastSystemStateLabel = "Bluetooth Connected"
-                        overlayView?.updateSystemStatusSummary(lastSystemStateLabel)
-                        overlayView?.triggerSystemCapsule(
-                            title = "BT CONNECTED",
-                            detail = "AUDIO",
-                            accentColor = Color.parseColor("#0A84FF"),
-                            durationMs = 2800L
-                        )
-                    }
-                    BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
-                        lastSystemStateLabel = "Bluetooth Off"
-                        overlayView?.updateSystemStatusSummary(lastSystemStateLabel)
-                        overlayView?.triggerSystemCapsule(
-                            title = "BT DISCONNECTED",
-                            detail = "DEVICE",
-                            accentColor = Color.parseColor("#8E8E93"),
-                            durationMs = 2400L
-                        )
-                    }
-                    "com.tenzo.notch.TEST_CAPSULE" -> {
-                        overlayView?.triggerSystemCapsule(
-                            title = "CAPSULE ACTIVE",
-                            detail = "TENZO 9",
-                            accentColor = Color.parseColor("#30D158"),
-                            durationMs = 3000L
                         )
                     }
                     "com.tenzo.notch.REFRESH_WEATHER" -> {
@@ -214,35 +141,21 @@ class NotchOverlayService : Service() {
             windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
             createForegroundNotification()
 
-            val view = AnimatedNotchWeatherView(this)
-            overlayView = view
-
-            val audioMgr = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            val initialMode = audioMgr?.ringerMode ?: AudioManager.RINGER_MODE_NORMAL
-            lastRingerMode = initialMode
-            lastSystemStateLabel = when (initialMode) {
-                AudioManager.RINGER_MODE_SILENT -> "Silent Mode"
-                AudioManager.RINGER_MODE_VIBRATE -> "Vibrate Only"
-                else -> "Ringer Normal"
-            }
-            view.updateSystemStatusSummary(lastSystemStateLabel)
-
             val filter = IntentFilter().apply {
                 addAction("com.tenzo.notch.UPDATE_CONFIG")
                 addAction("com.tenzo.notch.REFRESH_WEATHER")
-                addAction("com.tenzo.notch.TEST_CAPSULE")
                 addAction(Intent.ACTION_BATTERY_CHANGED)
-                addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
-                addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
-                addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
-            } else {
-                @Suppress("DEPRECATION")
-                registerReceiver(receiver, filter)
-            }
+            ContextCompat.registerReceiver(
+                this,
+                receiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
             isReceiverRegistered = true
+
+            val view = AnimatedNotchWeatherView(this)
+            overlayView = view
 
             val initialBattery = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
             if (initialBattery != null) {
@@ -305,15 +218,15 @@ class NotchOverlayService : Service() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val channel = NotificationChannel(
                     channelId,
-                    "Tenzo Dynamic Island",
+                    "Tenzo Weather Island",
                     NotificationManager.IMPORTANCE_LOW
                 )
                 val manager = getSystemService(NotificationManager::class.java)
                 manager?.createNotificationChannel(channel)
             }
             val notification: Notification = NotificationCompat.Builder(this, channelId)
-                .setContentTitle("Tenzo Dynamic Island")
-                .setContentText("Smart capsules, battery care & live GPS active")
+                .setContentTitle("Tenzo Weather Island")
+                .setContentText("Clear weather, battery care & live GPS active")
                 .setSmallIcon(android.R.drawable.ic_menu_compass)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setOngoing(true)
@@ -631,14 +544,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
     private var notchWidth = 580f
     private var notchHeight = 114f
     private var isExpanded = false
-    private var expandProgress = 0f
-    private var expandAnimator: ValueAnimator? = null
-    private var downX = 0f
-    private var downY = 0f
-
     private var statusNote: String? = null
-    private var systemStateSummary: String = "Ringer Normal"
-    private var activeCapsule: SystemCapsuleAlert? = null
     private var frameAnimator: ValueAnimator? = null
     private var battery = BatteryTelemetry()
 
@@ -647,7 +553,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         style = Paint.Style.FILL
     }
     private val expandedClearCardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(192, 14, 19, 28)
+        color = Color.argb(185, 14, 19, 28)
         style = Paint.Style.FILL
     }
     private val earpieceSlotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -719,10 +625,6 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                 if (!isAttachedToWindow) return@addUpdateListener
                 animPhase += 0.016f
                 if (animPhase > 628f) animPhase = 0f
-                val cap = activeCapsule
-                if (cap != null && System.currentTimeMillis() > cap.expiresAtMs) {
-                    activeCapsule = null
-                }
                 updateCloudsMotion()
                 updateWindRibbons()
                 updateNaturalParticles()
@@ -733,26 +635,8 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
     }
 
     fun stopAnimator() {
-        expandAnimator?.cancel()
-        expandAnimator = null
         frameAnimator?.cancel()
         frameAnimator = null
-    }
-
-    fun triggerSystemCapsule(title: String, detail: String, accentColor: Int, durationMs: Long = 2800L) {
-        if (!prefs.getBoolean("system_capsules_enabled", true)) return
-        activeCapsule = SystemCapsuleAlert(
-            title = title,
-            detail = detail,
-            accentColor = accentColor,
-            expiresAtMs = System.currentTimeMillis() + durationMs
-        )
-        invalidate()
-    }
-
-    fun updateSystemStatusSummary(summary: String) {
-        systemStateSummary = summary
-        invalidate()
     }
 
     private fun initWindRibbons() {
@@ -842,12 +726,6 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
     }
 
     private fun resolveEdgeGlowColor(): Int? {
-        val cap = activeCapsule
-        if (cap != null && System.currentTimeMillis() <= cap.expiresAtMs) {
-            val pulse = 0.78f + 0.22f * sin(animPhase * 4.5f)
-            val alpha = (245 * pulse).toInt().coerceIn(120, 255)
-            return Color.argb(alpha, Color.red(cap.accentColor), Color.green(cap.accentColor), Color.blue(cap.accentColor))
-        }
         if (!prefs.getBoolean("battery_edge_glow", true)) return null
         val pulse = 0.72f + 0.28f * sin(animPhase * 3.0f)
         return when {
@@ -884,58 +762,21 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         }
     }
 
-    private fun animateExpandState(targetExpanded: Boolean) {
-        isExpanded = targetExpanded
-        expandAnimator?.cancel()
-        val target = if (targetExpanded) 1f else 0f
-        expandAnimator = ValueAnimator.ofFloat(expandProgress, target).apply {
-            duration = 160L
-            interpolator = AccelerateDecelerateInterpolator()
-            addUpdateListener {
-                expandProgress = it.animatedValue as Float
-                requestLayout()
-                invalidate()
-            }
-            start()
-        }
-    }
-
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val density = resources.displayMetrics.density
-        val capActive = activeCapsule != null && System.currentTimeMillis() <= (activeCapsule?.expiresAtMs ?: 0L)
-        val baseW = if (capActive && expandProgress < 0.1f) notchWidth * 1.14f else notchWidth
-        val targetW = maxOf(notchWidth * 1.72f, 356f * density)
-        val targetH = maxOf(notchHeight * 5.2f, 224f * density)
-
-        val w = (baseW + (targetW - baseW) * expandProgress).toInt().coerceAtLeast(120)
-        val h = (notchHeight + (targetH - notchHeight) * expandProgress).toInt().coerceAtLeast(48)
+        val w = (if (isExpanded) maxOf(notchWidth * 1.72f, 356f * density) else notchWidth).toInt().coerceAtLeast(120)
+        val h = (if (isExpanded) maxOf(notchHeight * 5.1f, 218f * density) else notchHeight).toInt().coerceAtLeast(48)
         setMeasuredDimension(w, h)
     }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        val density = resources.displayMetrics.density
-        val slopPx = 18f * density
-        when (event.action) {
-            MotionEvent.ACTION_DOWN -> {
-                downX = event.x
-                downY = event.y
-                return true
-            }
-            MotionEvent.ACTION_UP -> {
-                val dx = event.x - downX
-                val dy = event.y - downY
-                if (isExpanded && dy < -28f * density) {
-                    particles.clear()
-                    animateExpandState(false)
-                    return true
-                }
-                if (abs(dx) <= slopPx && abs(dy) <= slopPx) {
-                    particles.clear()
-                    animateExpandState(!isExpanded)
-                    return true
-                }
-            }
+        if (event.action == MotionEvent.ACTION_DOWN) {
+            isExpanded = !isExpanded
+            particles.clear()
+            requestLayout()
+            invalidate()
+            return true
         }
         return super.onTouchEvent(event)
     }
@@ -947,7 +788,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         if (w <= 0f || h <= 0f) return
 
         val rect = RectF(0f, 0f, w, h)
-        val basePaint = if (expandProgress > 0.35f) expandedClearCardPaint else clearSurfacePaint
+        val basePaint = if (isExpanded) expandedClearCardPaint else clearSurfacePaint
 
         clipPath.reset()
         when (notchStyle) {
@@ -974,45 +815,41 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             2 -> {
                 val gap = 14f
                 val orbSize = minOf(h, 96f)
-                val mainW = if (expandProgress > 0.5f) w else (w - orbSize - gap).coerceAtLeast(h)
+                val mainW = (w - orbSize - gap).coerceAtLeast(h)
                 val mainRect = RectF(0f, 0f, mainW, h)
-                val cornerR = (h / 2f) * (1f - expandProgress) + 50f * expandProgress
+                val orbRect = RectF(mainW + gap, 0f, w, orbSize)
 
-                canvas.drawRoundRect(mainRect, cornerR, cornerR, basePaint)
-                canvas.drawRoundRect(mainRect, cornerR, cornerR, borderOutlinePaint)
-                if (expandProgress < 0.25f) {
-                    val orbRect = RectF(mainW + gap, 0f, w, orbSize)
-                    canvas.drawRoundRect(orbRect, orbSize / 2f, orbSize / 2f, basePaint)
-                    canvas.drawRoundRect(orbRect, orbSize / 2f, orbSize / 2f, borderOutlinePaint)
-                }
+                canvas.drawRoundRect(mainRect, h / 2f, h / 2f, basePaint)
+                canvas.drawRoundRect(mainRect, h / 2f, h / 2f, borderOutlinePaint)
+                canvas.drawRoundRect(orbRect, orbSize / 2f, orbSize / 2f, basePaint)
+                canvas.drawRoundRect(orbRect, orbSize / 2f, orbSize / 2f, borderOutlinePaint)
 
-                clipPath.addRoundRect(mainRect, cornerR, cornerR, Path.Direction.CW)
+                clipPath.addRoundRect(mainRect, h / 2f, h / 2f, Path.Direction.CW)
                 canvas.save()
                 canvas.clipPath(clipPath)
                 drawSeamlessAtmosphere(canvas, mainRect)
                 drawWeatherLayer(canvas, mainRect)
-                drawNaturalGlassFinish(canvas, mainRect, cornerR, isClassicNotch = false)
+                drawNaturalGlassFinish(canvas, mainRect, h / 2f, isClassicNotch = false)
                 canvas.restore()
-                drawBatteryEdgeGlow(canvas, mainRect, cornerR, isClassicNotch = false)
+                drawBatteryEdgeGlow(canvas, mainRect, h / 2f, isClassicNotch = false)
             }
             3 -> {
-                val capW = w * (0.84f + 0.16f * expandProgress)
+                val capW = if (isExpanded) w else w * 0.84f
                 val capRect = RectF((w - capW) / 2f, 0f, (w + capW) / 2f, h)
-                val cornerR = (h / 2f) * (1f - expandProgress) + 50f * expandProgress
-                clipPath.addRoundRect(capRect, cornerR, cornerR, Path.Direction.CW)
+                clipPath.addRoundRect(capRect, h / 2f, h / 2f, Path.Direction.CW)
 
                 canvas.drawPath(clipPath, basePaint)
                 canvas.save()
                 canvas.clipPath(clipPath)
                 drawSeamlessAtmosphere(canvas, capRect)
                 drawWeatherLayer(canvas, capRect)
-                drawNaturalGlassFinish(canvas, capRect, cornerR, isClassicNotch = false)
+                drawNaturalGlassFinish(canvas, capRect, h / 2f, isClassicNotch = false)
                 canvas.restore()
-                canvas.drawRoundRect(capRect, cornerR, cornerR, borderOutlinePaint)
-                drawBatteryEdgeGlow(canvas, capRect, cornerR, isClassicNotch = false)
+                canvas.drawRoundRect(capRect, h / 2f, h / 2f, borderOutlinePaint)
+                drawBatteryEdgeGlow(canvas, capRect, h / 2f, isClassicNotch = false)
             }
             else -> {
-                val r = (h / 2f) * (1f - expandProgress) + 52f * expandProgress
+                val r = if (isExpanded) 52f else h / 2f
                 clipPath.addRoundRect(rect, r, r, Path.Direction.CW)
 
                 canvas.drawPath(clipPath, basePaint)
@@ -1027,9 +864,9 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             }
         }
 
-        if (expandProgress >= 0.55f) {
+        if (isExpanded) {
             drawFullIosWeatherCard(canvas, w, h)
-        } else if (expandProgress <= 0.45f) {
+        } else {
             drawBoldAlignedReadout(canvas, w, h)
         }
     }
@@ -1097,21 +934,6 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             else -> RectF(0f, 0f, w, h)
         }
 
-        val padX = (pillRect.width() * 0.06f).coerceIn(14f, 28f)
-        val cap = activeCapsule
-        if (cap != null && System.currentTimeMillis() <= cap.expiresAtMs) {
-            val capFont = (pillRect.height() * 0.36f).coerceIn(22f, 34f)
-            tempPaint.textSize = capFont
-            badgePaint.textSize = capFont
-            badgePaint.color = cap.accentColor
-
-            val fm = tempPaint.fontMetrics
-            val baselineY = pillRect.centerY() - (fm.ascent + fm.descent) / 2f
-            canvas.drawText(cap.title, pillRect.left + padX, baselineY, tempPaint)
-            canvas.drawText(cap.detail, pillRect.right - padX, baselineY, badgePaint)
-            return
-        }
-
         val fontSize = (pillRect.height() * 0.48f).coerceIn(28f, 44f)
         tempPaint.textSize = fontSize
         badgePaint.textSize = fontSize * 0.90f
@@ -1121,6 +943,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             else -> Color.parseColor("#F2F2F7")
         }
 
+        val padX = (pillRect.width() * 0.06f).coerceIn(14f, 28f)
         val fm = tempPaint.fontMetrics
         val baselineY = pillRect.centerY() - (fm.ascent + fm.descent) / 2f
 
@@ -1146,7 +969,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         }
         val condPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = if (golden || cond == "sunny") Color.parseColor("#FFD60A") else Color.parseColor("#8CE8FF")
-            textSize = 24f
+            textSize = 25f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setShadowLayer(4f, 0f, 1.5f, Color.BLACK)
         }
@@ -1170,7 +993,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         }
         val battPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = battColor
-            textSize = 20.5f
+            textSize = 21f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setShadowLayer(3f, 0f, 1f, Color.BLACK)
         }
@@ -1189,7 +1012,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             "thunder" -> "Thunderstorm"
             else -> cond.replaceFirstChar { it.uppercase() }
         }
-        val statusLine = if (golden && cond == "sunny") "Golden Hour • $prettyCond" else "$prettyCond • $systemStateSummary"
+        val statusLine = if (golden && cond == "sunny") "Golden Hour • $prettyCond" else prettyCond
         canvas.drawText(statusLine, pad, 90f, condPaint)
         canvas.drawText(formatTemp(snapshot.tempC), w - pad, 82f, bigTempPaint)
 
