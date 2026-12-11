@@ -35,6 +35,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
@@ -240,7 +241,7 @@ class NotchOverlayService : Service() {
             }
             val notification: Notification = NotificationCompat.Builder(this, channelId)
                 .setContentTitle("Tenzo Weather Island")
-                .setContentText("Smart cloud & GPS weather active")
+                .setContentText("World city & live GPS weather active")
                 .setSmallIcon(android.R.drawable.ic_menu_compass)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setOngoing(true)
@@ -263,22 +264,30 @@ class NotchOverlayService : Service() {
     private fun fetchLiveGpsWeather() {
         scope.launch(Dispatchers.IO) {
             try {
-                val coords = resolveFreshDeviceCoordinates()
-                if (coords == null) {
-                    withContext(Dispatchers.Main) {
-                        overlayView?.setStatusNote("Location Off / Permission Needed")
+                val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+                val useCustomCity = prefs.getBoolean("use_custom_location", false)
+
+                val lat: Double
+                val lon: Double
+                val areaCityName: String
+
+                if (useCustomCity && prefs.contains("custom_lat") && prefs.contains("custom_lon")) {
+                    lat = prefs.getFloat("custom_lat", 24.8607f).toDouble()
+                    lon = prefs.getFloat("custom_lon", 67.0011f).toDouble()
+                    areaCityName = prefs.getString("custom_location_label", "Custom City") ?: "Custom City"
+                } else {
+                    val coords = resolveFreshDeviceCoordinates()
+                    if (coords == null) {
+                        withContext(Dispatchers.Main) {
+                            overlayView?.setStatusNote("Location Off / Permission Needed")
+                        }
+                        return@launch
                     }
-                    return@launch
+                    lat = coords.first
+                    lon = coords.second
+                    areaCityName = resolveExactAreaAndCity(lat, lon)
+                    prefs.edit().putString("detected_location_label", areaCityName).apply()
                 }
-
-                val lat = coords.first
-                val lon = coords.second
-                val areaCityName = resolveExactAreaAndCity(lat, lon)
-
-                getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
-                    .edit()
-                    .putString("detected_location_label", areaCityName)
-                    .apply()
 
                 val weatherUrl =
                     "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon" +
@@ -363,7 +372,9 @@ class NotchOverlayService : Service() {
                         wmoCode = codesArr.getInt(idx),
                         isDay = isDay,
                         cloudCoverPct = hrCloud,
-                        precipMm = if (offset == 0) precipMm else 0.0
+                        precipMm = if (offset == 0) precipMm else 0.0,
+                        visibilityKm = visibilityKm,
+                        humidity = humidity
                     )
                     slots.add(
                         HourlySlot(
@@ -380,7 +391,9 @@ class NotchOverlayService : Service() {
                     wmoCode = code,
                     isDay = isDay,
                     cloudCoverPct = effectiveCloud,
-                    precipMm = precipMm
+                    precipMm = precipMm,
+                    visibilityKm = visibilityKm,
+                    humidity = humidity
                 )
                 val starGazingLive = !isDay && effectiveCloud <= 20 && (code == 0 || code == 1)
                 val heatWaveLive = tempC >= 38.0 || feelsC >= 40.0 || highC >= 40.0
@@ -452,14 +465,17 @@ class NotchOverlayService : Service() {
         wmoCode: Int,
         isDay: Boolean,
         cloudCoverPct: Int,
-        precipMm: Double
+        precipMm: Double,
+        visibilityKm: Double = 10.0,
+        humidity: Int = 55
     ): String {
         return when {
             wmoCode in 95..99 -> "thunder"
             wmoCode in 71..77 || wmoCode in 85..86 -> "snow"
             precipMm > 0.0 || wmoCode in 61..67 || wmoCode in 80..82 -> "rain"
             wmoCode in 51..57 -> "drizzle"
-            wmoCode in 45..48 -> "fog"
+            wmoCode in 45..48 -> if (visibilityKm < 1.2) "fog" else "mist"
+            humidity >= 85 && visibilityKm in 1.2..4.5 -> "mist"
             cloudCoverPct >= 65 || wmoCode == 3 -> "clouds"
             cloudCoverPct >= 22 || wmoCode in 1..2 -> "partly_cloudy"
             wmoCode == 0 -> if (isDay) "sunny" else "night_clear"
@@ -689,6 +705,8 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
     private var notchWidth = 580f
     private var notchHeight = 114f
     private var isExpanded = false
+    private var expandAnimProgress = 0f
+    private var expandAnimator: ValueAnimator? = null
     private var statusNote: String? = null
     private var frameAnimator: ValueAnimator? = null
     private var battery = BatteryTelemetry()
@@ -801,6 +819,8 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
     fun stopAnimator() {
         frameAnimator?.cancel()
         frameAnimator = null
+        expandAnimator?.cancel()
+        expandAnimator = null
     }
 
     private fun initWindRibbons() {
@@ -973,8 +993,10 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val density = resources.displayMetrics.density
-        val w = (if (isExpanded) maxOf(notchWidth * 1.72f, 356f * density) else notchWidth).toInt().coerceAtLeast(120)
-        val h = (if (isExpanded) maxOf(notchHeight * 5.75f, 248f * density) else notchHeight).toInt().coerceAtLeast(48)
+        val targetW = maxOf(notchWidth * 1.72f, 356f * density)
+        val targetH = maxOf(notchHeight * 5.75f, 248f * density)
+        val w = (notchWidth + (targetW - notchWidth) * expandAnimProgress).toInt().coerceAtLeast(120)
+        val h = (notchHeight + (targetH - notchHeight) * expandAnimProgress).toInt().coerceAtLeast(48)
         setMeasuredDimension(w, h)
     }
 
@@ -983,8 +1005,18 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         if (event.action == MotionEvent.ACTION_DOWN) {
             isExpanded = !isExpanded
             particles.clear()
-            requestLayout()
-            invalidate()
+            expandAnimator?.cancel()
+            val target = if (isExpanded) 1f else 0f
+            expandAnimator = ValueAnimator.ofFloat(expandAnimProgress, target).apply {
+                duration = 230
+                interpolator = DecelerateInterpolator()
+                addUpdateListener {
+                    expandAnimProgress = it.animatedValue as Float
+                    requestLayout()
+                    invalidate()
+                }
+                start()
+            }
             return true
         }
         return super.onTouchEvent(event)
@@ -997,7 +1029,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         if (w <= 0f || h <= 0f) return
 
         val rect = RectF(0f, 0f, w, h)
-        val basePaint = if (isExpanded) expandedClearCardPaint else clearSurfacePaint
+        val basePaint = if (expandAnimProgress > 0.5f) expandedClearCardPaint else clearSurfacePaint
 
         clipPath.reset()
         when (notchStyle) {
@@ -1043,7 +1075,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                 drawBatteryEdgeGlow(canvas, mainRect, h / 2f, isClassicNotch = false)
             }
             3 -> {
-                val capW = if (isExpanded) w else w * 0.84f
+                val capW = if (expandAnimProgress > 0.5f) w else w * 0.84f
                 val capRect = RectF((w - capW) / 2f, 0f, (w + capW) / 2f, h)
                 clipPath.addRoundRect(capRect, h / 2f, h / 2f, Path.Direction.CW)
 
@@ -1058,7 +1090,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                 drawBatteryEdgeGlow(canvas, capRect, h / 2f, isClassicNotch = false)
             }
             else -> {
-                val r = if (isExpanded) 52f else h / 2f
+                val r = if (expandAnimProgress > 0.5f) 52f else h / 2f
                 clipPath.addRoundRect(rect, r, r, Path.Direction.CW)
 
                 canvas.drawPath(clipPath, basePaint)
@@ -1073,7 +1105,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             }
         }
 
-        if (isExpanded) {
+        if (expandAnimProgress > 0.65f) {
             drawFullIosWeatherCard(canvas, w, h)
         } else {
             drawBoldAlignedReadout(canvas, w, h)
@@ -1096,7 +1128,8 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             cond == "rain" || cond == "drizzle" -> Color.argb(125, 42, 128, 214)
             cond == "thunder" -> Color.argb(140, 88, 54, 148)
             cond == "snow" || cond == "hail" -> Color.argb(115, 130, 178, 232)
-            cond == "fog" || cond == "mist" || cond == "haze" -> Color.argb(115, 170, 186, 206)
+            cond == "fog" -> Color.argb(135, 142, 156, 174)
+            cond == "mist" || cond == "haze" -> Color.argb(105, 178, 212, 228)
             cond == "smoke" -> Color.argb(120, 120, 126, 136)
             cond == "dust" -> Color.argb(135, 220, 136, 38)
             cond == "windy" -> Color.argb(115, 56, 162, 228)
@@ -1249,7 +1282,6 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         val astroText = "↑ ${snapshot.sunriseTime}  ↓ ${snapshot.sunsetTime} (${snapshot.daylightProgressPct}%) • ${snapshot.moonPhaseLabel}"
         canvas.drawText(astroText, pad, 138f, metaPaint)
 
-        // Daylight progress bar
         val barLeft = pad
         val barRight = w - pad
         val barTop = 146f
@@ -1305,11 +1337,15 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                     "rain", "drizzle" -> "${slot.precipProb}%"
                     "snow", "hail" -> "SNOW"
                     "thunder" -> "STRM"
-                    else -> "FOG"
+                    "fog" -> "FOG"
+                    "mist" -> "MIST"
+                    else -> "HAZE"
                 }
                 iconPaint.color = when (slot.condition) {
                     "sunny", "partly_cloudy" -> Color.parseColor("#FFD60A")
                     "night_clear", "star_gazing" -> Color.parseColor("#A5C8FF")
+                    "mist" -> Color.parseColor("#8CE8FF")
+                    "fog" -> Color.parseColor("#D1D1D6")
                     else -> Color.parseColor("#64D2FF")
                 }
                 canvas.drawText(shortCond, cx, divY + 56f, iconPaint)
@@ -1659,47 +1695,149 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         }
     }
 
-    private fun drawFogMistLayer(canvas: Canvas, rect: RectF, cond: String) {
-        val baseMist = when (cond) {
-            "smoke" -> Color.argb(125, 145, 148, 154)
-            "mist" -> Color.argb(115, 198, 214, 226)
-            else -> Color.argb(135, 212, 218, 226)
+    /**
+     * Distinct, realistic animated MIST:
+     * Light, airy, translucent moisture wisps + gentle rising dew micro-motes
+     * so the scene stays soft and luminous rather than heavy or opaque.
+     */
+    private fun drawMistLayer(canvas: Canvas, rect: RectF) {
+        val w = rect.width().coerceAtLeast(1f)
+        val h = rect.height().coerceAtLeast(1f)
+
+        val softDewWash = LinearGradient(
+            rect.left,
+            rect.top,
+            rect.right,
+            rect.bottom,
+            intArrayOf(
+                Color.argb(28, 196, 232, 248),
+                Color.argb(62, 218, 242, 252),
+                Color.argb(36, 185, 224, 244)
+            ),
+            floatArrayOf(0f, 0.5f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        weatherParticlePaint.shader = softDewWash
+        weatherParticlePaint.style = Paint.Style.FILL
+        canvas.drawRect(rect, weatherParticlePaint)
+        weatherParticlePaint.shader = null
+
+        val streakPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
         }
-        val drift1 = sin(animPhase * 0.65f) * (rect.width() * 0.14f)
-        val drift2 = cos(animPhase * 0.45f + 1.2f) * (rect.width() * 0.16f)
+        for (i in 0 until 6) {
+            val baseY = rect.top + h * (0.20f + i * 0.12f)
+            val driftX = sin(animPhase * 0.9f + i * 1.15f) * (w * 0.10f)
+            val streakLen = w * (0.24f + (i % 3) * 0.08f)
+            val startX = rect.left + (((i * 0.21f) + animPhase * 0.06f) % 1.1f - 0.1f) * w + driftX * 0.35f
+            val endX = startX + streakLen
+
+            val wispPath = Path()
+            val segs = 14
+            for (s in 0..segs) {
+                val t = s.toFloat() / segs
+                val px = startX + t * streakLen
+                val py = baseY + sin(t * Math.PI * 2.0 + animPhase * 1.8f + i).toFloat() * 2.2f
+                if (s == 0) wispPath.moveTo(px, py) else wispPath.lineTo(px, py)
+            }
+
+            streakPaint.strokeWidth = 2.0f + (i % 2) * 0.8f
+            streakPaint.shader = LinearGradient(
+                startX,
+                baseY,
+                endX,
+                baseY,
+                intArrayOf(
+                    Color.TRANSPARENT,
+                    Color.argb(95, 224, 245, 255),
+                    Color.argb(115, 245, 252, 255),
+                    Color.TRANSPARENT
+                ),
+                floatArrayOf(0f, 0.3f, 0.7f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawPath(wispPath, streakPaint)
+        }
+        streakPaint.shader = null
+
+        weatherParticlePaint.style = Paint.Style.FILL
+        for (i in 0 until 12) {
+            val mx = rect.left + (((i * 0.13f) + sin(animPhase * 0.7f + i) * 0.05f + 1f) % 1f) * w
+            val my = rect.top + h * (0.18f + ((i * 0.19f + animPhase * 0.04f) % 0.68f))
+            val alpha = (55 + 55 * sin(animPhase * 2.1f + i * 0.9f)).toInt().coerceIn(25, 120)
+            weatherParticlePaint.color = Color.argb(alpha, 232, 248, 255)
+            canvas.drawCircle(mx, my, 1.3f + (i % 3) * 0.7f, weatherParticlePaint)
+        }
+    }
+
+    /**
+     * Distinct, realistic animated FOG / SMOKE / HAZE:
+     * Heavy, dense, low-lying rolling fog banks with billowing wave crests
+     * and slow drifting vapor masses.
+     */
+    private fun drawFogLayer(canvas: Canvas, rect: RectF, cond: String) {
+        val w = rect.width().coerceAtLeast(1f)
+        val h = rect.height().coerceAtLeast(1f)
+
+        val baseMist = when (cond) {
+            "smoke" -> Color.argb(145, 134, 138, 146)
+            "haze" -> Color.argb(128, 206, 186, 152)
+            else -> Color.argb(155, 196, 206, 220)
+        }
+        val drift1 = sin(animPhase * 0.55f) * (w * 0.16f)
+        val drift2 = cos(animPhase * 0.42f + 1.3f) * (w * 0.18f)
 
         val band1 = LinearGradient(
             rect.left + drift1,
             rect.top,
             rect.right + drift1,
-            rect.top + rect.height() * 0.65f,
-            intArrayOf(Color.TRANSPARENT, baseMist, Color.argb(155, 235, 240, 245), Color.TRANSPARENT),
-            floatArrayOf(0f, 0.35f, 0.7f, 1f),
+            rect.top + h * 0.72f,
+            intArrayOf(Color.argb(80, 180, 190, 204), baseMist, Color.argb(175, 228, 234, 242), Color.argb(80, 180, 190, 204)),
+            floatArrayOf(0f, 0.32f, 0.68f, 1f),
             Shader.TileMode.CLAMP
         )
         weatherParticlePaint.shader = band1
         weatherParticlePaint.style = Paint.Style.FILL
-        canvas.drawRect(rect.left, rect.top, rect.right, rect.top + rect.height() * 0.65f, weatherParticlePaint)
+        canvas.drawRect(rect.left, rect.top, rect.right, rect.top + h * 0.72f, weatherParticlePaint)
 
         val band2 = LinearGradient(
             rect.left + drift2,
-            rect.top + rect.height() * 0.35f,
+            rect.top + h * 0.30f,
             rect.right + drift2,
             rect.bottom,
-            intArrayOf(Color.TRANSPARENT, baseMist, Color.TRANSPARENT),
-            floatArrayOf(0f, 0.5f, 1f),
+            intArrayOf(Color.TRANSPARENT, baseMist, Color.argb(165, 214, 222, 232), Color.TRANSPARENT),
+            floatArrayOf(0f, 0.45f, 0.75f, 1f),
             Shader.TileMode.CLAMP
         )
         weatherParticlePaint.shader = band2
-        canvas.drawRect(rect.left, rect.top + rect.height() * 0.35f, rect.right, rect.bottom, weatherParticlePaint)
+        canvas.drawRect(rect.left, rect.top + h * 0.30f, rect.right, rect.bottom, weatherParticlePaint)
         weatherParticlePaint.shader = null
 
-        weatherParticlePaint.style = Paint.Style.FILL
-        for (i in 0 until 5) {
-            val wx = rect.left + (((i * 0.24f) + animPhase * 0.05f) % 1.15f - 0.08f) * rect.width()
-            val wy = rect.top + rect.height() * (0.28f + (i % 3) * 0.22f) + sin(animPhase * 1.4f + i) * 2.5f
-            val wRadius = rect.height() * (0.24f + (i % 2) * 0.08f)
-            weatherParticlePaint.color = Color.argb(if (cond == "smoke") 80 else 70, 235, 240, 246)
+        // Rolling low-lying fog bank crest
+        val bankPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.argb(if (cond == "smoke") 125 else 115, 216, 224, 234)
+        }
+        val bankPath = Path()
+        val steps = 24
+        val crestBaseY = rect.top + h * 0.68f
+        bankPath.moveTo(rect.left, rect.bottom)
+        for (i in 0..steps) {
+            val t = i.toFloat() / steps
+            val px = rect.left + t * w
+            val py = crestBaseY + sin(t * Math.PI * 3.0 + animPhase * 1.15f).toFloat() * (h * 0.08f)
+            bankPath.lineTo(px, py)
+        }
+        bankPath.lineTo(rect.right, rect.bottom)
+        bankPath.close()
+        canvas.drawPath(bankPath, bankPaint)
+
+        for (i in 0 until 6) {
+            val wx = rect.left + (((i * 0.22f) + animPhase * 0.045f) % 1.2f - 0.1f) * w
+            val wy = rect.top + h * (0.26f + (i % 3) * 0.22f) + sin(animPhase * 1.2f + i) * 3.0f
+            val wRadius = h * (0.28f + (i % 2) * 0.10f)
+            weatherParticlePaint.color = Color.argb(if (cond == "smoke") 105 else 95, 232, 238, 246)
             canvas.drawCircle(wx, wy, wRadius, weatherParticlePaint)
         }
     }
@@ -1868,8 +2006,11 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             "thunder" -> {
                 drawThunderstormLayer(canvas, rect)
             }
-            "fog", "mist", "smoke", "haze" -> {
-                drawFogMistLayer(canvas, rect, cond)
+            "mist" -> {
+                drawMistLayer(canvas, rect)
+            }
+            "fog", "smoke", "haze" -> {
+                drawFogLayer(canvas, rect, cond)
             }
             "dust" -> {
                 drawDustStormLayer(canvas, rect)
@@ -1886,7 +2027,7 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         if (w <= 0 || h <= 0) return
 
         val cond = activeWeatherCondition()
-        val targetCount = if (isExpanded) 42 else 26
+        val targetCount = if (expandAnimProgress > 0.65f) 42 else 26
 
         while (particles.size < targetCount) {
             val depth = Random.nextFloat()
