@@ -52,6 +52,7 @@ class MainActivity : AppCompatActivity() {
     private var offsetXValText: TextView? = null
     private var locationStatusText: TextView? = null
     private var notifAccessStatusText: TextView? = null
+    private var savedPlacesContainer: LinearLayout? = null
 
     private val styleButtons = ArrayList<TextView>()
     private val presetButtons = ArrayList<TextView>()
@@ -79,7 +80,7 @@ class MainActivity : AppCompatActivity() {
             setContentView(rootScrollView)
 
             val headerBadge = TextView(this).apply {
-                text = "TENZO OS • BUILD 11"
+                text = "TENZO OS • BUILD 12"
                 textSize = 11f
                 setTextColor(Color.parseColor("#30D158"))
                 paint.isFakeBoldText = true
@@ -97,7 +98,7 @@ class MainActivity : AppCompatActivity() {
             mainLayout.addView(titleView)
 
             val subtitleView = TextView(this).apply {
-                text = "Media Pill • Call/Timer • Smart Peek • Battery Care • Screen-Off Guard"
+                text = "Heat Wave • Rain Countdown • Sunrise/Sunset • Media Pill • Battery Care"
                 textSize = 12.5f
                 setTextColor(Color.parseColor("#8E8E93"))
                 setPadding(4, 0, 0, 26)
@@ -153,9 +154,11 @@ class MainActivity : AppCompatActivity() {
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(0, 12, 0, 0)
             }
+            val activePlace = prefs.getString("manual_location_label", "") ?: ""
             val savedArea = prefs.getString("detected_location_label", "") ?: ""
             val locTv = TextView(this).apply {
                 text = when {
+                    activePlace.isNotEmpty() -> "Location: $activePlace (Pinned)"
                     savedArea.isNotEmpty() -> "Location: $savedArea"
                     hasLocationPermission() -> "GPS: Detecting Area..."
                     else -> "GPS: Tap Sync to Allow"
@@ -174,7 +177,11 @@ class MainActivity : AppCompatActivity() {
                 setPadding(24, 14, 24, 14)
                 paint.isFakeBoldText = true
                 setOnClickListener {
-                    prefs.edit().putString("forced_weather", "").apply()
+                    prefs.edit()
+                        .putString("forced_weather", "")
+                        .putString("manual_location_label", "")
+                        .apply()
+                    rebuildSavedPlacesChips(prefs)
                     ensureLocationPermission()
                     broadcastRefreshWeather()
                     Toast.makeText(this@MainActivity, "Syncing exact area weather...", Toast.LENGTH_SHORT).show()
@@ -553,7 +560,7 @@ class MainActivity : AppCompatActivity() {
 
             mainLayout.addView(batteryCard)
 
-            mainLayout.addView(createSectionHeader("WEATHER PREFERENCES"))
+            mainLayout.addView(createSectionHeader("WEATHER PREFERENCES & SAVED PLACES"))
             val weatherCtrlCard = createIosCard()
             val unitRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -584,6 +591,63 @@ class MainActivity : AppCompatActivity() {
             unitRow.addView(unitCol)
             unitRow.addView(unitSwitch)
             weatherCtrlCard.addView(unitRow)
+
+            weatherCtrlCard.addView(createDivider())
+
+            weatherCtrlCard.addView(TextView(this).apply {
+                text = "Saved Locations (comma-separated, e.g. Islamabad, Nathia Gali)"
+                textSize = 12f
+                setTextColor(Color.parseColor("#8E8E93"))
+                setPadding(0, 12, 0, 6)
+            })
+
+            val placesInput = EditText(this).apply {
+                setText(prefs.getString("saved_weather_places", "Islamabad, Nathia Gali") ?: "")
+                hint = "e.g. Islamabad, Nathia Gali, Lahore"
+                setTextColor(Color.WHITE)
+                setHintTextColor(Color.parseColor("#636366"))
+                textSize = 13f
+                background = createPillDrawable("#2C2C2E", 16f)
+                setPadding(20, 14, 20, 14)
+            }
+            weatherCtrlCard.addView(placesInput)
+
+            val savePlacesBtn = TextView(this).apply {
+                text = "Save Places"
+                textSize = 12.5f
+                setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+                background = createPillDrawable("#2C2C2E", 16f)
+                setPadding(18, 14, 18, 14)
+                paint.isFakeBoldText = true
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    topMargin = 10
+                }
+                setOnClickListener {
+                    val cleanedPlaces = placesInput.text.toString().trim()
+                    prefs.edit().putString("saved_weather_places", cleanedPlaces).apply()
+                    rebuildSavedPlacesChips(prefs)
+                    Toast.makeText(this@MainActivity, "Saved places updated", Toast.LENGTH_SHORT).show()
+                }
+            }
+            weatherCtrlCard.addView(savePlacesBtn)
+
+            val placesBox = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    topMargin = 10
+                }
+            }
+            savedPlacesContainer = placesBox
+            weatherCtrlCard.addView(placesBox)
+            rebuildSavedPlacesChips(prefs)
+
             mainLayout.addView(weatherCtrlCard)
 
             mainLayout.addView(createSectionHeader("NOTCH STYLE"))
@@ -720,22 +784,26 @@ class MainActivity : AppCompatActivity() {
             }
             val weathers = arrayOf(
                 "Live GPS", "Sunny", "Partly Cloudy",
-                "Golden Hour", "Night Clear", "Clouds",
-                "Rain", "Thunder", "Snow",
-                "Drizzle", "Hail", "Fog",
-                "Mist", "Windy", "Dust"
+                "Golden Hour", "Night Clear", "Heat Wave",
+                "Clouds", "Rain", "Thunder",
+                "Snow", "Drizzle", "Hail",
+                "Fog", "Mist", "Windy",
+                "Dust"
             )
             weathers.forEach { weatherType ->
                 val isLiveBtn = weatherType == "Live GPS"
                 val isGoldenBtn = weatherType == "Golden Hour"
                 val isSunnyBtn = weatherType == "Sunny"
+                val isHeatBtn = weatherType == "Heat Wave"
                 val bgHex = when {
                     isLiveBtn -> "#0A84FF"
+                    isHeatBtn -> "#691B09"
                     isGoldenBtn -> "#5C3D06"
                     isSunnyBtn -> "#4D3B00"
                     else -> "#2C2C2E"
                 }
                 val txtColor = when {
+                    isHeatBtn -> Color.parseColor("#FF6B4A")
                     isGoldenBtn || isSunnyBtn -> Color.parseColor("#FFD60A")
                     else -> Color.WHITE
                 }
@@ -756,6 +824,7 @@ class MainActivity : AppCompatActivity() {
                                 "Golden Hour" -> "golden_hour"
                                 "Partly Cloudy" -> "partly_cloudy"
                                 "Night Clear" -> "night_clear"
+                                "Heat Wave" -> "heat_wave"
                                 else -> weatherType.lowercase(Locale.US)
                             }
                             prefs.edit().putString("forced_weather", key).apply()
@@ -779,14 +848,83 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun rebuildSavedPlacesChips(prefs: SharedPreferences) {
+        val box = savedPlacesContainer ?: return
+        box.removeAllViews()
+
+        val pinned = prefs.getString("manual_location_label", "") ?: ""
+        val rawPlaces = prefs.getString("saved_weather_places", "Islamabad, Nathia Gali") ?: ""
+        val places = rawPlaces.split(",")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val gpsChip = TextView(this).apply {
+            val selected = pinned.isEmpty()
+            text = "Live GPS"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setPadding(16, 12, 16, 12)
+            paint.isFakeBoldText = true
+            setTextColor(Color.WHITE)
+            background = createPillDrawable(if (selected) "#0A84FF" else "#2C2C2E", 15f)
+            setOnClickListener {
+                prefs.edit().putString("manual_location_label", "").apply()
+                rebuildSavedPlacesChips(prefs)
+                onResume()
+                broadcastRefreshWeather()
+                Toast.makeText(this@MainActivity, "Switched to Live GPS", Toast.LENGTH_SHORT).show()
+            }
+        }
+        row.addView(gpsChip)
+
+        places.take(2).forEach { placeName ->
+            val selected = pinned.equals(placeName, ignoreCase = true)
+            val placeChip = TextView(this).apply {
+                text = placeName
+                textSize = 12f
+                gravity = Gravity.CENTER
+                setPadding(16, 12, 16, 12)
+                paint.isFakeBoldText = true
+                setTextColor(Color.WHITE)
+                background = createPillDrawable(if (selected) "#0A84FF" else "#2C2C2E", 15f)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    leftMargin = 10
+                }
+                setOnClickListener {
+                    prefs.edit().putString("manual_location_label", placeName).apply()
+                    locationStatusText?.text = "Location: $placeName (Pinned)"
+                    locationStatusText?.setTextColor(Color.parseColor("#30D158"))
+                    rebuildSavedPlacesChips(prefs)
+                    broadcastRefreshWeather()
+                    Toast.makeText(this@MainActivity, "Pinned location: $placeName", Toast.LENGTH_SHORT).show()
+                }
+            }
+            row.addView(placeChip)
+        }
+        box.addView(row)
+    }
+
     override fun onResume() {
         super.onResume()
         try {
             val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+            val pinned = prefs.getString("manual_location_label", "") ?: ""
             val savedArea = prefs.getString("detected_location_label", "") ?: ""
-            if (savedArea.isNotEmpty()) {
+            if (pinned.isNotEmpty()) {
+                locationStatusText?.text = "Location: $pinned (Pinned)"
+            } else if (savedArea.isNotEmpty()) {
                 locationStatusText?.text = "Location: $savedArea"
             }
+            rebuildSavedPlacesChips(prefs)
             val granted = isNotificationListenerEnabled()
             notifAccessStatusText?.text = if (granted) {
                 "Notification Access: Granted"
