@@ -1,4 +1,4 @@
-package com.tenzo.notch
+lpackage com.tenzo.notch
 
 import android.Manifest
 import android.animation.ValueAnimator
@@ -93,7 +93,7 @@ class MainActivity : AppCompatActivity() {
             mainLayout.addView(titleView)
 
             val subtitleView = TextView(this).apply {
-                text = "Pro Weather • Sun/Moon Cycle • Star Gazing • Heat & Alerts"
+                text = "iOS Live Weather • Daylight Arc • Wind & Precip Trends"
                 textSize = 13f
                 setTextColor(Color.parseColor("#8E8E93"))
                 setPadding(4, 0, 0, 26)
@@ -116,7 +116,7 @@ class MainActivity : AppCompatActivity() {
                 paint.isFakeBoldText = true
             }
             val switchHint = TextView(this).apply {
-                text = "Tap notch for forecast, sun/moon times, AQI & alerts"
+                text = "Tap notch for hourly rain/UV, sun/moon arc & alerts"
                 textSize = 12f
                 setTextColor(Color.parseColor("#8E8E93"))
             }
