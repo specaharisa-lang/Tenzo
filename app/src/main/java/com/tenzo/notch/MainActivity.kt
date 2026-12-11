@@ -5,6 +5,7 @@ import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
@@ -120,8 +121,8 @@ class MainActivity : AppCompatActivity() {
         switchTextCol.addView(switchHint)
 
         val overlayToggle = IosToggleSwitch(this).apply {
-            isChecked = prefs.getBoolean("overlay_enabled", false)
-            setOnCheckedChangeListener { enabled ->
+            setCheckedState(prefs.getBoolean("overlay_enabled", false))
+            setOnToggleChanged { enabled ->
                 prefs.edit().putBoolean("overlay_enabled", enabled).apply()
                 if (enabled) {
                     ensureLocationPermission()
@@ -198,8 +199,8 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#8E8E93"))
         })
         val unitSwitch = IosToggleSwitch(this).apply {
-            isChecked = prefs.getBoolean("use_fahrenheit", false)
-            setOnCheckedChangeListener { useF ->
+            setCheckedState(prefs.getBoolean("use_fahrenheit", false))
+            setOnToggleChanged { useF ->
                 prefs.edit().putBoolean("use_fahrenheit", useF).apply()
                 triggerDirectServiceCommand(forceSync = false)
             }
@@ -435,7 +436,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyCalibration(
-        prefs: android.content.SharedPreferences,
+        prefs: SharedPreferences,
         presetIdx: Int,
         w: Int,
         h: Int,
@@ -617,7 +618,7 @@ class IosToggleSwitch @JvmOverloads constructor(
     private var checked = false
     private var progress = 0.0f
     private var animator: ValueAnimator? = null
-    private var listener: ((Boolean) -> Unit)? = null
+    private var toggleListener: ((Boolean) -> Unit)? = null
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -626,17 +627,15 @@ class IosToggleSwitch @JvmOverloads constructor(
     }
     private val boundsRect = RectF()
 
-    var isChecked: Boolean
-        get() = checked
-        set(value) {
-            if (checked != value) {
-                checked = value
-                animateToggle()
-            }
+    fun setCheckedState(value: Boolean) {
+        if (checked != value) {
+            checked = value
+            animateToggle()
         }
+    }
 
-    fun setOnCheckedChangeListener(l: (Boolean) -> Unit) {
-        this.listener = l
+    fun setOnToggleChanged(listener: (Boolean) -> Unit) {
+        this.toggleListener = listener
     }
 
     init {
@@ -654,7 +653,7 @@ class IosToggleSwitch @JvmOverloads constructor(
         if (event.action == MotionEvent.ACTION_UP) {
             checked = !checked
             animateToggle()
-            listener?.invoke(checked)
+            toggleListener?.invoke(checked)
         }
         return true
     }
