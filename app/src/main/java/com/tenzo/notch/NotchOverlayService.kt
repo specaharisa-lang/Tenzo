@@ -12,7 +12,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
-import android.content.pm.ServiceInfo
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -81,7 +80,7 @@ data class WeatherSnapshot(
     val windGustKmh: Double = 18.0,
     val uvIndex: Double,
     val precipChance: Int,
-    val precipIntensityLabel: String = "Dry",
+    val precipIntensityLabel: String = "Dry Sky",
     val daylightProgressPct: Int = 50,
     val aqiUs: Int,
     val pressureHpa: Int = 1013,
@@ -159,12 +158,12 @@ class NotchOverlayService : Service() {
                 addAction("com.tenzo.notch.REFRESH_WEATHER")
                 addAction(Intent.ACTION_BATTERY_CHANGED)
             }
-            ContextCompat.registerReceiver(
-                this,
-                receiver,
-                filter,
-                ContextCompat.RECEIVER_NOT_EXPORTED
-            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                registerReceiver(receiver, filter)
+            }
             isReceiverRegistered = true
 
             val view = AnimatedNotchWeatherView(this)
@@ -245,11 +244,7 @@ class NotchOverlayService : Service() {
                 .setOngoing(true)
                 .build()
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                startForeground(7001, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-            } else {
-                startForeground(7001, notification)
-            }
+            startForeground(7001, notification)
         } catch (_: Exception) {
         }
     }
