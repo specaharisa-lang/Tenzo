@@ -1,5 +1,6 @@
 package com.tenzo.notch
 
+import android.Manifest
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.NotificationChannel
@@ -17,8 +18,6 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
-import android.graphics.PorterDuff
-import android.graphics.PorterDuffXfermode
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
@@ -478,6 +477,7 @@ class NotchOverlayService : Service() {
                                 lm.removeUpdates(this)
                                 if (cont.isActive) cont.resume(location)
                             }
+
                             @Deprecated("Deprecated in Java")
                             override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
                             override fun onProviderEnabled(provider: String) {}
@@ -812,9 +812,9 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             val inactive = shootingStars.firstOrNull { !it.active }
             if (inactive != null) {
                 val xRange = when (zoneToggleIndex % 3) {
-                    0 -> 0.14f + Random.nextFloat() * 0.18f // Left zone
-                    1 -> 0.40f + Random.nextFloat() * 0.20f // Middle zone
-                    else -> 0.68f + Random.nextFloat() * 0.18f // Right zone
+                    0 -> 0.14f + Random.nextFloat() * 0.18f
+                    1 -> 0.40f + Random.nextFloat() * 0.20f
+                    else -> 0.68f + Random.nextFloat() * 0.18f
                 }
                 zoneToggleIndex++
                 val goRight = Random.nextBoolean()
@@ -989,7 +989,12 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
                 val mainW = if (expandFraction > 0.35f) w else (w - orbSize - gap).coerceAtLeast(h)
                 val mainRect = RectF(0f, 0f, mainW, h)
 
-                canvas.drawRoundRect(mainRect, if (expandFraction > 0.35f) 56f else h / 2f, if (expandFraction > 0.35f) 56f else h / 2f, oledBlackPaint)
+                canvas.drawRoundRect(
+                    mainRect,
+                    if (expandFraction > 0.35f) 56f else h / 2f,
+                    if (expandFraction > 0.35f) 56f else h / 2f,
+                    oledBlackPaint
+                )
                 if (expandFraction <= 0.35f) {
                     val orbRect = RectF(mainW + gap, 0f, w, orbSize)
                     canvas.drawRoundRect(orbRect, orbSize / 2f, orbSize / 2f, oledBlackPaint)
@@ -1201,7 +1206,6 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             drawAtmosphereForCondition(canvas, rect, cond, 1f)
         }
 
-        // Smooth edge feathering so the notch blends into the display instead of looking stuck-on
         val edgeFeather = RadialGradient(
             rect.centerX(),
             rect.centerY(),
@@ -1221,7 +1225,6 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
     }
 
     private fun drawShinyLiquidGlass(canvas: Canvas, rect: RectF, radius: Float, isClassicNotch: Boolean) {
-        // Top glossy specular highlight band
         val topGloss = LinearGradient(
             rect.left,
             rect.top,
@@ -1242,7 +1245,6 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             canvas.drawRoundRect(rect, radius, radius, glossPaint)
         }
 
-        // Moving shiny glass reflection sweep across the notch
         val sweepOffset = sin(animPhase * 0.7f) * (rect.width() * 0.22f)
         val shineGrad = LinearGradient(
             rect.centerX() + sweepOffset - rect.width() * 0.24f,
@@ -1258,13 +1260,10 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             Shader.TileMode.CLAMP
         )
         canvas.drawRoundRect(rect, radius, radius, Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = shineGrad })
-
-        // Subtle rim reflection
         canvas.drawRoundRect(rect, radius, radius, subtleBezelBlendPaint)
     }
 
     private fun drawStargazingSky(canvas: Canvas, rect: RectF) {
-        // Subtle Milky Way cosmic band
         val milkyWayPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
                 rect.left,
@@ -1283,7 +1282,6 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         }
         canvas.drawRect(rect, milkyWayPaint)
 
-        // Twinkling stars across left, middle, and right
         val starPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         val starCoords = listOf(
             Pair(0.10f, 0.28f), Pair(0.18f, 0.68f), Pair(0.26f, 0.36f),
@@ -1299,7 +1297,6 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             canvas.drawCircle(rect.left + rect.width() * pt.first, rect.top + rect.height() * pt.second, r, starPaint)
         }
 
-        // Thin realistic shooting stars across middle / left / right
         val shootPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
@@ -1581,9 +1578,13 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
         val angleRad = Math.toRadians((180.0 + prog * 180.0))
         val sunDotX = arcRect.centerX() + (cos(angleRad) * (arcRect.width() / 2f)).toFloat()
         val sunDotY = arcRect.centerY() + (sin(angleRad) * (arcRect.height() / 2f)).toFloat()
+        val orbGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (snapshot.isDay) Color.parseColor("#44FFD60A") else Color.parseColor("#44BF5AF2")
+        }
         val orbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = if (snapshot.isDay) Color.parseColor("#FFD60A") else Color.parseColor("#BF5AF2")
         }
+        canvas.drawCircle(sunDotX, sunDotY, 12f, orbGlowPaint)
         canvas.drawCircle(sunDotX, sunDotY, 7f, orbPaint)
 
         val sunTimePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1674,19 +1675,16 @@ class AnimatedNotchWeatherView(context: Context) : View(context) {
             color = if (warmRim && !brightSunny) Color.parseColor("#FFFFF0C2") else Color.parseColor("#FFFFFF")
         }
 
-        // Base shadow volume
         canvas.drawCircle(cx, cy + 5f * scale, 15.5f * scale, shadowPaint)
         canvas.drawCircle(cx - 12.5f * scale, cy + 6f * scale, 11.5f * scale, shadowPaint)
         canvas.drawCircle(cx + 12.5f * scale, cy + 6f * scale, 12.2f * scale, shadowPaint)
 
-        // Sculpted cumulus puffs
         canvas.drawCircle(cx, cy + 1.2f * scale, 14.5f * scale, midPaint)
         canvas.drawCircle(cx - 11.5f * scale, cy + 2.5f * scale, 10.5f * scale, midPaint)
         canvas.drawCircle(cx + 11.5f * scale, cy + 2.5f * scale, 11.2f * scale, midPaint)
         canvas.drawCircle(cx - 5.5f * scale, cy - 3.5f * scale, 11.0f * scale, midPaint)
         canvas.drawCircle(cx + 6.0f * scale, cy - 2.8f * scale, 10.0f * scale, midPaint)
 
-        // Sunlit top highlight rim
         canvas.drawCircle(cx - 4.5f * scale, cy - 4.5f * scale, 9.2f * scale, topRimPaint)
         canvas.drawCircle(cx + 5.5f * scale, cy - 3.5f * scale, 8.2f * scale, topRimPaint)
     }
