@@ -359,11 +359,9 @@ class SportsLive(
                 }
             }
         }
-        val startedLive = newLive.any { it !in liveIds }
         liveIds = newLive
         matches = list
         initialized = true
-        if (startedLive) onFocusSports()
         onChange()
     }
 
@@ -472,21 +470,6 @@ class SportsLive(
         canvas.drawText(text, x, y - (fm.ascent + fm.descent) / 2f, p)
     }
 
-    // Compact scorecard page of the notch.
-    fun drawScorecard(canvas: Canvas, rect: RectF) {
-        val h = rect.height()
-        val cy = rect.centerY()
-        val m = pickMatch(System.currentTimeMillis())
-        if (m == null) {
-            drawCenteredText(canvas, emptyText(), rect.centerX(), cy, h * 0.26f, Color.parseColor("#A1A1AA"))
-            return
-        }
-        val logo = h * 0.58f
-        drawLogo(canvas, m.home, rect.left + rect.width() * 0.14f, cy, logo, Color.parseColor("#0A84FF"))
-        drawLogo(canvas, m.away, rect.right - rect.width() * 0.14f, cy, logo, Color.parseColor("#FF453A"))
-        drawCenteredText(canvas, "${m.home.score} - ${m.away.score}", rect.centerX(), cy + h * 0.08f, h * 0.36f, Color.WHITE)
-        drawCenteredText(canvas, minuteLabel(m), rect.centerX(), rect.top + h * 0.22f, h * 0.18f, Color.parseColor("#64D2FF"))
-    }
 
     // Strip under the expanded notch: stays visible while music plays too.
     fun drawStrip(canvas: Canvas, rect: RectF) {
@@ -517,28 +500,83 @@ class SportsLive(
         canvas.drawText(text, rect.left + padX, rect.centerY() - (fm.ascent + fm.descent) / 2f, p)
     }
 
-    // Goal banner: flag of the scoring team, fireworks on that flag only, "GOAL BY name" under it.
+
+    // Sports page of the notch: each team's flag, the club name written under the flag in an italic script,
+    // and the score next to the flag. The middle part (camera area) stays free.
+    fun drawScorecard(canvas: Canvas, rect: RectF) {
+        val m = pickMatch(System.currentTimeMillis())
+        if (m == null) {
+            drawScriptText(canvas, emptyText(), rect.centerX(), rect.centerY(), rect.height() * 0.2f, Color.parseColor("#A1A1AA"))
+            return
+        }
+        drawScoreBlocks(canvas, m, rect)
+        drawCenteredText(canvas, minuteLabel(m), rect.centerX(), rect.top + rect.height() * 0.86f, rect.height() * 0.17f, Color.parseColor("#64D2FF"))
+    }
+
+    private fun drawScoreBlocks(canvas: Canvas, m: SportsMatch, rect: RectF) {
+        drawTeamBlock(canvas, m.home, rect.left + rect.width() * 0.13f, rect, true)
+        drawTeamBlock(canvas, m.away, rect.right - rect.width() * 0.13f, rect, false)
+    }
+
+    private fun drawTeamBlock(canvas: Canvas, team: SportsTeam, flagX: Float, rect: RectF, isHome: Boolean) {
+        val h = rect.height()
+        val w = rect.width()
+        val flagY = rect.top + h * 0.4f
+        val size = h * 0.42f
+        val fallback = if (isHome) Color.parseColor("#0A84FF") else Color.parseColor("#FF453A")
+        drawLogo(canvas, team, flagX, flagY, size, fallback)
+        drawScriptText(canvas, clubLabel(team), flagX, rect.top + h * 0.86f, h * 0.2f, Color.parseColor("#F2F2F7"))
+        val scoreX = if (isHome) flagX + size / 2f + w * 0.03f else flagX - size / 2f - w * 0.03f
+        drawSideText(canvas, team.score.toString(), scoreX, flagY, h * 0.42f, Color.WHITE, isHome)
+    }
+
+    private fun clubLabel(team: SportsTeam): String {
+        val name = team.name.trim()
+        if (name.isEmpty()) return team.abbr
+        return if (name.length <= 10) name else team.abbr
+    }
+
+    private fun drawScriptText(canvas: Canvas, text: String, x: Float, y: Float, size: Float, color: Int) {
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.color = color
+        p.textSize = size
+        p.typeface = Typeface.create("cursive", Typeface.ITALIC)
+        p.textAlign = Paint.Align.CENTER
+        val fm = p.fontMetrics
+        canvas.drawText(text, x, y - (fm.ascent + fm.descent) / 2f, p)
+    }
+
+    private fun drawSideText(canvas: Canvas, text: String, x: Float, y: Float, size: Float, color: Int, leftAligned: Boolean) {
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.color = color
+        p.textSize = size
+        p.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        p.textAlign = if (leftAligned) Paint.Align.LEFT else Paint.Align.RIGHT
+        val fm = p.fontMetrics
+        canvas.drawText(text, x, y - (fm.ascent + fm.descent) / 2f, p)
+    }
+
+    // Goal banner on the sports page: fireworks on the scoring team's flag and a small GOAL line in the middle.
     fun drawBanner(canvas: Canvas, rect: RectF) {
         if (!isBannerActive()) return
         val elapsed = System.currentTimeMillis() - bannerStartMs
         val h = rect.height()
         val w = rect.width()
-        val flagX = if (bannerSide == 0) rect.left + w * 0.2f else rect.right - w * 0.2f
-        val flagY = rect.top + h * 0.42f
-        drawLogo(canvas, bannerTeam, flagX, flagY, h * 0.46f, Color.parseColor("#0A84FF"))
-        if (elapsed < fireworksMs) {
-            drawFireworks(canvas, flagX, flagY, h * 0.5f, elapsed)
+        val m = matches.firstOrNull { it.id == bannerMatchId }
+        if (m != null) {
+            drawScoreBlocks(canvas, m, rect)
         }
-        val who = if (bannerName.isEmpty()) "" else " BY $bannerName"
+        if (elapsed < fireworksMs) {
+            val flagX = if (bannerSide == 0) rect.left + w * 0.13f else rect.right - w * 0.13f
+            drawFireworks(canvas, flagX, rect.top + h * 0.4f, h * 0.5f, elapsed)
+        }
+        val who = if (bannerName.isEmpty()) "" else " " + bannerName
         val penalty = if (bannerPenalty) " (P)" else ""
         val kind = if (bannerOwn) "OWN GOAL" else "GOAL"
         val label = (kind + who + penalty + " " + bannerMinute).trim()
-        drawCenteredText(canvas, label, flagX, rect.bottom - h * 0.12f, h * 0.19f, Color.parseColor("#FFD60A"))
-        val m = matches.firstOrNull { it.id == bannerMatchId }
-        if (m != null) {
-            drawCenteredText(canvas, "${m.home.score} - ${m.away.score}", rect.centerX(), flagY, h * 0.4f, Color.WHITE)
-        }
+        drawCenteredText(canvas, label, rect.centerX(), rect.top + h * 0.42f, h * 0.2f, Color.parseColor("#FFD60A"))
     }
+
 
     private fun drawFireworks(canvas: Canvas, cx: Float, cy: Float, radius: Float, elapsedMs: Long) {
         val colors = intArrayOf(
