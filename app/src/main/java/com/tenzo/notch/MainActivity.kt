@@ -859,6 +859,39 @@ class MainActivity : AppCompatActivity() {
 
             mainLayout.addView(dimCard)
 
+            mainLayout.addView(createSectionHeader("LIVE SPORTS (FOOTBALL SCORES)"))
+            val sportsCard = createIosCard()
+            val sportsRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val sportsCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
+            }
+            sportsCol.addView(TextView(this).apply {
+                text = "Sports Mode: live football scores"
+                textSize = 15f
+                setTextColor(Color.WHITE)
+                paint.isFakeBoldText = true
+            })
+            sportsCol.addView(TextView(this).apply {
+                text = "Nations and clubs live scores, goal fireworks and match timeline. Uses internet data."
+                textSize = 11.5f
+                setTextColor(Color.parseColor("#8E8E93"))
+            })
+            val sportsSwitch = IosToggleSwitch(this).apply {
+                isChecked = prefs.getBoolean("sports_mode_enabled", false)
+                setOnCheckedChangeListener { enabled ->
+                    prefs.edit().putBoolean("sports_mode_enabled", enabled).apply()
+                    broadcastUpdate()
+                }
+            }
+            sportsRow.addView(sportsCol)
+            sportsRow.addView(sportsSwitch)
+            sportsCard.addView(sportsRow)
+            mainLayout.addView(sportsCard)
+
             mainLayout.addView(createSectionHeader("GOAL & FOOTBALL TEST"))
             val goalCard = createIosCard()
             val goalTestBtn = Button(this).apply {
