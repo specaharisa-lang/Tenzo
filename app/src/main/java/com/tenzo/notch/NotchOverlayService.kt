@@ -2391,9 +2391,35 @@ class AnimatedNotchWeatherView(
         }
     }
 
-    private fun drawSmartPeekBanner(canvas: Canvas, w: Float, h: Float, alert: PeekAlert) {
-        val pad = 20f
-        val appPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#64D2FF")
-            textSize = 15f
-            typeface = Typefac
+       private fun drawSmartPeekBanner(canvas: Canvas, w: Float, h: Float, alert: PeekAlert) {
+       val pad = 20f
+       val appPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#64D2FF")
+        textSize = 15f
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        setShadowLayer(6f, 0f, 2f, Color.argb(210, 0, 0, 0))
+    }
+    val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textSize = 16f
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        setShadowLayer(6f, 0f, 2f, Color.argb(210, 0, 0, 0))
+    }
+    val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(225, 235, 240, 248)
+        textSize = 14f
+        typeface = Typeface.DEFAULT
+        setShadowLayer(6f, 0f, 2f, Color.argb(190, 0, 0, 0))
+    }
+
+    val headerText = if (alert.appLabel.isNotBlank()) alert.appLabel else "Notification"
+    val mainText = if (alert.title.isNotBlank()) alert.title else alert.text
+    val subText = if (alert.title.isNotBlank() && alert.text.isNotBlank()) alert.text else ""
+
+    canvas.drawText(headerText, pad, pad + 12f, appPaint)
+    canvas.drawText(mainText.take(42), pad, pad + 32f, titlePaint)
+    if (subText.isNotEmpty()) {
+        canvas.drawText(subText.take(48), pad, h - 14f, bodyPaint)
+    }
+}
+
