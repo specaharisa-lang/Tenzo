@@ -896,12 +896,18 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(Color.parseColor("#64D2FF"))
             }
             sportsCard.addView(sportsSummary)
+            val moreRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END
+            }
+            val sportsDensity = resources.displayMetrics.density
             val sportsMoreBtn = Button(this).apply {
-                text = "MORE DETAILS: CHOOSE CLUB / NATION"
+                text = "Choose club / nation"
                 textSize = 12f
                 isAllCaps = false
-                setTextColor(Color.WHITE)
-                background = createPillDrawable("#0A84FF", 18f)
+                setTextColor(Color.parseColor("#64D2FF"))
+                setPadding((14 * sportsDensity).toInt(), 0, (14 * sportsDensity).toInt(), 0)
+                background = createPillDrawable("#2C2C2E", 17f)
                 setOnClickListener {
                     SportsPicker.show(this@MainActivity, prefs) {
                         sportsSummary.text = SportsPicker.summaryText(prefs)
@@ -909,7 +915,11 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
-            sportsCard.addView(sportsMoreBtn)
+            moreRow.addView(
+                sportsMoreBtn,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, (34 * sportsDensity).toInt())
+            )
+            sportsCard.addView(moreRow)
             mainLayout.addView(sportsCard)
 
             mainLayout.addView(createSectionHeader("GOAL & FOOTBALL TEST"))
