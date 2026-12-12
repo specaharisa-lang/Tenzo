@@ -1765,6 +1765,7 @@ class AnimatedNotchWeatherView(
     }
    }
   }
+        if (sports.isEnabled() && ((prefs.getBoolean("media_pill_enabled", true) && mediaState.active) || cardTabIndex != 4)) sports.drawStrip(canvas, RectF(pad, 410f, w - pad, 480f))
  }
 
  private fun compactPillRect(w: Float, h: Float): RectF {
@@ -1900,21 +1901,6 @@ class AnimatedNotchWeatherView(
   return eased * 720f
  }
 
-    private fun drawCompactPage(canvas: Canvas, w: Float, h: Float) {
-        if (sports.isBannerActive()) {
-            sports.drawBanner(canvas, RectF(0f, 0f, w, h))
-            return
-        }
-        when (compactPageIndex) {
-            1 -> drawDatePage(canvas, w, h)
-            2 -> if (sports.isEnabled()) {
-                sports.drawScorecard(canvas, compactPillRect(w, h))
-            } else {
-                drawBoldAlignedReadout(canvas, w, h)
-            }
-            else -> drawBoldAlignedReadout(canvas, w, h)
-        }
-    }
 
     private fun checkGoalTestPref() {
         val testMs = prefs.getLong("goal_test_ms", 0L)
@@ -2003,6 +1989,31 @@ class AnimatedNotchWeatherView(
         }
         if (callState == TelephonyManager.CALL_STATE_OFFHOOK || currentPeek != null || mediaState.active || snapshot.alerts.size > 1) {
             invalidate()
+        }
+    }
+
+
+    private fun drawCompactPage(canvas: Canvas, w: Float, h: Float) {
+        if (sports.isBannerActive()) {
+            sports.drawBanner(canvas, RectF(0f, 0f, w, h))
+            return
+        }
+        val mediaOn = prefs.getBoolean("media_pill_enabled", true) && mediaState.active
+        if (compactPageIndex == 0 && mediaOn && sports.hasFollowedMatch()) {
+            val pill = compactPillRect(w, h)
+            val padX = (pill.width() * 0.05f).coerceIn(10f, 22f)
+            sports.drawCompactText(canvas, pill, padX)
+            drawRightEqualizerAndSpinningIcon(canvas, pill.right - padX, pill.centerY(), pill.height())
+            return
+        }
+        when (compactPageIndex) {
+            1 -> drawDatePage(canvas, w, h)
+            2 -> if (sports.isEnabled()) {
+                sports.drawScorecard(canvas, compactPillRect(w, h))
+            } else {
+                drawBoldAlignedReadout(canvas, w, h)
+            }
+            else -> drawBoldAlignedReadout(canvas, w, h)
         }
     }
 
