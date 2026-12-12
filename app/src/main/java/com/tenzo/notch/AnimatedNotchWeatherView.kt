@@ -21,12 +21,13 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.LinearInterpolator
-import android.view.animation.OvershootInterpolator
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 import kotlin.random.Random
@@ -64,6 +65,9 @@ class AnimatedNotchWeatherView(
 
     private var mediaState = MediaState()
     private var activeMediaController: MediaController? = null
+    private var isScrubbingMedia = false
+    private var scrubPreviewPosMs = 0L
+
     private var callState = TelephonyManager.CALL_STATE_IDLE
     private var callStartTimeMs: Long? = null
 
@@ -130,11 +134,6 @@ class AnimatedNotchWeatherView(
     private val progressBarRect = RectF()
     private val openAppBtnRect = RectF()
     private val refreshBtnRect = RectF()
-    private val batBadgeRect = RectF()
-    private val radarArcRect = RectF()
-    private val radarAlertRect = RectF()
-    private val artDrawRect = RectF()
-    private val bannerBoundsRect = RectF()
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -162,9 +161,6 @@ class AnimatedNotchWeatherView(
     private val leftSplitPath = Path()
     private val rightSplitPath = Path()
     private val cardRect = RectF()
-    private val moonClipPath = Path()
-    private val windPath = Path()
-    private val thumbClipPath = Path()
 
     private data class Particle(
         var x: Float,
@@ -220,10 +216,7 @@ class AnimatedNotchWeatherView(
                 setExpandedState(false)
             }
             invalidate()
-        } else if (callState == TelephonyManager.CALL_STATE_OFFHOOK ||
-            (mediaState.active && mediaState.isPlaying) ||
-            isSportsVisible()
-        ) {
+        } else if (callState == TelephonyManager.CALL_STATE_OFFHOOK || (mediaState.active && mediaState.isPlaying)) {
             invalidate()
         }
     }
@@ -256,8 +249,8 @@ class AnimatedNotchWeatherView(
     fun applyMediaState(state: MediaState, controller: MediaController? = null) {
         mediaState = state
         activeMediaController = controller
-        if (!state.active && !isSportsVisible()) {
-            compactPage = 0
+        if (!isScrubbingMedia && state.durationMs > 0L) {
+            scrubPreviewPosMs = getLiveMediaPositionMs()
         }
         invalidate()
     }
@@ -351,9 +344,6 @@ class AnimatedNotchWeatherView(
                 sports.testGoal()
             }
             sports.refresh()
-            if (!isSportsVisible() && compactPage == 1) {
-                compactPage = 0
-            }
             rebuildQuickPlacesList()
             requestLayout()
             invalidate()
@@ -390,14 +380,15 @@ class AnimatedNotchWeatherView(
         isExpanded = expand
         if (!expand) {
             peekAutoExpanded = false
+            isScrubbingMedia = false
         }
         expandAnimator?.cancel()
         val target = if (isExpanded) 1f else 0f
         expandAnimator = ValueAnimator.ofFloat(expandProgress, target).apply {
-            duration = if (expand) 340 else 250
-            interpolator = if (expand) OvershootInterpolator(0.75f) else DecelerateInterpolator(1.2f)
+            duration = 260
+            interpolator = DecelerateInterpolator()
             addUpdateListener {
-                expandProgress = (it.animatedValue as Float).coerceIn(-0.08f, 1.08f)
+                expandProgress = it.animatedValue as Float
                 requestLayout()
                 invalidate()
             }
@@ -431,6 +422,12 @@ class AnimatedNotchWeatherView(
         return if (mediaState.durationMs > 0L) estimated.coerceIn(0L, mediaState.durationMs) else estimated
     }
 
+    private fun computeSeekPositionFromX(tx: Float): Long {
+        if (mediaState.durationMs <= 0L || progressBarRect.width() <= 1f) return 0L
+        val ratio = ((tx - progressBarRect.left) / progressBarRect.width()).coerceIn(0f, 1f)
+        return (mediaState.durationMs * ratio).toLong()
+    }
+
     private fun isSportsVisible(): Boolean = sports.isEnabled() && (sports.hasFollowedMatch() || sports.isBannerActive())
 
     private fun isNightModeActive(): Boolean {
@@ -447,15 +444,15 @@ class AnimatedNotchWeatherView(
 
     private fun initParticles() {
         particles.clear()
-        for (i in 0 until 32) {
+        for (i in 0 until 40) {
             particles.add(
                 Particle(
                     x = Random.nextFloat(),
                     y = Random.nextFloat(),
                     speedX = Random.nextFloat() * 0.014f + 0.004f,
                     speedY = Random.nextFloat() * 0.024f + 0.012f,
-                    size = Random.nextFloat() * 2.8f + 1.3f,
-                    alpha = Random.nextInt(110, 220),
+                    size = Random.nextFloat() * 3.0f + 1.4f,
+                    alpha = Random.nextInt(135, 250),
                     phaseOffset = Random.nextFloat() * 6.28f
                 )
             )
@@ -464,9 +461,9 @@ class AnimatedNotchWeatherView(
 
     private fun initClouds() {
         clouds.clear()
-        clouds.add(CloudBody(0.18f, 0.28f, 1.05f, 0.0014f, 160))
-        clouds.add(CloudBody(0.55f, 0.36f, 1.25f, 0.0010f, 180))
-        clouds.add(CloudBody(0.88f, 0.24f, 0.90f, 0.0017f, 145))
+        clouds.add(CloudBody(0.18f, 0.28f, 1.08f, 0.0014f, 185))
+        clouds.add(CloudBody(0.55f, 0.36f, 1.28f, 0.0010f, 205))
+        clouds.add(CloudBody(0.88f, 0.24f, 0.92f, 0.0017f, 165))
     }
 
     private fun updatePhysics() {
@@ -484,16 +481,16 @@ class AnimatedNotchWeatherView(
         for (p in particles) {
             when (weatherCondition) {
                 "rain", "thunder" -> {
-                    p.y += p.speedY * 2.5f
-                    p.x += 0.005f
+                    p.y += p.speedY * 2.6f
+                    p.x += 0.006f
                     if (p.y > 1.05f) {
                         p.y = -0.05f
                         p.x = Random.nextFloat()
                     }
                 }
                 "drizzle" -> {
-                    p.y += p.speedY * 1.15f
-                    p.x += sin(phase + p.phaseOffset) * 0.002f
+                    p.y += p.speedY * 1.2f
+                    p.x += sin(phase + p.phaseOffset) * 0.0022f
                     if (p.y > 1.05f) {
                         p.y = -0.05f
                         p.x = Random.nextFloat()
@@ -501,7 +498,7 @@ class AnimatedNotchWeatherView(
                 }
                 "snow" -> {
                     p.y += p.speedY * 0.55f
-                    p.x += sin(phase + p.phaseOffset) * 0.0055f
+                    p.x += sin(phase + p.phaseOffset) * 0.006f
                     if (p.y > 1.05f) {
                         p.y = -0.05f
                         p.x = Random.nextFloat()
@@ -581,14 +578,13 @@ class AnimatedNotchWeatherView(
         val expandedH = if (activePeek != null && System.currentTimeMillis() < activePeek!!.expiresAtMs) {
             (188 * d).toInt()
         } else if (activeTab == 2) {
-            (256 * d).toInt()
+            (254 * d).toInt()
         } else {
-            (244 * d).toInt()
+            (242 * d).toInt()
         }
 
-        val clampedProgress = expandProgress.coerceIn(0f, 1.05f)
-        val w = (compactW + (expandedW - compactW) * clampedProgress).toInt().coerceAtLeast(compactW)
-        val h = (compactH + (expandedH - compactH) * clampedProgress).toInt().coerceAtLeast(compactH)
+        val w = (compactW + (expandedW - compactW) * expandProgress).toInt()
+        val h = (compactH + (expandedH - compactH) * expandProgress).toInt()
         setMeasuredDimension(w, h)
     }
 
@@ -596,20 +592,61 @@ class AnimatedNotchWeatherView(
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val tx = event.x
         val ty = event.y
+        val d = resources.displayMetrics.density
         when (event.action) {
             MotionEvent.ACTION_DOWN -> {
                 touchStartX = tx
                 touchStartY = ty
                 touchMoved = false
+
+                val canScrubMedia = isExpanded &&
+                    expandProgress > 0.85f &&
+                    activePeek == null &&
+                    mediaPillEnabled &&
+                    mediaState.active &&
+                    mediaState.durationMs > 0L
+
+                if (canScrubMedia) {
+                    val touchSlopRect = RectF(
+                        progressBarRect.left - 8f * d,
+                        progressBarRect.top - 12f * d,
+                        progressBarRect.right + 8f * d,
+                        progressBarRect.bottom + 12f * d
+                    )
+                    if (touchSlopRect.contains(tx, ty)) {
+                        isScrubbingMedia = true
+                        scrubPreviewPosMs = computeSeekPositionFromX(tx)
+                        invalidate()
+                        return true
+                    }
+                }
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
+                if (isScrubbingMedia) {
+                    scrubPreviewPosMs = computeSeekPositionFromX(tx)
+                    invalidate()
+                    return true
+                }
                 if (abs(tx - touchStartX) > 20f || abs(ty - touchStartY) > 20f) {
                     touchMoved = true
                 }
                 return true
             }
             MotionEvent.ACTION_UP -> {
+                if (isScrubbingMedia) {
+                    val targetPos = computeSeekPositionFromX(tx)
+                    scrubPreviewPosMs = targetPos
+                    activeMediaController?.transportControls?.seekTo(targetPos)
+                    mediaState = mediaState.copy(
+                        positionMs = targetPos,
+                        syncedAtElapsedMs = SystemClock.elapsedRealtime()
+                    )
+                    isScrubbingMedia = false
+                    invalidate()
+                    return true
+                }
+
                 val dx = tx - touchStartX
                 if (!isExpanded && isSportsVisible() && abs(dx) > 40f && abs(dx) > abs(ty - touchStartY)) {
                     compactPage = if (compactPage == 0) 1 else 0
@@ -618,7 +655,7 @@ class AnimatedNotchWeatherView(
                 }
                 if (touchMoved) return true
 
-                if (isExpanded && expandProgress > 0.82f) {
+                if (isExpanded && expandProgress > 0.85f) {
                     val peek = activePeek
                     if (peek != null && System.currentTimeMillis() < peek.expiresAtMs) {
                         if (openAppBtnRect.contains(tx, ty)) {
@@ -665,8 +702,7 @@ class AnimatedNotchWeatherView(
 
                     if (mediaPillEnabled && mediaState.active) {
                         if (progressBarRect.contains(tx, ty) && mediaState.durationMs > 0L) {
-                            val ratio = ((tx - progressBarRect.left) / progressBarRect.width()).coerceIn(0f, 1f)
-                            val targetPos = (mediaState.durationMs * ratio).toLong()
+                            val targetPos = computeSeekPositionFromX(tx)
                             activeMediaController?.transportControls?.seekTo(targetPos)
                             mediaState = mediaState.copy(
                                 positionMs = targetPos,
@@ -698,6 +734,13 @@ class AnimatedNotchWeatherView(
                     }
                 }
                 toggleExpand()
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                if (isScrubbingMedia) {
+                    isScrubbingMedia = false
+                    invalidate()
+                }
                 return true
             }
         }
@@ -760,18 +803,19 @@ class AnimatedNotchWeatherView(
 
         val d = resources.displayMetrics.density
         val pad = 3f * d
-        val morph = expandProgress.coerceIn(0f, 1f)
-        val isAppleNotch = notchStyle == 1 && morph < 0.25f && topMarginDp <= 2
-        val isSplitIsland = notchStyle == 2 && morph < 0.20f
+        val isAppleNotch = notchStyle == 1 && expandProgress < 0.25f && topMarginDp <= 2
+        val isSplitIsland = notchStyle == 2 && expandProgress < 0.20f
 
         if (isSplitIsland) {
             drawSplitIsland(canvas, w, h, d, pad)
             return
         }
 
-        val compactRadius = (h - pad * 2f) / 2f
-        val expandedRadius = 28f * d
-        val radius = compactRadius + (expandedRadius - compactRadius) * ((morph - 0.20f) / 0.80f).coerceIn(0f, 1f)
+        val radius = if (expandProgress > 0.25f) {
+            (28f * d)
+        } else {
+            (h - pad * 2f) / 2f
+        }
 
         islandRect.set(pad, pad, w - pad, h - pad)
 
@@ -797,9 +841,9 @@ class AnimatedNotchWeatherView(
         canvas.clipPath(clipPath)
 
         drawAtmosphericBackdrop(canvas, w, h)
-        drawWeatherLayers(canvas, w, h, d, morph)
+        drawWeatherLayers(canvas, w, h, d)
 
-        if (morph < 0.35f) {
+        if (expandProgress < 0.35f) {
             drawCompactIslandContent(canvas, w, h, d)
         } else {
             drawExpandedDashboard(canvas, w, h, d)
@@ -840,7 +884,6 @@ class AnimatedNotchWeatherView(
         val rightLabel = when {
             callState == TelephonyManager.CALL_STATE_OFFHOOK -> "CALL"
             mediaPillEnabled && mediaState.active && mediaState.isPlaying -> "♫"
-            batteryInfo.isCharging -> "⚡${batteryInfo.percentage}%"
             else -> "${snapshot.humidity}%"
         }
         canvas.drawText(rightLabel, rightSplitRect.centerX(), rightSplitRect.centerY() - (fm.ascent + fm.descent) / 2f, primaryTextPaint)
@@ -851,11 +894,20 @@ class AnimatedNotchWeatherView(
         canvas.drawRoundRect(rightSplitRect, r, r, borderPaint)
     }
 
+    private fun applyBackdropTransparency(colors: IntArray): IntArray {
+        val factor = (1f - 0.24f * expandProgress).coerceIn(0.72f, 1f)
+        return IntArray(colors.size) { idx ->
+            val c = colors[idx]
+            val a = (Color.alpha(c) * factor).toInt().coerceIn(0, 255)
+            Color.argb(a, Color.red(c), Color.green(c), Color.blue(c))
+        }
+    }
+
     private fun drawAtmosphericBackdrop(canvas: Canvas, w: Float, h: Float) {
         val isNight = isNightModeActive()
         val isGolden = isGoldenHourVisual()
 
-        val colors = when {
+        val rawColors = when {
             isGolden -> intArrayOf(
                 Color.parseColor("#FF7A18"),
                 Color.parseColor("#AF3E4D"),
@@ -913,87 +965,96 @@ class AnimatedNotchWeatherView(
             }
         }
 
+        val colors = applyBackdropTransparency(rawColors)
         bgPaint.shader = LinearGradient(0f, 0f, w, h, colors, null, Shader.TileMode.CLAMP)
         canvas.drawRect(0f, 0f, w, h, bgPaint)
         bgPaint.shader = null
 
         if (lightningAlpha > 0.02f) {
-            particlePaint.color = Color.argb((lightningAlpha * 140).toInt(), 215, 232, 255)
+            val flashAlpha = (lightningAlpha * 165f * (1f - 0.25f * expandProgress)).toInt().coerceIn(0, 255)
+            particlePaint.color = Color.argb(flashAlpha, 215, 232, 255)
             canvas.drawRect(0f, 0f, w, h, particlePaint)
         }
     }
 
-    private fun drawWeatherLayers(canvas: Canvas, w: Float, h: Float, d: Float, morph: Float) {
+    private fun drawWeatherLayers(canvas: Canvas, w: Float, h: Float, d: Float) {
         val isNight = isNightModeActive()
         val isGolden = isGoldenHourVisual()
-        val layerAlphaScale = if (morph > 0.35f) 0.55f else 1.0f
 
         when {
-            isGolden -> drawGoldenHourSun(canvas, w, h, layerAlphaScale)
-            weatherCondition == "sunny" -> drawSunAndRays(canvas, w, h, layerAlphaScale)
+            isGolden -> drawGoldenHourSun(canvas, w, h)
+            weatherCondition == "sunny" -> drawSunAndRays(canvas, w, h)
             weatherCondition == "partly_cloudy" -> {
                 if (isNight) {
-                    drawTwinklingStars(canvas, w, h, layerAlphaScale)
-                    drawRealisticMoon(canvas, w * 0.22f, h * 0.34f, min(w, h) * 0.24f, layerAlphaScale)
+                    drawTwinklingStars(canvas, w, h)
+                    drawRealisticMoon(canvas, w * 0.22f, h * 0.34f, min(w, h) * 0.24f)
                 } else {
-                    drawSunAndRays(canvas, w * 0.85f, h * 0.85f, layerAlphaScale)
+                    drawSunAndRays(canvas, w * 0.85f, h * 0.85f)
                 }
-                drawMovingClouds(canvas, w, h, Color.argb((160 * layerAlphaScale).toInt(), 240, 246, 255))
+                drawMovingClouds(canvas, w, h, Color.argb(190, 244, 248, 255))
             }
             weatherCondition == "night_clear" -> {
-                drawTwinklingStars(canvas, w, h, layerAlphaScale)
-                drawRealisticMoon(canvas, w * 0.22f, h * 0.36f, min(w, h) * 0.25f, layerAlphaScale)
+                drawTwinklingStars(canvas, w, h)
+                drawRealisticMoon(canvas, w * 0.22f, h * 0.36f, min(w, h) * 0.25f)
             }
             weatherCondition == "clouds" || weatherCondition == "grey_sky" -> {
                 if (isNight) {
-                    drawTwinklingStars(canvas, w, h, layerAlphaScale)
-                    drawRealisticMoon(canvas, w * 0.20f, h * 0.32f, min(w, h) * 0.20f, layerAlphaScale)
+                    drawTwinklingStars(canvas, w, h)
+                    drawRealisticMoon(canvas, w * 0.20f, h * 0.32f, min(w, h) * 0.20f)
                 }
-                val cloudTint = if (isNight) {
-                    Color.argb((140 * layerAlphaScale).toInt(), 140, 155, 180)
-                } else {
-                    Color.argb((175 * layerAlphaScale).toInt(), 215, 224, 236)
-                }
+                val cloudTint = if (isNight) Color.argb(165, 145, 160, 188) else Color.argb(205, 224, 232, 244)
                 drawMovingClouds(canvas, w, h, cloudTint)
             }
             weatherCondition == "rain" -> {
-                drawMovingClouds(canvas, w, h, Color.argb((155 * layerAlphaScale).toInt(), 95, 115, 140))
-                drawRainStreaks(canvas, w, h, heavy = true, alphaScale = layerAlphaScale)
+                drawMovingClouds(canvas, w, h, Color.argb(185, 88, 110, 136))
+                drawRainStreaks(canvas, w, h, heavy = true)
             }
             weatherCondition == "drizzle" -> {
-                drawMovingClouds(canvas, w, h, Color.argb((140 * layerAlphaScale).toInt(), 130, 150, 175))
-                drawRainStreaks(canvas, w, h, heavy = false, alphaScale = layerAlphaScale)
+                drawMovingClouds(canvas, w, h, Color.argb(165, 124, 145, 172))
+                drawRainStreaks(canvas, w, h, heavy = false)
             }
             weatherCondition == "thunder" -> {
-                drawMovingClouds(canvas, w, h, Color.argb((180 * layerAlphaScale).toInt(), 65, 72, 95))
-                drawRainStreaks(canvas, w, h, heavy = true, alphaScale = layerAlphaScale)
+                drawMovingClouds(canvas, w, h, Color.argb(205, 58, 65, 88))
+                drawRainStreaks(canvas, w, h, heavy = true)
                 if (lightningAlpha > 0.05f) {
                     particlePaint.style = Paint.Style.STROKE
-                    particlePaint.strokeWidth = 2.4f * d
-                    particlePaint.color = Color.argb((lightningAlpha * 235 * layerAlphaScale).toInt(), 255, 250, 200)
+                    particlePaint.strokeWidth = 2.6f * d
+                    particlePaint.color = Color.argb((lightningAlpha * 255).toInt(), 255, 250, 200)
                     canvas.drawPath(lightningBolt, particlePaint)
                     particlePaint.style = Paint.Style.FILL
                 }
             }
-            weatherCondition == "snow" -> drawSnowflakes(canvas, w, h, layerAlphaScale)
-            weatherCondition == "hail" -> drawHailstones(canvas, w, h, layerAlphaScale)
-            weatherCondition == "mist" -> drawMistOrFogLayer(canvas, w, h, isDenseFog = false, alphaScale = layerAlphaScale)
-            weatherCondition == "fog" -> drawMistOrFogLayer(canvas, w, h, isDenseFog = true, alphaScale = layerAlphaScale)
-            weatherCondition == "windy" -> {
-                drawMovingClouds(canvas, w, h, Color.argb((135 * layerAlphaScale).toInt(), 220, 232, 245))
-                drawWindRibbons(canvas, w, h, d, layerAlphaScale)
+            weatherCondition == "snow" -> {
+                drawMovingClouds(canvas, w, h, Color.argb(120, 195, 215, 235))
+                drawSnowflakes(canvas, w, h)
             }
-            weatherCondition == "dust" || weatherCondition == "haze" -> drawDustSwirls(canvas, w, h, layerAlphaScale)
+            weatherCondition == "hail" -> {
+                drawMovingClouds(canvas, w, h, Color.argb(145, 130, 155, 180))
+                drawHailstones(canvas, w, h)
+            }
+            weatherCondition == "mist" -> {
+                drawMistOrFogLayer(canvas, w, h, isDenseFog = false)
+            }
+            weatherCondition == "fog" -> {
+                drawMistOrFogLayer(canvas, w, h, isDenseFog = true)
+            }
+            weatherCondition == "windy" -> {
+                drawMovingClouds(canvas, w, h, Color.argb(155, 220, 232, 245))
+                drawWindRibbons(canvas, w, h, d)
+            }
+            weatherCondition == "dust" || weatherCondition == "haze" -> {
+                drawDustSwirls(canvas, w, h)
+            }
         }
     }
 
-    private fun drawMistOrFogLayer(canvas: Canvas, w: Float, h: Float, isDenseFog: Boolean, alphaScale: Float) {
+    private fun drawMistOrFogLayer(canvas: Canvas, w: Float, h: Float, isDenseFog: Boolean) {
         val bandCount = if (isDenseFog) 5 else 3
         for (i in 0 until bandCount) {
             val yFrac = 0.22f + i * (0.65f / bandCount)
             val cy = h * yFrac + sin(phase * (if (isDenseFog) 0.55f else 0.9f) + i * 1.4f) * (h * 0.05f)
             val bandH = if (isDenseFog) h * 0.34f else h * 0.20f
-            val alpha = ((if (isDenseFog) 115 else 66) * alphaScale).toInt().coerceIn(0, 255)
+            val alpha = if (isDenseFog) 125 else 72
             val mistColor = if (isDenseFog) {
                 Color.argb(alpha, 215, 220, 226)
             } else {
@@ -1012,80 +1073,103 @@ class AnimatedNotchWeatherView(
         }
         particlePaint.shader = null
 
-        for (p in particles.take(if (isDenseFog) 20 else 12)) {
+        for (p in particles.take(if (isDenseFog) 24 else 14)) {
             val px = p.x * w
             val py = p.y * h
-            val r = p.size * (if (isDenseFog) 4.0f else 2.4f)
-            val pAlpha = ((if (isDenseFog) 50 else 38) * alphaScale).toInt().coerceIn(0, 255)
+            val r = p.size * (if (isDenseFog) 4.2f else 2.5f)
             particlePaint.color = if (isDenseFog) {
-                Color.argb(pAlpha, 228, 232, 238)
+                Color.argb(55, 228, 232, 238)
             } else {
-                Color.argb(pAlpha, 200, 230, 250)
+                Color.argb(42, 200, 230, 250)
             }
             canvas.drawCircle(px, py, r, particlePaint)
         }
     }
 
-    private fun drawGoldenHourSun(canvas: Canvas, w: Float, h: Float, alphaScale: Float) {
+    private fun drawGoldenHourSun(canvas: Canvas, w: Float, h: Float) {
         val cx = w * 0.80f
         val cy = h * 0.68f
         val baseR = min(w, h) * 0.34f
-        val pulse = 1.0f + 0.06f * sin(phase)
+        val pulse = 1.0f + 0.07f * sin(phase * 1.2f)
 
         particlePaint.shader = RadialGradient(
             cx,
             cy,
-            baseR * 2.6f * pulse,
+            baseR * 2.8f * pulse,
             intArrayOf(
-                Color.argb((195 * alphaScale).toInt(), 255, 214, 102),
-                Color.argb((100 * alphaScale).toInt(), 255, 118, 56),
+                Color.argb(225, 255, 214, 102),
+                Color.argb(125, 255, 118, 56),
                 Color.TRANSPARENT
             ),
             null,
             Shader.TileMode.CLAMP
         )
-        canvas.drawCircle(cx, cy, baseR * 2.6f * pulse, particlePaint)
+        canvas.drawCircle(cx, cy, baseR * 2.8f * pulse, particlePaint)
         particlePaint.shader = null
 
-        particlePaint.color = Color.argb((235 * alphaScale).toInt(), 255, 224, 130)
-        canvas.drawCircle(cx, cy, baseR * 0.88f, particlePaint)
+        particlePaint.shader = LinearGradient(
+            cx,
+            cy - baseR,
+            cx,
+            cy + baseR,
+            intArrayOf(Color.parseColor("#FFF0A6"), Color.parseColor("#FF8A3D")),
+            null,
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(cx, cy, baseR * 0.90f, particlePaint)
+        particlePaint.shader = null
     }
 
-    private fun drawSunAndRays(canvas: Canvas, w: Float, h: Float, alphaScale: Float) {
+    private fun drawSunAndRays(canvas: Canvas, w: Float, h: Float) {
         val cx = w * 0.82f
         val cy = h * 0.35f
         val sunR = min(w, h) * 0.25f
+        val pulse = 1.0f + 0.05f * sin(phase * 1.4f)
 
         particlePaint.shader = RadialGradient(
             cx,
             cy,
-            sunR * 2.4f,
-            intArrayOf(
-                Color.argb((160 * alphaScale).toInt(), 255, 224, 102),
-                Color.argb((58 * alphaScale).toInt(), 255, 179, 0),
-                Color.TRANSPARENT
-            ),
+            sunR * 2.6f * pulse,
+            intArrayOf(Color.argb(185, 255, 228, 115), Color.argb(72, 255, 179, 0), Color.TRANSPARENT),
             null,
             Shader.TileMode.CLAMP
         )
-        canvas.drawCircle(cx, cy, sunR * 2.4f, particlePaint)
+        canvas.drawCircle(cx, cy, sunR * 2.6f * pulse, particlePaint)
         particlePaint.shader = null
 
-        particlePaint.color = Color.argb((235 * alphaScale).toInt(), 255, 214, 10)
+        particlePaint.style = Paint.Style.STROKE
+        particlePaint.strokeCap = Paint.Cap.ROUND
+        particlePaint.strokeWidth = max(1.6f, sunR * 0.10f)
+        particlePaint.color = Color.argb(120, 255, 224, 102)
+        for (i in 0 until 8) {
+            val angle = phase * 0.35f + (i * PI / 4.0).toFloat()
+            val innerR = sunR * 1.25f
+            val outerR = sunR * 1.55f
+            canvas.drawLine(
+                cx + cos(angle) * innerR,
+                cy + sin(angle) * innerR,
+                cx + cos(angle) * outerR,
+                cy + sin(angle) * outerR,
+                particlePaint
+            )
+        }
+        particlePaint.style = Paint.Style.FILL
+
+        particlePaint.color = Color.parseColor("#FFD60A")
         canvas.drawCircle(cx, cy, sunR, particlePaint)
     }
 
-    private fun drawTwinklingStars(canvas: Canvas, w: Float, h: Float, alphaScale: Float) {
+    private fun drawTwinklingStars(canvas: Canvas, w: Float, h: Float) {
         for (i in 0 until 18) {
             val sx = ((i * 73 + 19) % 100) / 100f * w
             val sy = ((i * 41 + 11) % 100) / 100f * h
             val twinkle = (0.35f + 0.65f * abs(sin(phase * 1.4f + i))).coerceIn(0.2f, 1.0f)
-            particlePaint.color = Color.argb((twinkle * 215 * alphaScale).toInt().coerceIn(0, 255), 235, 244, 255)
+            particlePaint.color = Color.argb((twinkle * 225).toInt(), 235, 244, 255)
             canvas.drawCircle(sx, sy, if (i % 3 == 0) 2.2f else 1.4f, particlePaint)
         }
     }
 
-    private fun drawRealisticMoon(canvas: Canvas, cx: Float, cy: Float, radius: Float, alphaScale: Float) {
+    private fun drawRealisticMoon(canvas: Canvas, cx: Float, cy: Float, radius: Float) {
         val age = snapshot.lunarAgeDays
         val frac = (age / 29.530588853).toFloat().coerceIn(0f, 1f)
 
@@ -1093,7 +1177,7 @@ class AnimatedNotchWeatherView(
             cx,
             cy,
             radius * 2.1f,
-            intArrayOf(Color.argb((80 * alphaScale).toInt(), 215, 232, 255), Color.TRANSPARENT),
+            intArrayOf(Color.argb(85, 215, 232, 255), Color.TRANSPARENT),
             null,
             Shader.TileMode.CLAMP
         )
@@ -1101,14 +1185,13 @@ class AnimatedNotchWeatherView(
         particlePaint.shader = null
 
         val moonSave = canvas.save()
-        moonClipPath.reset()
-        moonClipPath.addCircle(cx, cy, radius, Path.Direction.CW)
-        canvas.clipPath(moonClipPath)
+        val moonClip = Path().apply { addCircle(cx, cy, radius, Path.Direction.CW) }
+        canvas.clipPath(moonClip)
 
-        particlePaint.color = Color.argb((240 * alphaScale).toInt(), 245, 247, 250)
+        particlePaint.color = Color.parseColor("#F5F7FA")
         canvas.drawCircle(cx, cy, radius, particlePaint)
 
-        particlePaint.color = Color.argb((34 * alphaScale).toInt(), 145, 158, 178)
+        particlePaint.color = Color.argb(34, 145, 158, 178)
         canvas.drawCircle(cx - radius * 0.28f, cy - radius * 0.18f, radius * 0.22f, particlePaint)
         canvas.drawCircle(cx + radius * 0.22f, cy + radius * 0.24f, radius * 0.16f, particlePaint)
 
@@ -1124,68 +1207,121 @@ class AnimatedNotchWeatherView(
     }
 
     private fun drawMovingClouds(canvas: Canvas, w: Float, h: Float, color: Int) {
-        particlePaint.color = color
+        val baseR = Color.red(color)
+        val baseG = Color.green(color)
+        val baseB = Color.blue(color)
+        val baseA = Color.alpha(color)
+
         for (c in clouds) {
             val cx = c.x * w
             val cy = c.yRatio * h
             val r = min(w, h) * 0.22f * c.scale
-            canvas.drawCircle(cx, cy, r, particlePaint)
-            canvas.drawCircle(cx - r * 0.72f, cy + r * 0.18f, r * 0.75f, particlePaint)
-            canvas.drawCircle(cx + r * 0.78f, cy + r * 0.16f, r * 0.80f, particlePaint)
+            val bob = sin(phase * 0.8f + c.x * 4f) * (r * 0.08f)
+            val yPos = cy + bob
+
+            particlePaint.shader = LinearGradient(
+                cx,
+                yPos - r * 1.1f,
+                cx,
+                yPos + r * 0.7f,
+                intArrayOf(
+                    Color.argb(baseA, min(255, baseR + 18), min(255, baseG + 18), min(255, baseB + 18)),
+                    Color.argb((baseA * 0.85f).toInt(), max(0, baseR - 22), max(0, baseG - 22), max(0, baseB - 20))
+                ),
+                null,
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(cx, yPos, r, particlePaint)
+            canvas.drawCircle(cx - r * 0.72f, yPos + r * 0.18f, r * 0.76f, particlePaint)
+            canvas.drawCircle(cx + r * 0.78f, yPos + r * 0.16f, r * 0.82f, particlePaint)
+            canvas.drawCircle(cx + r * 0.22f, yPos - r * 0.32f, r * 0.68f, particlePaint)
+            canvas.drawRoundRect(
+                RectF(cx - r * 1.15f, yPos + r * 0.12f, cx + r * 1.25f, yPos + r * 0.76f),
+                r * 0.34f,
+                r * 0.34f,
+                particlePaint
+            )
+            particlePaint.shader = null
         }
     }
 
-    private fun drawRainStreaks(canvas: Canvas, w: Float, h: Float, heavy: Boolean, alphaScale: Float) {
+    private fun drawRainStreaks(canvas: Canvas, w: Float, h: Float, heavy: Boolean) {
         particlePaint.strokeCap = Paint.Cap.ROUND
-        particlePaint.strokeWidth = if (heavy) 2.3f else 1.5f
-        val count = if (heavy) particles.size else 18
+        particlePaint.strokeWidth = if (heavy) 2.2f else 1.4f
+        val windSlant = (snapshot.windKmh.coerceIn(0.0, 60.0) / 60.0).toFloat() * 5.5f + 2.5f
+        val count = if (heavy) particles.size else 20
         for (i in 0 until count) {
             val p = particles[i]
             val sx = p.x * w
             val sy = p.y * h
-            val len = if (heavy) 15f else 8f
-            val a = ((if (heavy) 195 else 145) * alphaScale).toInt().coerceIn(0, 255)
-            particlePaint.color = Color.argb(a, 130, 202, 255)
-            canvas.drawLine(sx, sy, sx + 2.5f, sy + len, particlePaint)
+            val len = if (heavy) 16f else 9f
+            val ex = sx + windSlant
+            val ey = sy + len
+            val topAlpha = if (heavy) 65 else 40
+            val botAlpha = if (heavy) 225 else 160
+            particlePaint.shader = LinearGradient(
+                sx,
+                sy,
+                ex,
+                ey,
+                intArrayOf(
+                    Color.argb(topAlpha, 150, 215, 255),
+                    Color.argb(botAlpha, 115, 198, 255)
+                ),
+                null,
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawLine(sx, sy, ex, ey, particlePaint)
         }
+        particlePaint.shader = null
     }
 
-    private fun drawSnowflakes(canvas: Canvas, w: Float, h: Float, alphaScale: Float) {
+    private fun drawSnowflakes(canvas: Canvas, w: Float, h: Float) {
         for (p in particles) {
-            particlePaint.color = Color.argb((p.alpha * alphaScale).toInt().coerceIn(0, 255), 255, 255, 255)
-            canvas.drawCircle(p.x * w, p.y * h, p.size * 1.25f, particlePaint)
+            val fx = p.x * w
+            val fy = p.y * h
+            val rad = p.size * 1.25f
+            particlePaint.color = Color.argb((p.alpha * 0.32f).toInt(), 210, 235, 255)
+            canvas.drawCircle(fx, fy, rad * 1.85f, particlePaint)
+            particlePaint.color = Color.argb(p.alpha, 255, 255, 255)
+            canvas.drawCircle(fx, fy, rad, particlePaint)
         }
     }
 
-    private fun drawHailstones(canvas: Canvas, w: Float, h: Float, alphaScale: Float) {
+    private fun drawHailstones(canvas: Canvas, w: Float, h: Float) {
         for (p in particles) {
-            particlePaint.color = Color.argb((220 * alphaScale).toInt().coerceIn(0, 255), 210, 240, 255)
-            canvas.drawCircle(p.x * w, p.y * h, p.size * 1.35f, particlePaint)
+            val hx = p.x * w
+            val hy = p.y * h
+            val rad = p.size * 1.35f
+            particlePaint.color = Color.argb(235, 195, 230, 255)
+            canvas.drawCircle(hx, hy, rad, particlePaint)
+            particlePaint.color = Color.argb(210, 255, 255, 255)
+            canvas.drawCircle(hx - rad * 0.28f, hy - rad * 0.28f, rad * 0.38f, particlePaint)
         }
     }
 
-    private fun drawWindRibbons(canvas: Canvas, w: Float, h: Float, d: Float, alphaScale: Float) {
+    private fun drawWindRibbons(canvas: Canvas, w: Float, h: Float, d: Float) {
         particlePaint.style = Paint.Style.STROKE
         particlePaint.strokeWidth = 1.8f * d
-        particlePaint.color = Color.argb((135 * alphaScale).toInt().coerceIn(0, 255), 215, 238, 255)
+        particlePaint.color = Color.argb(145, 215, 238, 255)
         for (i in 0 until 4) {
             val yBase = h * (0.25f + i * 0.18f)
-            windPath.reset()
-            windPath.moveTo(0f, yBase)
+            val path = Path()
+            path.moveTo(0f, yBase)
             var x = 0f
             while (x <= w) {
                 val y = yBase + sin((x / w) * 8f + phase * 2.5f + i) * (3.5f * d)
-                windPath.lineTo(x, y)
+                path.lineTo(x, y)
                 x += 12f
             }
-            canvas.drawPath(windPath, particlePaint)
+            canvas.drawPath(path, particlePaint)
         }
         particlePaint.style = Paint.Style.FILL
     }
 
-    private fun drawDustSwirls(canvas: Canvas, w: Float, h: Float, alphaScale: Float) {
+    private fun drawDustSwirls(canvas: Canvas, w: Float, h: Float) {
         for (p in particles) {
-            particlePaint.color = Color.argb((140 * alphaScale).toInt().coerceIn(0, 255), 235, 190, 120)
+            particlePaint.color = Color.argb(150, 235, 190, 120)
             canvas.drawCircle(p.x * w, p.y * h, p.size * 1.3f, particlePaint)
         }
     }
@@ -1195,13 +1331,11 @@ class AnimatedNotchWeatherView(
         val centerY = h / 2f
 
         if (sports.isBannerActive()) {
-            bannerBoundsRect.set(0f, 0f, w, h)
-            sports.drawBanner(canvas, bannerBoundsRect)
+            sports.drawBanner(canvas, RectF(0f, 0f, w, h))
             return
         }
         if (isSportsVisible() && compactPage == 1) {
-            bannerBoundsRect.set(0f, 0f, w, h)
-            sports.drawScorecard(canvas, bannerBoundsRect)
+            sports.drawScorecard(canvas, RectF(0f, 0f, w, h))
             return
         }
 
@@ -1224,36 +1358,33 @@ class AnimatedNotchWeatherView(
         }
 
         if (isSportsVisible() && mediaPillEnabled && mediaState.active) {
-            bannerBoundsRect.set(0f, 0f, w, h)
-            sports.drawCompactText(canvas, bannerBoundsRect, padX)
+            sports.drawCompactText(canvas, RectF(0f, 0f, w, h), padX)
             drawMiniEqualizer(canvas, w - padX - 14f * d, centerY, d, mediaState.isPlaying)
             return
         }
 
         if (mediaPillEnabled && mediaState.active) {
             val artSize = (h - 14f * d).coerceAtLeast(16f * d)
-            artDrawRect.set(padX, centerY - artSize / 2f, padX + artSize, centerY + artSize / 2f)
+            val artRect = RectF(padX, centerY - artSize / 2f, padX + artSize, centerY + artSize / 2f)
             val thumb = mediaState.artwork ?: mediaState.appIcon
             if (thumb != null) {
-                thumbClipPath.reset()
-                thumbClipPath.addRoundRect(artDrawRect, 6f * d, 6f * d, Path.Direction.CW)
+                val clip = Path().apply { addRoundRect(artRect, 6f * d, 6f * d, Path.Direction.CW) }
                 canvas.save()
-                canvas.clipPath(thumbClipPath)
-                canvas.drawBitmap(thumb, null, artDrawRect, null)
+                canvas.clipPath(clip)
+                canvas.drawBitmap(thumb, null, artRect, null)
                 canvas.restore()
             } else {
                 badgePaint.color = Color.parseColor("#FF2D55")
-                canvas.drawRoundRect(artDrawRect, 6f * d, 6f * d, badgePaint)
+                canvas.drawRoundRect(artRect, 6f * d, 6f * d, badgePaint)
             }
 
             drawMiniEqualizer(canvas, w - padX - 14f * d, centerY, d, mediaState.isPlaying)
 
-            val textLeft = artDrawRect.right + 7f * d
+            val textLeft = artRect.right + 7f * d
             val textRight = w - padX - 20f * d
             val availW = (textRight - textLeft).coerceAtLeast(24f * d)
             primaryTextPaint.textSize = (12f * d).coerceIn(10.5f, h * 0.34f)
             primaryTextPaint.textAlign = Paint.Align.LEFT
-            primaryTextPaint.color = Color.WHITE
             val trackLabel = ellipsizeText(mediaState.title.ifBlank { "Playing Media" }, primaryTextPaint, availW)
             val fm = primaryTextPaint.fontMetrics
             canvas.drawText(trackLabel, textLeft, centerY - (fm.ascent + fm.descent) / 2f, primaryTextPaint)
@@ -1266,7 +1397,6 @@ class AnimatedNotchWeatherView(
         val tempStr = formatTemp(snapshot.tempC)
         primaryTextPaint.textSize = (13.5f * d).coerceIn(11f, h * 0.38f)
         primaryTextPaint.textAlign = Paint.Align.RIGHT
-        primaryTextPaint.color = Color.WHITE
         val fm = primaryTextPaint.fontMetrics
         val tempY = centerY - (fm.ascent + fm.descent) / 2f
         canvas.drawText(tempStr, w - padX, tempY, primaryTextPaint)
@@ -1274,24 +1404,13 @@ class AnimatedNotchWeatherView(
         val tempWidth = primaryTextPaint.measureText(tempStr)
         val badgeRight = w - padX - tempWidth - 6f * d
         val badgeLeft = padX + iconR * 2f + 6f * d
-        if (badgeRight - badgeLeft >= 34f * d) {
-            val topAlert = snapshot.alerts.firstOrNull()
-            val badgeText = when {
-                topAlert != null -> topAlert.code
-                batteryInfo.isCharging -> "⚡${batteryInfo.percentage}%"
-                batteryInfo.percentage <= 20 -> "${batteryInfo.percentage}%"
-                else -> "${snapshot.humidity}%"
-            }
+        val topAlert = snapshot.alerts.firstOrNull()
+        if (topAlert != null && badgeRight - badgeLeft >= 34f * d) {
             secondaryTextPaint.textSize = (10.5f * d).coerceIn(9.5f, h * 0.30f)
-            secondaryTextPaint.color = when {
-                topAlert != null -> topAlert.severityColor
-                batteryInfo.isCharging -> Color.parseColor("#30D158")
-                batteryInfo.percentage <= 20 -> Color.parseColor("#FF453A")
-                else -> Color.parseColor("#E2E8F0")
-            }
+            secondaryTextPaint.color = topAlert.severityColor
             secondaryTextPaint.textAlign = Paint.Align.RIGHT
             val sfm = secondaryTextPaint.fontMetrics
-            canvas.drawText(badgeText, badgeRight, centerY - (sfm.ascent + sfm.descent) / 2f, secondaryTextPaint)
+            canvas.drawText(topAlert.code, badgeRight, centerY - (sfm.ascent + sfm.descent) / 2f, secondaryTextPaint)
         }
     }
 
@@ -1350,7 +1469,7 @@ class AnimatedNotchWeatherView(
     }
 
     private fun drawExpandedDashboard(canvas: Canvas, w: Float, h: Float, d: Float) {
-        val pad = (14f * d).coerceAtMost(w * 0.045f)
+        val pad = 16f * d
 
         val peek = activePeek
         if (peek != null && System.currentTimeMillis() < peek.expiresAtMs) {
@@ -1358,17 +1477,17 @@ class AnimatedNotchWeatherView(
             return
         }
 
-        primaryTextPaint.textSize = (14.5f * d).coerceAtMost(h * 0.065f)
+        primaryTextPaint.textSize = 14.5f * d
         primaryTextPaint.textAlign = Paint.Align.LEFT
         primaryTextPaint.color = Color.WHITE
-        val titleAvailW = (w - pad * 2f - 122f * d).coerceAtLeast(40f * d)
+        val titleAvailW = w - pad * 2f - 122f * d
         val locTitle = ellipsizeText(snapshot.areaAndCity, primaryTextPaint, titleAvailW)
         canvas.drawText(locTitle, pad, pad + 14f * d, primaryTextPaint)
 
         val dateFmt = SimpleDateFormat("EEE, d MMM • h:mm a", Locale.getDefault())
-        secondaryTextPaint.textSize = (10.5f * d).coerceAtMost(h * 0.048f)
+        secondaryTextPaint.textSize = 10.5f * d
         secondaryTextPaint.textAlign = Paint.Align.LEFT
-        secondaryTextPaint.color = Color.parseColor("#E2E8F0")
+        secondaryTextPaint.color = Color.parseColor("#CBD5E1")
         val subLine = if (statusNote.isNotBlank()) "${dateFmt.format(Date())} • $statusNote" else dateFmt.format(Date())
         canvas.drawText(ellipsizeText(subLine, secondaryTextPaint, titleAvailW + 20f * d), pad, pad + 28f * d, secondaryTextPaint)
 
@@ -1379,17 +1498,17 @@ class AnimatedNotchWeatherView(
         primaryTextPaint.textAlign = Paint.Align.CENTER
         canvas.drawText("↻ Sync", refreshBtnRect.centerX(), refreshBtnRect.centerY() + 3.5f * d, primaryTextPaint)
 
-        batBadgeRect.set(w - pad - 66f * d, pad + 1f * d, w - pad, pad + 23f * d)
+        val batRect = RectF(w - pad - 66f * d, pad + 1f * d, w - pad, pad + 23f * d)
         badgePaint.color = when {
             batteryInfo.isCharging -> Color.argb(75, 48, 209, 88)
             batteryInfo.percentage <= 20 -> Color.argb(85, 255, 69, 58)
             else -> Color.argb(55, 255, 255, 255)
         }
-        canvas.drawRoundRect(batBadgeRect, 11f * d, 11f * d, badgePaint)
+        canvas.drawRoundRect(batRect, 11f * d, 11f * d, badgePaint)
         primaryTextPaint.textSize = 10f * d
         primaryTextPaint.textAlign = Paint.Align.CENTER
         val batText = if (batteryInfo.isCharging) "⚡${batteryInfo.percentage}%" else "${batteryInfo.percentage}%"
-        canvas.drawText(batText, batBadgeRect.centerX(), batBadgeRect.centerY() + 3.5f * d, primaryTextPaint)
+        canvas.drawText(batText, batRect.centerX(), batRect.centerY() + 3.5f * d, primaryTextPaint)
 
         val showSportsTab = sports.isEnabled()
         val tabTop = pad + 35f * d
@@ -1406,14 +1525,14 @@ class AnimatedNotchWeatherView(
                 val left = pad + i * (tabW + tabGap)
                 tabRects[i].set(left, tabTop, left + tabW, tabTop + tabH)
                 val selected = activeTab == i
-                badgePaint.color = if (selected) Color.parseColor("#0A84FF") else Color.argb(45, 255, 255, 255)
+                badgePaint.color = if (selected) Color.parseColor("#0A84FF") else Color.argb(42, 255, 255, 255)
                 canvas.drawRoundRect(tabRects[i], 11f * d, 11f * d, badgePaint)
 
-                primaryTextPaint.textSize = 9.2f * d
+                primaryTextPaint.textSize = 9.5f * d
                 primaryTextPaint.textAlign = Paint.Align.CENTER
-                primaryTextPaint.color = if (selected) Color.WHITE else Color.parseColor("#E5E5EA")
-                val rawLabel = if (i == 2 && snapshot.alerts.isNotEmpty()) "Alerts (${snapshot.alerts.size})" else tabLabels[i]
-                canvas.drawText(ellipsizeText(rawLabel, primaryTextPaint, tabW - 4f * d), tabRects[i].centerX(), tabRects[i].centerY() + 3.2f * d, primaryTextPaint)
+                primaryTextPaint.color = if (selected) Color.WHITE else Color.parseColor("#D1D1D6")
+                val label = if (i == 2 && snapshot.alerts.isNotEmpty()) "Alerts (${snapshot.alerts.size})" else tabLabels[i]
+                canvas.drawText(label, tabRects[i].centerX(), tabRects[i].centerY() + 3.5f * d, primaryTextPaint)
             } else {
                 tabRects[i].setEmpty()
             }
@@ -1426,24 +1545,20 @@ class AnimatedNotchWeatherView(
         val hasMedia = mediaPillEnabled && mediaState.active
         val hasSportsStrip = isSportsVisible() && activeTab != 4
         val stripReserve = (if (hasMedia) 36f * d else 0f) + (if (hasSportsStrip) 32f * d else 0f)
-        val contentBottom = (h - pad - stripReserve).coerceAtLeast(contentTop + 44f * d)
+        val contentBottom = h - pad - stripReserve
 
         when (activeTab) {
             0 -> drawTodayTab(canvas, pad, contentTop, w - pad, contentBottom, d)
             1 -> drawFourteenDayTab(canvas, pad, contentTop, w - pad, contentBottom, d)
             2 -> drawRadarAndAlertsTab(canvas, pad, contentTop, w - pad, contentBottom, d)
             3 -> drawPlacesTab(canvas, pad, contentTop, w - pad, contentBottom, d)
-            4 -> {
-                bannerBoundsRect.set(pad, contentTop, w - pad, contentBottom)
-                sports.drawExpanded(canvas, bannerBoundsRect)
-            }
+            4 -> sports.drawExpanded(canvas, RectF(pad, contentTop, w - pad, contentBottom))
         }
 
         var bottomY = h - pad
         if (hasSportsStrip) {
             val stripH = 26f * d
-            bannerBoundsRect.set(pad, bottomY - stripH, w - pad, bottomY)
-            sports.drawStrip(canvas, bannerBoundsRect)
+            sports.drawStrip(canvas, RectF(pad, bottomY - stripH, w - pad, bottomY))
             bottomY -= stripH + 6f * d
         }
         if (hasMedia) {
@@ -1507,33 +1622,28 @@ class AnimatedNotchWeatherView(
     }
 
     private fun drawTodayTab(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float, d: Float) {
-        val availH = (bottom - top).coerceAtLeast(40f * d)
         val condLabel = formatConditionTitle(weatherCondition)
         val mainTemp = formatTempWithUnit(snapshot.tempC)
 
-        val tempSize = (26f * d).coerceAtMost(availH * 0.28f)
-        primaryTextPaint.textSize = tempSize
+        primaryTextPaint.textSize = 26f * d
         primaryTextPaint.textAlign = Paint.Align.LEFT
         primaryTextPaint.color = Color.WHITE
-        canvas.drawText(mainTemp, left, top + tempSize * 0.90f, primaryTextPaint)
+        canvas.drawText(mainTemp, left, top + 24f * d, primaryTextPaint)
 
         val tempW = primaryTextPaint.measureText(mainTemp)
-        val infoLeft = left + tempW + 10f * d
-        val infoMaxW = (right - infoLeft).coerceAtLeast(30f * d)
+        primaryTextPaint.textSize = 12.5f * d
+        canvas.drawText(condLabel, left + tempW + 10f * d, top + 13f * d, primaryTextPaint)
 
-        primaryTextPaint.textSize = (12.5f * d).coerceAtMost(availH * 0.14f)
-        canvas.drawText(ellipsizeText(condLabel, primaryTextPaint, infoMaxW), infoLeft, top + 13f * d, primaryTextPaint)
-
-        secondaryTextPaint.textSize = (10.5f * d).coerceAtMost(availH * 0.12f)
+        secondaryTextPaint.textSize = 10.5f * d
         secondaryTextPaint.textAlign = Paint.Align.LEFT
         secondaryTextPaint.color = Color.parseColor("#E2E8F0")
         val hiLo = "H:${formatTemp(snapshot.highC)} L:${formatTemp(snapshot.lowC)} • Feels ${formatTemp(snapshot.feelsLikeC)}"
-        canvas.drawText(ellipsizeText(hiLo, secondaryTextPaint, infoMaxW), infoLeft, top + 26f * d, secondaryTextPaint)
+        canvas.drawText(hiLo, left + tempW + 10f * d, top + 26f * d, secondaryTextPaint)
 
         val metricsTop = top + 34f * d
-        val metricsH = (26f * d).coerceAtMost(availH * 0.26f)
+        val metricsH = 26f * d
         cardRect.set(left, metricsTop, right, metricsTop + metricsH)
-        badgePaint.color = Color.argb(44, 255, 255, 255)
+        badgePaint.color = Color.argb(40, 255, 255, 255)
         canvas.drawRoundRect(cardRect, 12f * d, 12f * d, badgePaint)
 
         val mItems = arrayOf(
@@ -1545,14 +1655,14 @@ class AnimatedNotchWeatherView(
         val mColW = cardRect.width() / 4f
         for (i in mItems.indices) {
             val cx = cardRect.left + mColW * (i + 0.5f)
-            primaryTextPaint.textSize = 9.0f * d
+            primaryTextPaint.textSize = 9.2f * d
             primaryTextPaint.textAlign = Paint.Align.CENTER
             primaryTextPaint.color = Color.WHITE
-            canvas.drawText(ellipsizeText(mItems[i], primaryTextPaint, mColW - 4f * d), cx, cardRect.centerY() + 3.2f * d, primaryTextPaint)
+            canvas.drawText(mItems[i], cx, cardRect.centerY() + 3.2f * d, primaryTextPaint)
         }
 
         val hourlyTop = metricsTop + metricsH + 7f * d
-        val hourlyH = (bottom - hourlyTop).coerceAtLeast(32f * d)
+        val hourlyH = (bottom - hourlyTop).coerceAtLeast(36f * d)
         val slots = snapshot.hourly
         if (slots.isNotEmpty()) {
             val gap = 4f * d
@@ -1561,7 +1671,7 @@ class AnimatedNotchWeatherView(
                 val slot = slots[i]
                 val cLeft = left + i * (cardW + gap)
                 cardRect.set(cLeft, hourlyTop, cLeft + cardW, hourlyTop + hourlyH)
-                badgePaint.color = if (i == 0) Color.argb(72, 10, 132, 255) else Color.argb(36, 255, 255, 255)
+                badgePaint.color = if (i == 0) Color.argb(68, 10, 132, 255) else Color.argb(34, 255, 255, 255)
                 canvas.drawRoundRect(cardRect, 11f * d, 11f * d, badgePaint)
 
                 secondaryTextPaint.textSize = 9f * d
@@ -1597,7 +1707,7 @@ class AnimatedNotchWeatherView(
         val gapX = 4f * d
         val gapY = 5f * d
         val cellW = ((right - left) - gapX * (cols - 1)) / cols
-        val cellH = (((bottom - top) - gapY * (rows - 1)) / rows).coerceAtLeast(24f * d)
+        val cellH = ((bottom - top) - gapY * (rows - 1)) / rows
 
         val count = min(14, days.size)
         for (i in 0 until count) {
@@ -1630,13 +1740,13 @@ class AnimatedNotchWeatherView(
     private fun drawRadarAndAlertsTab(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float, d: Float) {
         val w = right - left
         val radarW = w * 0.44f
-        radarArcRect.set(left, top, left + radarW, bottom)
+        val radarRect = RectF(left, top, left + radarW, bottom)
         badgePaint.color = Color.argb(46, 10, 22, 42)
-        canvas.drawRoundRect(radarArcRect, 14f * d, 14f * d, badgePaint)
+        canvas.drawRoundRect(radarRect, 14f * d, 14f * d, badgePaint)
 
-        val cx = radarArcRect.centerX()
-        val cy = radarArcRect.centerY() + 4f * d
-        val maxR = min(radarArcRect.width(), radarArcRect.height()) * 0.36f
+        val cx = radarRect.centerX()
+        val cy = radarRect.centerY() + 4f * d
+        val maxR = min(radarRect.width(), radarRect.height()) * 0.36f
 
         borderPaint.color = Color.argb(90, 48, 209, 88)
         borderPaint.strokeWidth = 1.2f * d
@@ -1653,8 +1763,13 @@ class AnimatedNotchWeatherView(
             null,
             Shader.TileMode.CLAMP
         )
-        cardRect.set(cx - maxR, cy - maxR, cx + maxR, cy + maxR)
-        canvas.drawArc(cardRect, sweepDeg, 52f, true, particlePaint)
+        canvas.drawArc(
+            RectF(cx - maxR, cy - maxR, cx + maxR, cy + maxR),
+            sweepDeg,
+            52f,
+            true,
+            particlePaint
+        )
         particlePaint.shader = null
 
         val rainIntensity = (snapshot.precipChance / 100f).coerceIn(0.15f, 1.0f)
@@ -1667,71 +1782,50 @@ class AnimatedNotchWeatherView(
         primaryTextPaint.textSize = 9.5f * d
         primaryTextPaint.textAlign = Paint.Align.LEFT
         primaryTextPaint.color = Color.parseColor("#30D158")
-        canvas.drawText("LIVE RADAR & NOWCAST", radarArcRect.left + 8f * d, radarArcRect.top + 13f * d, primaryTextPaint)
+        canvas.drawText("LIVE RADAR & NOWCAST", radarRect.left + 8f * d, radarRect.top + 13f * d, primaryTextPaint)
 
         secondaryTextPaint.textSize = 8.5f * d
         secondaryTextPaint.textAlign = Paint.Align.CENTER
         secondaryTextPaint.color = Color.WHITE
         canvas.drawText(
-            ellipsizeText(snapshot.nowcastSummary, secondaryTextPaint, radarArcRect.width() - 10f * d),
+            ellipsizeText(snapshot.nowcastSummary, secondaryTextPaint, radarRect.width() - 10f * d),
             cx,
-            radarArcRect.bottom - 6f * d,
+            radarRect.bottom - 6f * d,
             secondaryTextPaint
         )
 
-        val alertLeft = radarArcRect.right + 8f * d
-        radarAlertRect.set(alertLeft, top, right, bottom)
+        val alertLeft = radarRect.right + 8f * d
+        val alertRect = RectF(alertLeft, top, right, bottom)
         badgePaint.color = Color.argb(40, 255, 255, 255)
-        canvas.drawRoundRect(radarAlertRect, 14f * d, 14f * d, badgePaint)
+        canvas.drawRoundRect(alertRect, 14f * d, 14f * d, badgePaint)
 
         primaryTextPaint.textSize = 10f * d
         primaryTextPaint.textAlign = Paint.Align.LEFT
         primaryTextPaint.color = Color.WHITE
-        canvas.drawText(
-            ellipsizeText("SEVERE WEATHER, FLOOD & LANDSLIDE", primaryTextPaint, radarAlertRect.width() - 16f * d),
-            radarAlertRect.left + 10f * d,
-            radarAlertRect.top + 14f * d,
-            primaryTextPaint
-        )
+        canvas.drawText("SEVERE WEATHER, FLOOD & LANDSLIDE", alertRect.left + 10f * d, alertRect.top + 14f * d, primaryTextPaint)
 
         if (snapshot.alerts.isEmpty()) {
             secondaryTextPaint.textSize = 10f * d
             secondaryTextPaint.textAlign = Paint.Align.LEFT
             secondaryTextPaint.color = Color.parseColor("#30D158")
-            canvas.drawText(
-                ellipsizeText("✓ No active flood, landslide or storm alerts", secondaryTextPaint, radarAlertRect.width() - 18f * d),
-                radarAlertRect.left + 10f * d,
-                radarAlertRect.top + 34f * d,
-                secondaryTextPaint
-            )
+            canvas.drawText("✓ No active flood, landslide or storm alerts", alertRect.left + 10f * d, alertRect.top + 34f * d, secondaryTextPaint)
             secondaryTextPaint.color = Color.parseColor("#CBD5E1")
-            canvas.drawText(
-                ellipsizeText("Rain sum: ${String.format(Locale.US, "%.1f", snapshot.precipSumMm)}mm • AQI ${snapshot.aqiUs}", secondaryTextPaint, radarAlertRect.width() - 18f * d),
-                radarAlertRect.left + 10f * d,
-                radarAlertRect.top + 50f * d,
-                secondaryTextPaint
-            )
-            canvas.drawText(
-                ellipsizeText("Lunar: ${snapshot.moonPhaseName}", secondaryTextPaint, radarAlertRect.width() - 18f * d),
-                radarAlertRect.left + 10f * d,
-                radarAlertRect.top + 66f * d,
-                secondaryTextPaint
-            )
+            canvas.drawText("Rain sum: ${String.format(Locale.US, "%.1f", snapshot.precipSumMm)}mm • AQI ${snapshot.aqiUs}", alertRect.left + 10f * d, alertRect.top + 50f * d, secondaryTextPaint)
+            canvas.drawText("Lunar: ${snapshot.moonPhaseName}", alertRect.left + 10f * d, alertRect.top + 66f * d, secondaryTextPaint)
         } else {
-            var yCur = radarAlertRect.top + 30f * d
+            var yCur = alertRect.top + 30f * d
             for (al in snapshot.alerts.take(3)) {
-                if (yCur + 12f * d > radarAlertRect.bottom) break
                 badgePaint.color = Color.argb(65, Color.red(al.severityColor), Color.green(al.severityColor), Color.blue(al.severityColor))
-                canvas.drawRoundRect(radarAlertRect.left + 8f * d, yCur - 11f * d, radarAlertRect.right - 8f * d, yCur + 13f * d, 8f * d, 8f * d, badgePaint)
+                canvas.drawRoundRect(alertRect.left + 8f * d, yCur - 11f * d, alertRect.right - 8f * d, yCur + 13f * d, 8f * d, 8f * d, badgePaint)
 
                 primaryTextPaint.textSize = 9.5f * d
                 primaryTextPaint.textAlign = Paint.Align.LEFT
                 primaryTextPaint.color = al.severityColor
-                canvas.drawText(ellipsizeText(al.title, primaryTextPaint, radarAlertRect.width() - 22f * d), radarAlertRect.left + 12f * d, yCur, primaryTextPaint)
+                canvas.drawText(ellipsizeText(al.title, primaryTextPaint, alertRect.width() - 22f * d), alertRect.left + 12f * d, yCur, primaryTextPaint)
 
                 secondaryTextPaint.textSize = 8.5f * d
                 secondaryTextPaint.color = Color.WHITE
-                canvas.drawText(ellipsizeText(al.detail, secondaryTextPaint, radarAlertRect.width() - 22f * d), radarAlertRect.left + 12f * d, yCur + 10f * d, secondaryTextPaint)
+                canvas.drawText(ellipsizeText(al.detail, secondaryTextPaint, alertRect.width() - 22f * d), alertRect.left + 12f * d, yCur + 10f * d, secondaryTextPaint)
                 yCur += 27f * d
             }
         }
@@ -1745,21 +1839,21 @@ class AnimatedNotchWeatherView(
 
         val maxItems = min(4, quickPlaces.size)
         val gap = 5f * d
-        val rowH = (((bottom - top) - gap * (maxItems - 1)) / maxItems.coerceAtLeast(1)).coerceAtLeast(18f * d)
+        val rowH = ((bottom - top) - gap * (maxItems - 1)) / maxItems.coerceAtLeast(1)
 
         for (i in 0 until maxItems) {
             val item = quickPlaces[i]
             val rTop = top + i * (rowH + gap)
             val rBot = rTop + rowH
-            cardRect.set(left, rTop, right, rBot)
+            val rowRect = RectF(left, rTop, right, rBot)
             val isSelected = i == activeQuickIndex
 
             badgePaint.color = if (isSelected) Color.argb(72, 10, 132, 255) else Color.argb(38, 255, 255, 255)
-            canvas.drawRoundRect(cardRect, 11f * d, 11f * d, badgePaint)
+            canvas.drawRoundRect(rowRect, 11f * d, 11f * d, badgePaint)
 
             val delSize = 20f * d
             val selectRight = if (!item.isCurrentGps) {
-                val delRect = RectF(right - delSize - 6f * d, cardRect.centerY() - delSize / 2f, right - 6f * d, cardRect.centerY() + delSize / 2f)
+                val delRect = RectF(right - delSize - 6f * d, rowRect.centerY() - delSize / 2f, right - 6f * d, rowRect.centerY() + delSize / 2f)
                 placeDeleteRects.add(Pair(i, delRect))
                 badgePaint.color = Color.argb(70, 255, 69, 58)
                 canvas.drawRoundRect(delRect, 10f * d, 10f * d, badgePaint)
@@ -1782,7 +1876,7 @@ class AnimatedNotchWeatherView(
             canvas.drawText(
                 ellipsizeText(prefix + item.label, primaryTextPaint, selRect.width() - 16f * d),
                 left + 10f * d,
-                cardRect.centerY() + 4f * d,
+                rowRect.centerY() + 4f * d,
                 primaryTextPaint
             )
         }
@@ -1802,10 +1896,9 @@ class AnimatedNotchWeatherView(
 
         val thumb = mediaState.artwork ?: mediaState.appIcon
         if (thumb != null) {
-            thumbClipPath.reset()
-            thumbClipPath.addRoundRect(openAppBtnRect, 6f * d, 6f * d, Path.Direction.CW)
+            val clip = Path().apply { addRoundRect(openAppBtnRect, 6f * d, 6f * d, Path.Direction.CW) }
             canvas.save()
-            canvas.clipPath(thumbClipPath)
+            canvas.clipPath(clip)
             canvas.drawBitmap(thumb, null, openAppBtnRect, null)
             canvas.restore()
         }
@@ -1817,7 +1910,7 @@ class AnimatedNotchWeatherView(
         canvas.drawText(
             ellipsizeText(mediaState.title.ifBlank { "Active Media" }, primaryTextPaint, titleMaxW),
             openAppBtnRect.right + 6f * d,
-            cy + 3.5f * d,
+            cy + 2.5f * d,
             primaryTextPaint
         )
 
@@ -1826,23 +1919,27 @@ class AnimatedNotchWeatherView(
         canvas.drawText(if (mediaState.isPlaying) "⏸" else "▶", playPauseBtnRect.centerX(), cy + 3.5f * d, primaryTextPaint)
         canvas.drawText("⏭", nextBtnRect.centerX(), cy + 3.5f * d, primaryTextPaint)
 
-        val pos = getLiveMediaPositionMs()
+        val pos = if (isScrubbingMedia) scrubPreviewPosMs else getLiveMediaPositionMs()
         val dur = mediaState.durationMs
-        progressBarRect.set(openAppBtnRect.right + 6f * d, bottom - 4f * d, prevBtnRect.left - 6f * d, bottom - 1.5f * d)
+        progressBarRect.set(openAppBtnRect.right + 6f * d, bottom - 5.5f * d, prevBtnRect.left - 6f * d, bottom - 2.2f * d)
         if (dur > 0L && progressBarRect.width() > 16f * d) {
             val ratio = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
-            badgePaint.color = Color.argb(55, 255, 255, 255)
-            canvas.drawRoundRect(progressBarRect, 1.5f * d, 1.5f * d, badgePaint)
-            badgePaint.color = Color.parseColor("#30D158")
+            val fillRight = progressBarRect.left + progressBarRect.width() * ratio
+            badgePaint.color = Color.argb(65, 255, 255, 255)
+            canvas.drawRoundRect(progressBarRect, 2f * d, 2f * d, badgePaint)
+            badgePaint.color = if (isScrubbingMedia) Color.parseColor("#64D2FF") else Color.parseColor("#30D158")
             canvas.drawRoundRect(
                 progressBarRect.left,
                 progressBarRect.top,
-                progressBarRect.left + progressBarRect.width() * ratio,
+                fillRight,
                 progressBarRect.bottom,
-                1.5f * d,
-                1.5f * d,
+                2f * d,
+                2f * d,
                 badgePaint
             )
+            val knobR = if (isScrubbingMedia) 4.8f * d else 3.2f * d
+            particlePaint.color = Color.WHITE
+            canvas.drawCircle(fillRight, progressBarRect.centerY(), knobR, particlePaint)
         }
     }
 
