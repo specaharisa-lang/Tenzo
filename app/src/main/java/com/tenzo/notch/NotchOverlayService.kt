@@ -261,7 +261,7 @@ class NotchOverlayService : Service() {
                         overlayView?.loadPrefsAndUpdate()
                     }
                 }
-            } catch (_: Exception) {
+            } catch (ignored: Exception) {
             }
         }
     }
@@ -361,7 +361,7 @@ class NotchOverlayService : Service() {
             windowManager?.addView(view, params)
             updateWindowVisibilityAndPosition()
             startWeatherAndLiveLoops()
-        } catch (_: Exception) {
+        } catch (ignored: Exception) {
             stopSelf()
         }
     }
@@ -422,7 +422,7 @@ class NotchOverlayService : Service() {
                 put("dailyForecast", dArr)
             }
             prefs.edit().putString("offline_weather_cache_json", root.toString()).apply()
-        } catch (_: Exception) {
+        } catch (ignored: Exception) {
         }
     }
 
@@ -493,7 +493,7 @@ class NotchOverlayService : Service() {
                 dailyForecast = dailyList,
                 isFromOfflineCache = true
             )
-        } catch (_: Exception) {
+        } catch (ignored: Exception) {
             null
         }
     }
@@ -514,7 +514,7 @@ class NotchOverlayService : Service() {
                 @Suppress("DEPRECATION")
                 tm.listen(legacyPhoneListener, PhoneStateListener.LISTEN_CALL_STATE)
             }
-        } catch (_: Exception) {
+        } catch (ignored: Exception) {
         }
     }
 
@@ -550,7 +550,7 @@ class NotchOverlayService : Service() {
             if (layoutChanged && view.isAttachedToWindow) {
                 wm.updateViewLayout(view, params)
             }
-        } catch (_: Exception) {
+        } catch (ignored: Exception) {
         }
     }
 
@@ -579,7 +579,7 @@ class NotchOverlayService : Service() {
             } else {
                 startForeground(7001, notification)
             }
-        } catch (_: Exception) {
+        } catch (ignored: Exception) {
         }
     }
 
@@ -604,7 +604,7 @@ class NotchOverlayService : Service() {
         val appLabel = try {
             val info = packageManager.getApplicationInfo(pkg, 0)
             packageManager.getApplicationLabel(info).toString()
-        } catch (_: Exception) {
+        } catch (ignored: Exception) {
             pkg.substringAfterLast(".").replaceFirstChar { it.uppercase() }
         }
 
@@ -623,7 +623,7 @@ class NotchOverlayService : Service() {
                 drawable.draw(c)
                 b
             }
-        } catch (_: Exception) {
+        } catch (ignored: Exception) {
             null
         }
         appIconCache[pkg] = bmp
@@ -711,9 +711,9 @@ class NotchOverlayService : Service() {
                 ),
                 controller = chosen
             )
-        } catch (_: SecurityException) {
+        } catch (ignored: SecurityException) {
             overlayView?.applyMediaState(MediaState(active = false))
-        } catch (_: Exception) {
+        } catch (ignored: Exception) {
         }
     }
 
@@ -885,7 +885,7 @@ class NotchOverlayService : Service() {
         return try {
             val clean = if (isoString.length >= 16) isoString.substring(0, 16) else isoString
             SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.getDefault()).parse(clean)?.time
-        } catch (_: Exception) {
+        } catch (ignored: Exception) {
             null
         }
     }
@@ -1000,7 +1000,7 @@ class NotchOverlayService : Service() {
                     val aqiRoot = JSONObject(aqiConn.inputStream.bufferedReader().readText())
                     aqiConn.disconnect()
                     aqiUs = aqiRoot.getJSONObject("current").optInt("us_aqi", 42)
-                } catch (_: Exception) {
+                } catch (ignored: Exception) {
                 }
 
                 val current = root.getJSONObject("current")
@@ -1045,7 +1045,7 @@ class NotchOverlayService : Service() {
                         try {
                             val parsed = dayFmtIn.parse(dailyTimeArr?.optString(d, "") ?: "")
                             if (parsed != null) dayFmtOut.format(parsed) else "D${d + 1}"
-                        } catch (_: Exception) {
+                        } catch (ignored: Exception) {
                             "D${d + 1}"
                         }
                     }
@@ -1189,7 +1189,7 @@ class NotchOverlayService : Service() {
                 withContext(Dispatchers.Main) {
                     overlayView?.applyWeatherSnapshot(snapshot)
                 }
-            } catch (_: Exception) {
+            } catch (ignored: Exception) {
                 val cached = loadOfflineWeatherCache()
                 withContext(Dispatchers.Main) {
                     if (cached != null) {
@@ -1219,7 +1219,7 @@ class NotchOverlayService : Service() {
         for (p in providers) {
             val loc = try {
                 lm.getLastKnownLocation(p)
-            } catch (_: Exception) {
+            } catch (ignored: Exception) {
                 null
             }
             if (loc != null && (bestLast == null || loc.time > bestLast.time)) {
@@ -1245,7 +1245,7 @@ class NotchOverlayService : Service() {
                             override fun onLocationChanged(location: Location) {
                                 try {
                                     lm.removeUpdates(this)
-                                } catch (_: Exception) {
+                                } catch (ignored: Exception) {
                                 }
                                 if (cont.isActive) cont.resume(location)
                             }
@@ -1259,10 +1259,10 @@ class NotchOverlayService : Service() {
                             cont.invokeOnCancellation {
                                 try {
                                     lm.removeUpdates(listener)
-                                } catch (_: Exception) {
+                                } catch (ignored: Exception) {
                                 }
                             }
-                        } catch (_: Exception) {
+                        } catch (ignored: Exception) {
                             if (cont.isActive) cont.resume(null)
                         }
                     }
@@ -1294,7 +1294,7 @@ class NotchOverlayService : Service() {
             } else {
                 String.format(Locale.US, "%.2f°, %.2f°", lat, lon)
             }
-        } catch (_: Exception) {
+        } catch (ignored: Exception) {
             String.format(Locale.US, "%.2f°, %.2f°", lat, lon)
         }
     }
@@ -1306,7 +1306,7 @@ class NotchOverlayService : Service() {
             val ss = parseLocalDayTimeMs(sunsetIso) ?: return false
             val windowMs = 45 * 60 * 1000L
             abs(now - sr) <= windowMs || abs(now - ss) <= windowMs
-        } catch (_: Exception) {
+        } catch (ignored: Exception) {
             false
         }
     }
@@ -1353,7 +1353,7 @@ class NotchOverlayService : Service() {
         if (isReceiverRegistered) {
             try {
                 unregisterReceiver(receiver)
-            } catch (_: Exception) {
+            } catch (ignored: Exception) {
             }
             isReceiverRegistered = false
         }
@@ -1361,7 +1361,7 @@ class NotchOverlayService : Service() {
             val tm = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
             @Suppress("DEPRECATION")
             tm?.listen(legacyPhoneListener, PhoneStateListener.LISTEN_NONE)
-        } catch (_: Exception) {
+        } catch (ignored: Exception) {
         }
         scope.cancel()
         overlayView?.stopAnimator()
@@ -1370,7 +1370,7 @@ class NotchOverlayService : Service() {
                 if (v.isAttachedToWindow) {
                     windowManager?.removeView(v)
                 }
-            } catch (_: Exception) {
+            } catch (ignored: Exception) {
             }
         }
         overlayView = null
@@ -1405,7 +1405,7 @@ class NotchNotificationListenerService : NotificationListenerService() {
             val appLabel = try {
                 val info = packageManager.getApplicationInfo(item.packageName, 0)
                 packageManager.getApplicationLabel(info).toString()
-            } catch (_: Exception) {
+            } catch (ignored: Exception) {
                 item.packageName.substringAfterLast(".")
             }
 
@@ -1418,7 +1418,7 @@ class NotchNotificationListenerService : NotificationListenerService() {
                     .putExtra("text", text)
                     .putExtra("sig", sig)
             )
-        } catch (_: Exception) {
+        } catch (ignored: Exception) {
         }
     }
 }
@@ -2396,7 +2396,4 @@ class AnimatedNotchWeatherView(
         val appPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#64D2FF")
             textSize = 15f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            setShadowLayer(4f, 0f, 1f, Color.BLACK)
-        }
-        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG
+            typeface = Typefac
