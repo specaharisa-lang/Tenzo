@@ -16,7 +16,6 @@ import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
@@ -191,8 +190,8 @@ class NotchOverlayService : Service() {
                         }
                         val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
                         val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
+
                         val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
-                            status == BatteryManager.BATTERY_STATUS_FULL ||
                             plugged != 0
                         overlayView?.applyBatteryTelemetry(
                             BatteryTelemetry(percentage = pct, isCharging = charging)
@@ -573,9 +572,14 @@ class NotchOverlayService : Service() {
             }
         }
         scope.launch {
+            var loopTicks = 0
             while (isActive) {
                 pollActiveMediaSession()
                 overlayView?.tickLiveActivity()
+                loopTicks++
+                if (loopTicks % 20 == 0) {
+                    overlayView?.loadPrefsAndUpdate()
+                }
                 delay(650)
             }
         }
@@ -754,7 +758,7 @@ class NotchOverlayService : Service() {
                     code = "STORM",
                     title = "Thunderstorm Warning",
                     detail = "Lightning & gusty outflow risk nearby",
-                    severityColor = Color.parseColor("#FF453A")
+                    severityColor = android.graphics.Color.parseColor("#FF453A")
                 )
             )
         }
@@ -767,7 +771,7 @@ class NotchOverlayService : Service() {
                     code = "FLOOD",
                     title = "Flood & Flash Flood Alert",
                     detail = "Heavy rain ${String.format(Locale.US, "%.0f", precipSumMm)}mm • Avoid low-lying & nullah routes",
-                    severityColor = Color.parseColor("#FF2D55")
+                    severityColor = android.graphics.Color.parseColor("#FF2D55")
                 )
             )
         } else if (isModerateFloodRisk) {
@@ -776,7 +780,7 @@ class NotchOverlayService : Service() {
                     code = "FLOOD",
                     title = "Urban / River Flood Watch",
                     detail = "Rainfall ${String.format(Locale.US, "%.0f", precipSumMm)}mm • Waterlogging & drainage overflow risk",
-                    severityColor = Color.parseColor("#FF9F0A")
+                    severityColor = android.graphics.Color.parseColor("#FF9F0A")
                 )
             )
         }
@@ -793,7 +797,7 @@ class NotchOverlayService : Service() {
                     } else {
                         "Heavy rain + wind slope instability risk"
                     },
-                    severityColor = Color.parseColor("#FF6B00")
+                    severityColor = android.graphics.Color.parseColor("#FF6B00")
                 )
             )
         }
@@ -804,7 +808,7 @@ class NotchOverlayService : Service() {
                     code = "HEAT",
                     title = "Extreme Heatwave Alert",
                     detail = "Feels ${feelsC.toInt()}°C • High ${highC.toInt()}°C • Stay hydrated",
-                    severityColor = Color.parseColor("#FF6B00")
+                    severityColor = android.graphics.Color.parseColor("#FF6B00")
                 )
             )
         } else if (tempC >= 35.0 || feelsC >= 37.0) {
@@ -813,7 +817,7 @@ class NotchOverlayService : Service() {
                     code = "WARM",
                     title = "Heat Advisory",
                     detail = "Elevated heat stress • Feels ${feelsC.toInt()}°C",
-                    severityColor = Color.parseColor("#FF9F0A")
+                    severityColor = android.graphics.Color.parseColor("#FF9F0A")
                 )
             )
         }
@@ -824,7 +828,7 @@ class NotchOverlayService : Service() {
                     code = "WIND",
                     title = "High Wind Warning",
                     detail = "Strong gusts up to ${windKmh.toInt()} km/h",
-                    severityColor = Color.parseColor("#64D2FF")
+                    severityColor = android.graphics.Color.parseColor("#64D2FF")
                 )
             )
         }
@@ -835,7 +839,7 @@ class NotchOverlayService : Service() {
                     code = "UV",
                     title = "High UV Radiation Alert",
                     detail = "UV Index ${uvIndex.toInt()} • Sun protection advised",
-                    severityColor = Color.parseColor("#FFD60A")
+                    severityColor = android.graphics.Color.parseColor("#FFD60A")
                 )
             )
         }
@@ -846,7 +850,7 @@ class NotchOverlayService : Service() {
                     code = "AQI",
                     title = "Unhealthy Air Quality",
                     detail = "US AQI $aqiUs • Limit prolonged outdoor exertion",
-                    severityColor = Color.parseColor("#FF453A")
+                    severityColor = android.graphics.Color.parseColor("#FF453A")
                 )
             )
         } else if (precipChance >= 75 && !isSevereFlood && !isModerateFloodRisk) {
@@ -855,7 +859,7 @@ class NotchOverlayService : Service() {
                     code = "RAIN",
                     title = "Heavy Rain Advisory",
                     detail = "Precipitation chance ${precipChance}% • ${String.format(Locale.US, "%.0f", precipSumMm)}mm",
-                    severityColor = Color.parseColor("#0A84FF")
+                    severityColor = android.graphics.Color.parseColor("#0A84FF")
                 )
             )
         }
