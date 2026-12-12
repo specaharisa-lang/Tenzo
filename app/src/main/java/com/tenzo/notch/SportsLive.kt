@@ -111,7 +111,7 @@ object SportsStore {
 
     fun summary(prefs: SharedPreferences): String {
         val list = followed(prefs)
-        if (list.isEmpty()) return "No club or nation chosen yet"
+        if (list.isEmpty()) return "Koi club ya nation chuni nahi gayi"
         return "Following: " + list.joinToString(", ") { it.name }
     }
 }
@@ -134,6 +134,9 @@ class SportsLive(
     private var liveIds = HashSet<String>()
     private val logoCache = HashMap<String, Bitmap?>()
     private val logoPending = HashSet<String>()
+    private val sharpBitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        isFilterBitmap = true
+    }
     private var focusMatchId = ""
     private var focusUntil = 0L
     private var bannerStartMs = 0L
@@ -202,10 +205,10 @@ class SportsLive(
     }
 
     fun testGoal() {
-        val first = matches.firstOrNull()
+        val sampleMatch = matches.firstOrNull { it.state == "in" } ?: matches.firstOrNull()
         bannerStartMs = System.currentTimeMillis()
-        bannerMatchId = first?.id ?: ""
-        bannerTeam = first?.home ?: SportsTeam("", "TST", "Test", "", 0)
+        bannerMatchId = sampleMatch?.id ?: ""
+        bannerTeam = sampleMatch?.home ?: SportsTeam("", "TST", "Test", "", 0)
         bannerSide = 0
         bannerName = "TEST PLAYER"
         bannerMinute = "00'"
@@ -214,8 +217,6 @@ class SportsLive(
         onFocusSports()
         onChange()
     }
-
-    // ---------- network and parsing ----------
 
     private fun fetchAll() {
         val leagueList = pollLeagues
@@ -231,7 +232,7 @@ class SportsLive(
                 var anyOk = false
                 for (league in leagueList) {
                     try {
-                        val url = URL("https://site.api.espn.com/apis/site/v2/sports/soccer/" + league + "/scoreboard")
+                        val url = URL("https://site.api.espn.com/apis/site/v2/sports/soccer/$league/scoreboard")
                         val conn = url.openConnection() as HttpURLConnection
                         conn.connectTimeout = 7000
                         conn.readTimeout = 7000
@@ -239,7 +240,7 @@ class SportsLive(
                         val body = conn.inputStream.bufferedReader().use { it.readText() }
                         conn.disconnect()
                         for (m in parseLeague(body)) {
-                            if (ids.contains(m.home.id) || ids.contains(m.away.id)) {
+                            if (m.state == "in" && (ids.contains(m.home.id) || ids.contains(m.away.id))) {
                                 collected.add(m)
                             }
                         }
@@ -347,9 +348,10 @@ class SportsLive(
     }
 
     private fun applyMatches(list: List<SportsMatch>) {
+        val activeLiveOnly = list.filter { it.state == "in" }
         val newLive = HashSet<String>()
-        for (m in list) {
-            if (m.state == "in") newLive.add(m.id)
+        for (m in activeLiveOnly) {
+            newLive.add(m.id)
             for (e in m.events) {
                 if (!e.isGoal) continue
                 val isNew = seenGoalKeys.add(m.id + "|" + e.key)
@@ -360,7 +362,7 @@ class SportsLive(
             }
         }
         liveIds = newLive
-        matches = list
+        matches = activeLiveOnly
         initialized = true
         onChange()
     }
@@ -380,35 +382,23 @@ class SportsLive(
         onChange()
     }
 
-    // Only the chosen teams' matches are here. No rotation: live first, then the next match, then the last one.
     private fun pickMatch(now: Long): SportsMatch? {
-        if (matches.isEmpty()) return null
         val live = matches.filter { it.state == "in" }
-        if (live.isNotEmpty()) {
-            if (now < focusUntil) {
-                val focused = live.firstOrNull { it.id == focusMatchId }
-                if (focused != null) return focused
-            }
-            return live.first()
+        if (live.isEmpty()) return null
+        if (now < focusUntil) {
+            val focused = live.firstOrNull { it.id == focusMatchId }
+            if (focused != null) return focused
         }
-        val upcoming = matches.firstOrNull { it.state == "pre" }
-        if (upcoming != null) return upcoming
-        return matches.last()
+        return live.first()
     }
 
     private fun minuteLabel(m: SportsMatch): String {
-        return when (m.state) {
-            "in" -> if (m.clock.isNotBlank()) m.clock else "LIVE"
-            "post" -> "FT"
-            else -> "UPCOMING"
-        }
+        return if (m.clock.isNotBlank()) m.clock else "LIVE"
     }
 
     private fun emptyText(): String {
-        return if (followedIds.isEmpty()) "CHOOSE TEAM IN APP" else "NO MATCH TODAY"
+        return if (followedIds.isEmpty()) "TEAM CHUNEIN" else "KOI LIVE MATCH NAHI"
     }
-
-    // ---------- logos (flags for nations, crests for clubs) ----------
 
     private fun logoFor(url: String): Bitmap? {
         if (url.isEmpty()) return null
@@ -437,27 +427,35 @@ class SportsLive(
             conn.readTimeout = 7000
             val bytes = conn.inputStream.use { it.readBytes() }
             conn.disconnect()
-            val full = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
-            return Bitmap.createScaledBitmap(full, 96, 96, true)
+            val opts = BitmapFactory.Options().apply {
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
         } catch (ignored: Exception) {
             return null
         }
     }
 
-    // ---------- drawing ----------
-
     private fun drawLogo(canvas: Canvas, team: SportsTeam?, cx: Float, cy: Float, size: Float, fallback: Int) {
         val bmp = if (team == null) null else logoFor(team.logoUrl)
         val dst = RectF(cx - size / 2f, cy - size / 2f, cx + size / 2f, cy + size / 2f)
-        if (bmp != null) {
-            canvas.drawBitmap(bmp, Rect(0, 0, bmp.width, bmp.height), dst, null)
+        if (bmp != null && !bmp.isRecycled) {
+            val aspect = bmp.width.toFloat() / bmp.height.coerceAtLeast(1).toFloat()
+            val fitted = if (aspect >= 1f) {
+                val drawH = size / aspect
+                RectF(dst.left, cy - drawH / 2f, dst.right, cy + drawH / 2f)
+            } else {
+                val drawW = size * aspect
+                RectF(cx - drawW / 2f, dst.top, cx + drawW / 2f, dst.bottom)
+            }
+            canvas.drawBitmap(bmp, Rect(0, 0, bmp.width, bmp.height), fitted, sharpBitmapPaint)
             return
         }
         val circle = Paint(Paint.ANTI_ALIAS_FLAG)
         circle.color = fallback
         canvas.drawCircle(cx, cy, size / 2f, circle)
         val abbr = team?.abbr ?: ""
-        drawCenteredText(canvas, abbr, cx, cy, size * 0.34f, Color.WHITE)
+        drawCenteredText(canvas, abbr, cx, cy, size * 0.38f, Color.WHITE)
     }
 
     private fun drawCenteredText(canvas: Canvas, text: String, x: Float, y: Float, size: Float, color: Int) {
@@ -466,51 +464,47 @@ class SportsLive(
         p.textSize = size
         p.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         p.textAlign = Paint.Align.CENTER
+        p.setShadowLayer(4f, 0f, 1.5f, Color.argb(210, 0, 0, 0))
         val fm = p.fontMetrics
         canvas.drawText(text, x, y - (fm.ascent + fm.descent) / 2f, p)
     }
 
-
-    // Strip under the expanded notch: stays visible while music plays too.
     fun drawStrip(canvas: Canvas, rect: RectF) {
         val m = pickMatch(System.currentTimeMillis()) ?: return
         val h = rect.height()
         val cy = rect.centerY()
         val bg = Paint(Paint.ANTI_ALIAS_FLAG)
-        bg.color = Color.argb(150, 12, 16, 26)
+        bg.color = Color.argb(175, 12, 16, 26)
         canvas.drawRoundRect(rect, h / 2f, h / 2f, bg)
-        drawLogo(canvas, m.home, rect.left + h * 0.7f, cy, h * 0.7f, Color.parseColor("#0A84FF"))
-        drawLogo(canvas, m.away, rect.right - h * 0.7f, cy, h * 0.7f, Color.parseColor("#FF453A"))
-        drawCenteredText(canvas, "${m.home.score} - ${m.away.score}", rect.centerX(), cy - h * 0.08f, h * 0.44f, Color.WHITE)
+        drawLogo(canvas, m.home, rect.left + h * 0.72f, cy, h * 0.76f, Color.parseColor("#0A84FF"))
+        drawLogo(canvas, m.away, rect.right - h * 0.72f, cy, h * 0.76f, Color.parseColor("#FF453A"))
+        drawCenteredText(canvas, "${m.home.score} - ${m.away.score}", rect.centerX(), cy - h * 0.09f, (h * 0.46f).coerceAtLeast(18f), Color.WHITE)
         val sub = "${m.home.abbr} | ${minuteLabel(m)} | ${m.away.abbr}"
-        drawCenteredText(canvas, sub, rect.centerX(), cy + h * 0.32f, h * 0.2f, Color.parseColor("#64D2FF"))
+        drawCenteredText(canvas, sub, rect.centerX(), cy + h * 0.30f, (h * 0.24f).coerceAtLeast(13f), Color.parseColor("#64D2FF"))
     }
 
-    // Compact pill while music plays: score on the left, the music icon is drawn by the view on the right.
     fun drawCompactText(canvas: Canvas, rect: RectF, padX: Float) {
         val m = pickMatch(System.currentTimeMillis()) ?: return
         val h = rect.height()
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
         p.color = Color.WHITE
-        p.textSize = (h * 0.36f).coerceIn(16f, 34f)
+        p.textSize = (h * 0.40f).coerceIn(18f, 36f)
         p.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        val minute = if (m.state == "in" && m.clock.isNotBlank()) " " + m.clock else ""
-        val text = "${m.home.abbr} ${m.home.score}-${m.away.score} ${m.away.abbr}" + minute
+        p.setShadowLayer(5f, 0f, 1.5f, Color.argb(220, 0, 0, 0))
+        val minute = if (m.clock.isNotBlank()) " ${m.clock}" else ""
+        val text = "${m.home.abbr} ${m.home.score}-${m.away.score} ${m.away.abbr}$minute"
         val fm = p.fontMetrics
         canvas.drawText(text, rect.left + padX, rect.centerY() - (fm.ascent + fm.descent) / 2f, p)
     }
 
-
-    // Sports page of the notch: each team's flag, the club name written under the flag in an italic script,
-    // and the score next to the flag. The middle part (camera area) stays free.
     fun drawScorecard(canvas: Canvas, rect: RectF) {
         val m = pickMatch(System.currentTimeMillis())
         if (m == null) {
-            drawScriptText(canvas, emptyText(), rect.centerX(), rect.centerY(), rect.height() * 0.2f, Color.parseColor("#A1A1AA"))
+            drawScriptText(canvas, emptyText(), rect.centerX(), rect.centerY(), (rect.height() * 0.24f).coerceAtLeast(14f), Color.parseColor("#E5E5EA"))
             return
         }
         drawScoreBlocks(canvas, m, rect)
-        drawCenteredText(canvas, minuteLabel(m), rect.centerX(), rect.top + rect.height() * 0.86f, rect.height() * 0.17f, Color.parseColor("#64D2FF"))
+        drawCenteredText(canvas, minuteLabel(m), rect.centerX(), rect.top + rect.height() * 0.85f, (rect.height() * 0.21f).coerceAtLeast(13f), Color.parseColor("#64D2FF"))
     }
 
     private fun drawScoreBlocks(canvas: Canvas, m: SportsMatch, rect: RectF) {
@@ -521,13 +515,13 @@ class SportsLive(
     private fun drawTeamBlock(canvas: Canvas, team: SportsTeam, flagX: Float, rect: RectF, isHome: Boolean) {
         val h = rect.height()
         val w = rect.width()
-        val flagY = rect.top + h * 0.4f
-        val size = h * 0.42f
+        val flagY = rect.top + h * 0.39f
+        val size = (h * 0.48f).coerceAtLeast(22f)
         val fallback = if (isHome) Color.parseColor("#0A84FF") else Color.parseColor("#FF453A")
         drawLogo(canvas, team, flagX, flagY, size, fallback)
-        drawScriptText(canvas, clubLabel(team), flagX, rect.top + h * 0.86f, h * 0.2f, Color.parseColor("#F2F2F7"))
+        drawScriptText(canvas, clubLabel(team), flagX, rect.top + h * 0.85f, (h * 0.23f).coerceAtLeast(13f), Color.WHITE)
         val scoreX = if (isHome) flagX + size / 2f + w * 0.03f else flagX - size / 2f - w * 0.03f
-        drawSideText(canvas, team.score.toString(), scoreX, flagY, h * 0.42f, Color.WHITE, isHome)
+        drawSideText(canvas, team.score.toString(), scoreX, flagY, (h * 0.46f).coerceAtLeast(18f), Color.WHITE, isHome)
     }
 
     private fun clubLabel(team: SportsTeam): String {
@@ -542,6 +536,7 @@ class SportsLive(
         p.textSize = size
         p.typeface = Typeface.create("cursive", Typeface.ITALIC)
         p.textAlign = Paint.Align.CENTER
+        p.setShadowLayer(4f, 0f, 1.5f, Color.argb(210, 0, 0, 0))
         val fm = p.fontMetrics
         canvas.drawText(text, x, y - (fm.ascent + fm.descent) / 2f, p)
     }
@@ -552,17 +547,17 @@ class SportsLive(
         p.textSize = size
         p.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         p.textAlign = if (leftAligned) Paint.Align.LEFT else Paint.Align.RIGHT
+        p.setShadowLayer(4f, 0f, 1.5f, Color.argb(210, 0, 0, 0))
         val fm = p.fontMetrics
         canvas.drawText(text, x, y - (fm.ascent + fm.descent) / 2f, p)
     }
 
-    // Goal banner on the sports page: fireworks on the scoring team's flag and a small GOAL line in the middle.
     fun drawBanner(canvas: Canvas, rect: RectF) {
         if (!isBannerActive()) return
         val elapsed = System.currentTimeMillis() - bannerStartMs
         val h = rect.height()
         val w = rect.width()
-        val m = matches.firstOrNull { it.id == bannerMatchId }
+        val m = matches.firstOrNull { it.id == bannerMatchId && it.state == "in" }
         if (m != null) {
             drawScoreBlocks(canvas, m, rect)
         }
@@ -570,13 +565,12 @@ class SportsLive(
             val flagX = if (bannerSide == 0) rect.left + w * 0.13f else rect.right - w * 0.13f
             drawFireworks(canvas, flagX, rect.top + h * 0.4f, h * 0.5f, elapsed)
         }
-        val who = if (bannerName.isEmpty()) "" else " " + bannerName
+        val who = if (bannerName.isEmpty()) "" else " $bannerName"
         val penalty = if (bannerPenalty) " (P)" else ""
         val kind = if (bannerOwn) "OWN GOAL" else "GOAL"
         val label = (kind + who + penalty + " " + bannerMinute).trim()
-        drawCenteredText(canvas, label, rect.centerX(), rect.top + h * 0.42f, h * 0.2f, Color.parseColor("#FFD60A"))
+        drawCenteredText(canvas, label, rect.centerX(), rect.top + h * 0.42f, (h * 0.24f).coerceAtLeast(14f), Color.parseColor("#FFD60A"))
     }
-
 
     private fun drawFireworks(canvas: Canvas, cx: Float, cy: Float, radius: Float, elapsedMs: Long) {
         val colors = intArrayOf(
@@ -600,34 +594,33 @@ class SportsLive(
                 val a = Math.toRadians(k * 30.0)
                 val sx = ox + cos(a).toFloat() * spread
                 val sy = oy + sin(a).toFloat() * spread
-                canvas.drawCircle(sx, sy, 2f * (1f - p * 0.5f) + 0.6f, paint)
+                canvas.drawCircle(sx, sy, 2.2f * (1f - p * 0.5f) + 0.6f, paint)
             }
         }
     }
 
-    // Expanded notch, Match tab: score header and FIFA style events for both teams.
     fun drawExpanded(canvas: Canvas, rect: RectF) {
         val h = rect.height()
         val m = pickMatch(System.currentTimeMillis())
         if (m == null) {
-            val text = if (isEnabled()) emptyText() else "SPORTS MODE OFF"
-            drawCenteredText(canvas, text, rect.centerX(), rect.centerY(), h * 0.14f, Color.WHITE)
+            val text = if (isEnabled()) emptyText() else "SPORTS MODE BAND HAI"
+            drawCenteredText(canvas, text, rect.centerX(), rect.centerY(), (h * 0.16f).coerceAtLeast(16f), Color.WHITE)
             return
         }
         val headH = h * 0.36f
-        val logo = headH * 0.8f
+        val logo = (headH * 0.86f).coerceAtLeast(28f)
         val top = rect.top
         drawLogo(canvas, m.home, rect.left + rect.width() * 0.14f, top + headH * 0.5f, logo, Color.parseColor("#0A84FF"))
         drawLogo(canvas, m.away, rect.right - rect.width() * 0.14f, top + headH * 0.5f, logo, Color.parseColor("#FF453A"))
-        drawCenteredText(canvas, "${m.home.score} - ${m.away.score}", rect.centerX(), top + headH * 0.42f, headH * 0.42f, Color.WHITE)
+        drawCenteredText(canvas, "${m.home.score} - ${m.away.score}", rect.centerX(), top + headH * 0.42f, (headH * 0.45f).coerceAtLeast(20f), Color.WHITE)
         val sub = "${m.home.abbr}   ${minuteLabel(m)}   ${m.away.abbr}"
-        drawCenteredText(canvas, sub, rect.centerX(), top + headH * 0.92f, h * 0.085f, Color.parseColor("#64D2FF"))
+        drawCenteredText(canvas, sub, rect.centerX(), top + headH * 0.92f, (h * 0.105f).coerceAtLeast(14f), Color.parseColor("#64D2FF"))
         val divY = top + headH + h * 0.02f
         val linePaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        linePaint.color = Color.argb(90, 255, 255, 255)
-        linePaint.strokeWidth = 1f
+        linePaint.color = Color.argb(110, 255, 255, 255)
+        linePaint.strokeWidth = 1.4f
         canvas.drawLine(rect.left, divY, rect.right, divY, linePaint)
-        val lineH = (h * 0.085f).coerceIn(11f, 18f)
+        val lineH = (h * 0.105f).coerceIn(14f, 22f)
         val colW = rect.width() / 2f
         val homeEvents = m.events.filter { it.teamId == m.home.id }
         val awayEvents = m.events.filter { it.teamId == m.away.id }
@@ -645,11 +638,13 @@ class SportsLive(
     ) {
         val minutePaint = Paint(Paint.ANTI_ALIAS_FLAG)
         minutePaint.color = minuteColor
-        minutePaint.textSize = lineH * 0.8f
+        minutePaint.textSize = (lineH * 0.90f).coerceAtLeast(13f)
         minutePaint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        minutePaint.setShadowLayer(3f, 0f, 1f, Color.argb(200, 0, 0, 0))
         val namePaint = Paint(Paint.ANTI_ALIAS_FLAG)
         namePaint.color = Color.WHITE
-        namePaint.textSize = lineH * 0.8f
+        namePaint.textSize = (lineH * 0.90f).coerceAtLeast(13f)
+        namePaint.setShadowLayer(3f, 0f, 1f, Color.argb(200, 0, 0, 0))
         var y = startY
         for (e in events.take(8)) {
             canvas.drawText(e.minute, x, y, minutePaint)
@@ -664,7 +659,7 @@ class SportsLive(
             val ownGoal = if (e.isOwnGoal) " (OG)" else ""
             val who = if (e.player.isBlank()) "-" else e.player
             canvas.drawText((who + penalty + ownGoal).take(20), nameX, y, namePaint)
-            y += lineH * 1.25f
+            y += lineH * 1.28f
         }
     }
 }
