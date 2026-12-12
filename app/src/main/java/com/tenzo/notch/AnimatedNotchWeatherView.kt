@@ -122,31 +122,15 @@ class AnimatedNotchWeatherView(
  private var callStartMs: Long? = null
 
  // ---- Notch pages, football scores, goal celebration, night sky and moon details ----
- private val compactPageCount = 3
+    private val compactPageCount: Int get() = if (sports.isEnabled()) 3 else 2
  private var compactPageIndex = 0
  private val swipeMinPx = ViewConfiguration.get(context).scaledTouchSlop * 3
- private val footballPollMs = 60_000L
- private val footballScoreboardUrl = "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/scoreboard"
- private val footballExecutor = Executors.newSingleThreadExecutor()
- private val footballHandler = Handler(Looper.getMainLooper())
- private var footballActive = false
- private var footballLoaded = false
- private var footballMatch: FootballMatch? = null
- private val goalCelebrationMs = 3000L
- private var goalStartMs = 0L
  private var lastGoalTestMs = prefs.getLong("goal_test_ms", 0L)
  private var lastLightningMs = 0L
  private var shootingStarStartMs = 0L
  private var nextShootingStarMs = 0L
  private val dayFormatter = SimpleDateFormat("EEE", Locale.ENGLISH)
  private val dateFormatter = SimpleDateFormat("d MMM", Locale.ENGLISH)
- private val footballPoll = object : Runnable {
-  override fun run() {
-   if (!footballActive) return
-   fetchFootballAsync()
-   footballHandler.postDelayed(this, footballPollMs)
-  }
- }
  private val nightStars: List<NightStar> by lazy {
   val rnd = Random(20261212)
   val palette = intArrayOf(
@@ -176,14 +160,6 @@ class AnimatedNotchWeatherView(
   MoonCrater(344f, 0.74f, 0.09f, true)
  )
 
- private data class FootballMatch(
-  val id: String,
-  val homeAbbr: String,
-  val awayAbbr: String,
-  val homeScore: Int,
-  val awayScore: Int,
-  val isLive: Boolean
- )
 
  private data class NightStar(
   val xRatio: Float,
@@ -311,11 +287,20 @@ class AnimatedNotchWeatherView(
   isFromOfflineCache = false
  )
 
+    private val sports = SportsLive(
+        context,
+        { requestLayout(); invalidate() },
+        { compactPageIndex = 2 },
+        { isScreenActive }
+    )
+    private val tabMatchRect = RectF()
+    private var lastBannerState = false
+
  init {
   initWindRibbons()
   loadPrefsAndUpdate()
   startAnimatorLoop()
-  startFootballPolling()
+        sports.refresh()
  }
 
  private fun startAnimatorLoop() {
@@ -356,7 +341,7 @@ class AnimatedNotchWeatherView(
  fun stopAnimator() {
   frameAnimator?.cancel()
   frameAnimator = null
-  stopFootballPolling()
+        sports.shutdown()
  }
 
  fun applyMediaState(state: MediaState, controller: MediaController? = null) {
@@ -461,19 +446,6 @@ class AnimatedNotchWeatherView(
   invalidate()
  }
 
- fun tickLiveActivity() {
-  val now = System.currentTimeMillis()
-  val currentPeek = peekAlert
-  if (currentPeek != null && now > currentPeek.expiresAtMs) {
-   peekAlert = null
-   if (!isExpanded) {
-    requestLayout()
-   }
-  }
-  if (callState == TelephonyManager.CALL_STATE_OFFHOOK || currentPeek != null || mediaState.active || snapshot.alerts.size > 1) {
-   invalidate()
-  }
- }
 
  private fun formatCallDuration(): String {
   val start = callStartMs ?: return "In Call"
@@ -550,6 +522,7 @@ class AnimatedNotchWeatherView(
 
  fun loadPrefsAndUpdate() {
   checkGoalTestPref()
+  sports.refresh()
   val density = resources.displayMetrics.density
   val prevW = notchWidth
   val prevH = notchHeight
@@ -700,28 +673,6 @@ class AnimatedNotchWeatherView(
   }
  }
 
- override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-  val density = resources.displayMetrics.density
-  val hasPeek = peekAlert != null && prefs.getBoolean("smart_peek_enabled", true)
-
-  val w = if (isExpanded) {
-   maxOf(notchWidth * 1.96f, 404f * density).toInt().coerceAtLeast(120)
-  } else if (hasPeek) {
-   maxOf(notchWidth * 1.24f, 240f * density).toInt().coerceAtLeast(120)
-  } else {
-   notchWidth.toInt().coerceAtLeast(120)
-  }
-
-  val h = if (isExpanded) {
-   maxOf(notchHeight * 8.6f, 388f * density).toInt().coerceAtLeast(48)
-  } else if (hasPeek) {
-   maxOf(notchHeight * 1.38f, 64f * density).toInt().coerceAtLeast(48)
-  } else {
-   notchHeight.toInt().coerceAtLeast(48)
-  }
-
-  setMeasuredDimension(w, h)
- }
 
  @SuppressLint("ClickableViewAccessibility")
  override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -809,6 +760,11 @@ class AnimatedNotchWeatherView(
         invalidate()
         return true
        }
+                            tabMatchRect.contains(tx, ty) -> {
+                                cardTabIndex = 4
+                                invalidate()
+                                return true
+                            }
        tipBoxRect.contains(tx, ty) -> {
         tipIndex++
         invalidate()
@@ -877,6 +833,7 @@ class AnimatedNotchWeatherView(
       return true
      }
      isExpanded = !isExpanded
+        if (isExpanded && sports.isEnabled() && !(prefs.getBoolean("media_pill_enabled", true) && mediaState.active)) cardTabIndex = 4
      particles.clear()
      requestLayout()
      invalidate()
@@ -1252,43 +1209,6 @@ class AnimatedNotchWeatherView(
   return String.format(Locale.US, "%d:%02d", mins, secs)
  }
 
- private fun drawCardTabs(canvas: Canvas, pad: Float, w: Float, topY: Float) {
-  val totalW = w - pad * 2f
-  val gap = 8f
-  val tabW = (totalW - gap * 3f) / 4f
-  val tabH = 30f
-
-  val labels = listOf("Now", "14-Day", "Radar/Tip", "Places")
-  val rects = listOf(tabOverviewRect, tabDailyRect, tabRadarTipsRect, tabPlacesRect)
-
-  labels.forEachIndexed { i, label ->
-   val l = pad + i * (tabW + gap)
-   val r = RectF(l, topY, l + tabW, topY + tabH)
-   rects[i].set(r)
-
-   val selected = cardTabIndex == i
-   val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-    color = if (selected) Color.argb(190, 10, 132, 255) else Color.argb(75, 255, 255, 255)
-   }
-   val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-    color = if (selected) Color.parseColor("#64D2FF") else Color.argb(90, 255, 255, 255)
-    style = Paint.Style.STROKE
-    strokeWidth = 1.4f
-   }
-   canvas.drawRoundRect(r, 12f, 12f, bgPaint)
-   canvas.drawRoundRect(r, 12f, 12f, borderPaint)
-
-   val txtPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-    color = Color.WHITE
-    textSize = 13.5f
-    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-    textAlign = Paint.Align.CENTER
-   }
-   val fm = txtPaint.fontMetrics
-   val ty = r.centerY() - (fm.ascent + fm.descent) / 2f
-   canvas.drawText(label, r.centerX(), ty, txtPaint)
-  }
- }
 
  private fun drawRadarAndNowcastView(canvas: Canvas, pad: Float, w: Float, topY: Float) {
   val radarRect = RectF(pad, topY, w - pad, topY + 96f)
@@ -1754,6 +1674,7 @@ class AnimatedNotchWeatherView(
     1 -> drawDaily14ForecastView(canvas, pad, w, contentTopY)
     2 -> drawRadarAndNowcastView(canvas, pad, w, contentTopY)
     3 -> drawQuickLocationsView(canvas, pad, w, contentTopY)
+                4 -> sports.drawExpanded(canvas, RectF(pad, contentTopY, w - pad, h - 10f))
     else -> {
      val slots = snapshot.hourly
      if (slots.isNotEmpty()) {
@@ -1857,14 +1778,6 @@ class AnimatedNotchWeatherView(
   }
  }
 
- private fun drawCompactPage(canvas: Canvas, w: Float, h: Float) {
-  when (compactPageIndex) {
-   1 -> drawDatePage(canvas, w, h)
-   2 -> drawFootballPage(canvas, w, h)
-   else -> drawBoldAlignedReadout(canvas, w, h)
-  }
-  drawGoalCelebration(canvas, w, h)
- }
 
  private fun drawCompactPair(
   canvas: Canvas,
@@ -1899,200 +1812,16 @@ class AnimatedNotchWeatherView(
   drawCompactPair(canvas, w, h, dayText, dateText, Color.parseColor("#64D2FF"), Color.parseColor("#F2F2F7"))
  }
 
- private fun drawFootballPage(canvas: Canvas, w: Float, h: Float) {
-  val match = footballMatch
-  if (match == null) {
-   val rightText = if (footballLoaded) "NO GAME" else "..."
-   drawCompactPair(canvas, w, h, "FOOT", rightText, Color.parseColor("#8CE8FF"), Color.parseColor("#A1A1AA"))
-   return
-  }
-  val leftText = "${match.homeAbbr} ${match.homeScore}"
-  val rightText = "${match.awayScore} ${match.awayAbbr}"
-  val textColor = if (match.isLive) Color.parseColor("#FFD60A") else Color.WHITE
-  drawCompactPair(canvas, w, h, leftText, rightText, textColor, textColor)
- }
 
- private fun startGoalCelebration() {
-  goalStartMs = System.currentTimeMillis()
-  invalidate()
- }
 
- private fun checkGoalTestPref() {
-  val testMs = prefs.getLong("goal_test_ms", 0L)
-  if (testMs != 0L && testMs != lastGoalTestMs) {
-   lastGoalTestMs = testMs
-   startGoalCelebration()
-  }
- }
 
- private fun drawGoalCelebration(canvas: Canvas, w: Float, h: Float) {
-  if (goalStartMs == 0L) return
-  val elapsed = System.currentTimeMillis() - goalStartMs
-  if (elapsed < 0L || elapsed > goalCelebrationMs) return
-  drawGoalFlags(canvas, w, h, elapsed)
-  drawGoalFireworks(canvas, w, h, elapsed)
- }
 
- private fun drawGoalFlags(canvas: Canvas, w: Float, h: Float, elapsedMs: Long) {
-  val t = elapsedMs / 1000f
-  val flagPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-  val polePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-   color = Color.argb(200, 255, 255, 255)
-   strokeWidth = 1.2f
-  }
-  val flagTop = h * 0.16f
-  val flagH = h * 0.40f
-  val flagW = w * 0.075f
-  val steps = 8
-  listOf(0.10f, 0.90f).forEachIndexed { fi, poleRatio ->
-   val poleX = w * poleRatio
-   canvas.drawLine(poleX, flagTop - 3f, poleX, flagTop + flagH + 4f, polePaint)
-   val phase = fi * 1.7f
-   val path = Path()
-   for (s in 0..steps) {
-    val u = s / steps.toFloat()
-    val wave = sin(t * 9f + u * 5f + phase) * flagH * 0.16f * u
-    val x = poleX + flagW * u
-    if (s == 0) path.moveTo(x, flagTop + wave) else path.lineTo(x, flagTop + wave)
-   }
-   for (s in steps downTo 0) {
-    val u = s / steps.toFloat()
-    val wave = sin(t * 9f + u * 5f + phase) * flagH * 0.16f * u
-    path.lineTo(poleX + flagW * u, flagTop + flagH + wave)
-   }
-   path.close()
-   flagPaint.color = if (fi == 0) Color.WHITE else Color.parseColor("#64D2FF")
-   canvas.drawPath(path, flagPaint)
-  }
- }
 
- private fun drawGoalFireworks(canvas: Canvas, w: Float, h: Float, elapsedMs: Long) {
-  val bursts = listOf(
-   Triple(w * 0.22f, h * 0.55f, 0L),
-   Triple(w * 0.78f, h * 0.55f, 650L),
-   Triple(w * 0.36f, h * 0.35f, 1300L),
-   Triple(w * 0.64f, h * 0.35f, 1950L)
-  )
-  val colors = intArrayOf(
-   Color.parseColor("#FF453A"),
-   Color.parseColor("#FFD60A"),
-   Color.parseColor("#64D2FF"),
-   Color.WHITE
-  )
-  val burstMs = 900L
-  val sparkPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-  bursts.forEachIndexed { bi, burst ->
-   val bt = elapsedMs - burst.third
-   if (bt < 0L || bt > burstMs) return@forEachIndexed
-   val p = bt / burstMs.toFloat()
-   val radius = h * 0.42f * p
-   sparkPaint.color = colors[bi % colors.size]
-   sparkPaint.alpha = ((1f - p) * 255f).toInt().coerceIn(0, 255)
-   for (k in 0 until 10) {
-    val angle = Math.toRadians(k * 36.0)
-    val sx = burst.first + cos(angle).toFloat() * radius
-    val sy = burst.second + sin(angle).toFloat() * radius
-    canvas.drawCircle(sx, sy, 2.4f * (1f - p * 0.6f), sparkPaint)
-   }
-  }
- }
 
- private fun startFootballPolling() {
-  footballActive = true
-  footballHandler.removeCallbacks(footballPoll)
-  footballHandler.post(footballPoll)
- }
 
- private fun stopFootballPolling() {
-  footballActive = false
-  footballHandler.removeCallbacks(footballPoll)
-  footballExecutor.shutdownNow()
- }
 
- private fun fetchFootballAsync() {
-  if (!isScreenActive) return
-  try {
-   footballExecutor.execute {
-    var ok = false
-    var parsed: FootballMatch? = null
-    try {
-     val conn = (URL(footballScoreboardUrl).openConnection() as HttpURLConnection).apply {
-      connectTimeout = 7000
-      readTimeout = 7000
-      setRequestProperty("User-Agent", "Mozilla/5.0 (Android) TenzoNotch")
-     }
-     val body = conn.inputStream.bufferedReader().use { it.readText() }
-     conn.disconnect()
-     parsed = parseFootballScoreboard(body)
-     ok = true
-    } catch (ignored: Exception) {
-     ok = false
-    }
-    val resultOk = ok
-    val resultMatch = parsed
-    footballHandler.post {
-     if (footballActive) applyFootballResult(resultOk, resultMatch)
-    }
-   }
-  } catch (ignored: Exception) {
-  }
- }
 
- private fun applyFootballResult(ok: Boolean, match: FootballMatch?) {
-  if (!ok) return
-  footballLoaded = true
-  val prev = footballMatch
-  footballMatch = match
-  if (match != null && prev != null && prev.id == match.id) {
-   val prevGoals = prev.homeScore + prev.awayScore
-   val newGoals = match.homeScore + match.awayScore
-   if (newGoals > prevGoals) startGoalCelebration()
-  }
-  invalidate()
- }
 
- private fun parseFootballScoreboard(body: String): FootballMatch? {
-  val root = JSONObject(body)
-  val events = root.optJSONArray("events") ?: return null
-  var best: FootballMatch? = null
-  var bestRank = Int.MAX_VALUE
-  for (i in 0 until events.length()) {
-   val ev = events.optJSONObject(i) ?: continue
-   val comp = ev.optJSONArray("competitions")?.optJSONObject(0) ?: continue
-   val competitors = comp.optJSONArray("competitors") ?: continue
-   var homeObj: JSONObject? = null
-   var awayObj: JSONObject? = null
-   for (j in 0 until competitors.length()) {
-    val c = competitors.optJSONObject(j) ?: continue
-    when (c.optString("homeAway")) {
-     "home" -> homeObj = c
-     "away" -> awayObj = c
-    }
-   }
-   val home = homeObj ?: continue
-   val away = awayObj ?: continue
-   val state = comp.optJSONObject("status")?.optJSONObject("type")?.optString("state", "")
-    ?: ev.optJSONObject("status")?.optJSONObject("type")?.optString("state", "")
-    ?: ""
-   val rank = when (state) {
-    "in" -> 0
-    "pre" -> 1
-    else -> 2
-   }
-   if (rank < bestRank) {
-    bestRank = rank
-    best = FootballMatch(
-     id = ev.optString("id", "$i"),
-     homeAbbr = home.optJSONObject("team")?.optString("abbreviation", "HOM") ?: "HOM",
-     awayAbbr = away.optJSONObject("team")?.optString("abbreviation", "AWY") ?: "AWY",
-     homeScore = home.optString("score", "0").toIntOrNull() ?: 0,
-     awayScore = away.optString("score", "0").toIntOrNull() ?: 0,
-     isLive = state == "in"
-    )
-   }
-  }
-  return best
- }
 
  private fun drawNightSky(canvas: Canvas, rect: RectF, moonX: Float, moonY: Float, moonR: Float) {
   val nowMs = System.currentTimeMillis()
@@ -2170,6 +1899,113 @@ class AnimatedNotchWeatherView(
   val eased = 1f - (1f - t) * (1f - t) * (1f - t)
   return eased * 720f
  }
+
+    private fun drawCompactPage(canvas: Canvas, w: Float, h: Float) {
+        if (sports.isBannerActive()) {
+            sports.drawBanner(canvas, RectF(0f, 0f, w, h))
+            return
+        }
+        when (compactPageIndex) {
+            1 -> drawDatePage(canvas, w, h)
+            2 -> if (sports.isEnabled()) {
+                sports.drawScorecard(canvas, compactPillRect(w, h))
+            } else {
+                drawBoldAlignedReadout(canvas, w, h)
+            }
+            else -> drawBoldAlignedReadout(canvas, w, h)
+        }
+    }
+
+    private fun checkGoalTestPref() {
+        val testMs = prefs.getLong("goal_test_ms", 0L)
+        if (testMs != 0L && testMs != lastGoalTestMs) {
+            lastGoalTestMs = testMs
+            sports.testGoal()
+            if (sports.isEnabled()) compactPageIndex = 2
+        }
+    }
+
+    private fun drawCardTabs(canvas: Canvas, pad: Float, w: Float, topY: Float) {
+        val labels = if (sports.isEnabled()) {
+            listOf("Now", "14-Day", "Radar", "Places", "Match")
+        } else {
+            listOf("Now", "14-Day", "Radar/Tip", "Places")
+        }
+        val rects = listOf(tabOverviewRect, tabDailyRect, tabRadarTipsRect, tabPlacesRect, tabMatchRect)
+        val gap = 6f
+        val tabH = 30f
+        val tabW = (w - pad * 2f - gap * (labels.size - 1)) / labels.size
+        labels.forEachIndexed { i, label ->
+            val l = pad + i * (tabW + gap)
+            val r = RectF(l, topY, l + tabW, topY + tabH)
+            rects[i].set(r)
+            val selected = cardTabIndex == i
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+            bgPaint.color = if (selected) Color.argb(190, 10, 132, 255) else Color.argb(75, 255, 255, 255)
+            val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+            borderPaint.color = if (selected) Color.parseColor("#64D2FF") else Color.argb(90, 255, 255, 255)
+            borderPaint.style = Paint.Style.STROKE
+            borderPaint.strokeWidth = 1.4f
+            canvas.drawRoundRect(r, 12f, 12f, bgPaint)
+            canvas.drawRoundRect(r, 12f, 12f, borderPaint)
+            val txtPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+            txtPaint.color = Color.WHITE
+            txtPaint.textSize = 12.5f
+            txtPaint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            txtPaint.textAlign = Paint.Align.CENTER
+            val fm = txtPaint.fontMetrics
+            val ty = r.centerY() - (fm.ascent + fm.descent) / 2f
+            canvas.drawText(label, r.centerX(), ty, txtPaint)
+        }
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val density = resources.displayMetrics.density
+        val hasPeek = peekAlert != null && prefs.getBoolean("smart_peek_enabled", true)
+        val hasBanner = !isExpanded && !hasPeek && sports.isBannerActive()
+
+        val w = if (isExpanded) {
+            maxOf(notchWidth * 1.96f, 404f * density).toInt().coerceAtLeast(120)
+        } else if (hasBanner) {
+            maxOf(notchWidth * 1.7f, 300f * density).toInt().coerceAtLeast(120)
+        } else if (hasPeek) {
+            maxOf(notchWidth * 1.24f, 240f * density).toInt().coerceAtLeast(120)
+        } else {
+            notchWidth.toInt().coerceAtLeast(120)
+        }
+
+        val h = if (isExpanded) {
+            maxOf(notchHeight * 8.6f, 388f * density).toInt().coerceAtLeast(48)
+        } else if (hasBanner) {
+            maxOf(notchHeight * 1.5f, 66f * density).toInt().coerceAtLeast(48)
+        } else if (hasPeek) {
+            maxOf(notchHeight * 1.38f, 64f * density).toInt().coerceAtLeast(48)
+        } else {
+            notchHeight.toInt().coerceAtLeast(48)
+        }
+
+        setMeasuredDimension(w, h)
+    }
+
+    fun tickLiveActivity() {
+        val now = System.currentTimeMillis()
+        val currentPeek = peekAlert
+        if (currentPeek != null && now > currentPeek.expiresAtMs) {
+            peekAlert = null
+            if (!isExpanded) {
+                requestLayout()
+            }
+        }
+        val bannerNow = sports.isBannerActive()
+        if (bannerNow != lastBannerState) {
+            lastBannerState = bannerNow
+            requestLayout()
+        }
+        if (callState == TelephonyManager.CALL_STATE_OFFHOOK || currentPeek != null || mediaState.active || snapshot.alerts.size > 1) {
+            invalidate()
+        }
+    }
+
 
  private fun drawIphoneEarpiece(canvas: Canvas, w: Float) {
   val slotW = (w * 0.22f).coerceIn(58f, 110f)
