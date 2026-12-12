@@ -890,6 +890,26 @@ class MainActivity : AppCompatActivity() {
             sportsRow.addView(sportsCol)
             sportsRow.addView(sportsSwitch)
             sportsCard.addView(sportsRow)
+            val sportsSummary = TextView(this).apply {
+                text = SportsPicker.summaryText(prefs)
+                textSize = 12f
+                setTextColor(Color.parseColor("#64D2FF"))
+            }
+            sportsCard.addView(sportsSummary)
+            val sportsMoreBtn = Button(this).apply {
+                text = "MORE DETAILS: CHOOSE CLUB / NATION"
+                textSize = 12f
+                isAllCaps = false
+                setTextColor(Color.WHITE)
+                background = createPillDrawable("#0A84FF", 18f)
+                setOnClickListener {
+                    SportsPicker.show(this@MainActivity, prefs) {
+                        sportsSummary.text = SportsPicker.summaryText(prefs)
+                        broadcastUpdate()
+                    }
+                }
+            }
+            sportsCard.addView(sportsMoreBtn)
             mainLayout.addView(sportsCard)
 
             mainLayout.addView(createSectionHeader("GOAL & FOOTBALL TEST"))
