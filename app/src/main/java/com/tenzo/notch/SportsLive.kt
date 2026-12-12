@@ -1,6 +1,7 @@
 package com.tenzo.notch
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -49,6 +50,72 @@ data class SportsMatch(
     val events: List<SportsEvent>
 )
 
+data class FollowedTeam(
+    val id: String,
+    val name: String,
+    val abbr: String,
+    val logo: String,
+    val leagues: List<String>
+)
+
+object SportsStore {
+    const val PREF_FOLLOWED = "sports_followed"
+    const val PREF_CATALOG = "sports_catalog"
+
+    fun toJson(list: List<FollowedTeam>): String {
+        val arr = JSONArray()
+        for (t in list) {
+            val o = JSONObject()
+            o.put("id", t.id)
+            o.put("name", t.name)
+            o.put("abbr", t.abbr)
+            o.put("logo", t.logo)
+            val la = JSONArray()
+            for (l in t.leagues) la.put(l)
+            o.put("leagues", la)
+            arr.put(o)
+        }
+        return arr.toString()
+    }
+
+    fun fromJson(raw: String?): List<FollowedTeam> {
+        if (raw.isNullOrEmpty()) return emptyList()
+        val out = ArrayList<FollowedTeam>()
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val la = o.optJSONArray("leagues")
+                val leagues = ArrayList<String>()
+                if (la != null) {
+                    for (j in 0 until la.length()) leagues.add(la.optString(j))
+                }
+                out.add(
+                    FollowedTeam(
+                        o.optString("id", ""),
+                        o.optString("name", ""),
+                        o.optString("abbr", ""),
+                        o.optString("logo", ""),
+                        leagues
+                    )
+                )
+            }
+        } catch (ignored: Exception) {
+        }
+        return out
+    }
+
+    fun followed(prefs: SharedPreferences): List<FollowedTeam> {
+        return fromJson(prefs.getString(PREF_FOLLOWED, ""))
+    }
+
+    fun summary(prefs: SharedPreferences): String {
+        val list = followed(prefs)
+        if (list.isEmpty()) return "No club or nation chosen yet"
+        return "Following: " + list.joinToString(", ") { it.name }
+    }
+}
+
 class SportsLive(
     private val context: Context,
     private val onChange: () -> Unit,
@@ -58,11 +125,9 @@ class SportsLive(
     private val prefs = context.getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val executor = Executors.newSingleThreadExecutor()
-    private val leagues = listOf(
-        "fifa.world", "uefa.nations", "uefa.euro", "conmebol.america", "fifa.friendly",
-        "uefa.champions", "uefa.europa", "eng.1", "esp.1", "ita.1", "ger.1", "fra.1", "usa.1"
-    )
     private var polling = false
+    private var followedIds = HashSet<String>()
+    private var pollLeagues: List<String> = emptyList()
     private var matches: List<SportsMatch> = emptyList()
     private var initialized = false
     private val seenGoalKeys = HashSet<String>()
@@ -87,7 +152,7 @@ class SportsLive(
             if (!polling) return
             if (isScreenActive()) fetchAll()
             val live = matches.any { it.state == "in" }
-            mainHandler.postDelayed(this, if (live) 90000L else 600000L)
+            mainHandler.postDelayed(this, if (live) 90000L else 300000L)
         }
     }
 
@@ -95,7 +160,13 @@ class SportsLive(
 
     fun refresh() {
         if (isEnabled()) {
-            if (!polling) {
+            val list = SportsStore.followed(prefs)
+            followedIds = HashSet(list.map { it.id })
+            pollLeagues = list.flatMap { it.leagues }.distinct()
+            if (pollLeagues.isEmpty()) {
+                stopPolling()
+                matches = emptyList()
+            } else if (!polling) {
                 polling = true
                 mainHandler.removeCallbacks(pollRunnable)
                 mainHandler.post(pollRunnable)
@@ -106,9 +177,13 @@ class SportsLive(
         onChange()
     }
 
-    fun stop() {
+    private fun stopPolling() {
         polling = false
         mainHandler.removeCallbacks(pollRunnable)
+    }
+
+    fun stop() {
+        stopPolling()
         matches = emptyList()
     }
 
@@ -120,6 +195,10 @@ class SportsLive(
     fun isBannerActive(): Boolean {
         if (bannerStartMs == 0L) return false
         return System.currentTimeMillis() - bannerStartMs < bannerMs
+    }
+
+    fun hasFollowedMatch(): Boolean {
+        return isEnabled() && followedIds.isNotEmpty() && pickMatch(System.currentTimeMillis()) != null
     }
 
     fun testGoal() {
@@ -139,20 +218,31 @@ class SportsLive(
     // ---------- network and parsing ----------
 
     private fun fetchAll() {
+        val leagueList = pollLeagues
+        val ids = HashSet(followedIds)
+        if (leagueList.isEmpty() || ids.isEmpty()) {
+            matches = emptyList()
+            onChange()
+            return
+        }
         try {
             executor.execute {
                 val collected = ArrayList<SportsMatch>()
                 var anyOk = false
-                for (league in leagues) {
+                for (league in leagueList) {
                     try {
-                        val url = URL("https://site.api.espn.com/apis/site/v2/sports/soccer/$league/scoreboard")
+                        val url = URL("https://site.api.espn.com/apis/site/v2/sports/soccer/" + league + "/scoreboard")
                         val conn = url.openConnection() as HttpURLConnection
                         conn.connectTimeout = 7000
                         conn.readTimeout = 7000
                         conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Android) TenzoNotch")
                         val body = conn.inputStream.bufferedReader().use { it.readText() }
                         conn.disconnect()
-                        collected.addAll(parseLeague(body))
+                        for (m in parseLeague(body)) {
+                            if (ids.contains(m.home.id) || ids.contains(m.away.id)) {
+                                collected.add(m)
+                            }
+                        }
                         anyOk = true
                     } catch (ignored: Exception) {
                     }
@@ -292,17 +382,20 @@ class SportsLive(
         onChange()
     }
 
+    // Only the chosen teams' matches are here. No rotation: live first, then the next match, then the last one.
     private fun pickMatch(now: Long): SportsMatch? {
+        if (matches.isEmpty()) return null
         val live = matches.filter { it.state == "in" }
-        if (live.isEmpty()) {
-            return matches.firstOrNull { it.state == "post" } ?: matches.firstOrNull()
+        if (live.isNotEmpty()) {
+            if (now < focusUntil) {
+                val focused = live.firstOrNull { it.id == focusMatchId }
+                if (focused != null) return focused
+            }
+            return live.first()
         }
-        if (now < focusUntil) {
-            val focused = live.firstOrNull { it.id == focusMatchId }
-            if (focused != null) return focused
-        }
-        val idx = ((now / 8000L) % live.size).toInt()
-        return live[idx]
+        val upcoming = matches.firstOrNull { it.state == "pre" }
+        if (upcoming != null) return upcoming
+        return matches.last()
     }
 
     private fun minuteLabel(m: SportsMatch): String {
@@ -311,6 +404,10 @@ class SportsLive(
             "post" -> "FT"
             else -> "UPCOMING"
         }
+    }
+
+    private fun emptyText(): String {
+        return if (followedIds.isEmpty()) "CHOOSE TEAM IN APP" else "NO MATCH TODAY"
     }
 
     // ---------- logos (flags for nations, crests for clubs) ----------
@@ -375,13 +472,13 @@ class SportsLive(
         canvas.drawText(text, x, y - (fm.ascent + fm.descent) / 2f, p)
     }
 
-    // Compact scorecard, shown on the Sports page of the notch.
+    // Compact scorecard page of the notch.
     fun drawScorecard(canvas: Canvas, rect: RectF) {
-        val m = pickMatch(System.currentTimeMillis())
         val h = rect.height()
         val cy = rect.centerY()
+        val m = pickMatch(System.currentTimeMillis())
         if (m == null) {
-            drawCenteredText(canvas, "NO LIVE MATCH", rect.centerX(), cy, h * 0.26f, Color.parseColor("#A1A1AA"))
+            drawCenteredText(canvas, emptyText(), rect.centerX(), cy, h * 0.26f, Color.parseColor("#A1A1AA"))
             return
         }
         val logo = h * 0.58f
@@ -389,6 +486,35 @@ class SportsLive(
         drawLogo(canvas, m.away, rect.right - rect.width() * 0.14f, cy, logo, Color.parseColor("#FF453A"))
         drawCenteredText(canvas, "${m.home.score} - ${m.away.score}", rect.centerX(), cy + h * 0.08f, h * 0.36f, Color.WHITE)
         drawCenteredText(canvas, minuteLabel(m), rect.centerX(), rect.top + h * 0.22f, h * 0.18f, Color.parseColor("#64D2FF"))
+    }
+
+    // Strip under the expanded notch: stays visible while music plays too.
+    fun drawStrip(canvas: Canvas, rect: RectF) {
+        val m = pickMatch(System.currentTimeMillis()) ?: return
+        val h = rect.height()
+        val cy = rect.centerY()
+        val bg = Paint(Paint.ANTI_ALIAS_FLAG)
+        bg.color = Color.argb(150, 12, 16, 26)
+        canvas.drawRoundRect(rect, h / 2f, h / 2f, bg)
+        drawLogo(canvas, m.home, rect.left + h * 0.7f, cy, h * 0.7f, Color.parseColor("#0A84FF"))
+        drawLogo(canvas, m.away, rect.right - h * 0.7f, cy, h * 0.7f, Color.parseColor("#FF453A"))
+        drawCenteredText(canvas, "${m.home.score} - ${m.away.score}", rect.centerX(), cy - h * 0.08f, h * 0.44f, Color.WHITE)
+        val sub = "${m.home.abbr} | ${minuteLabel(m)} | ${m.away.abbr}"
+        drawCenteredText(canvas, sub, rect.centerX(), cy + h * 0.32f, h * 0.2f, Color.parseColor("#64D2FF"))
+    }
+
+    // Compact pill while music plays: score on the left, the music icon is drawn by the view on the right.
+    fun drawCompactText(canvas: Canvas, rect: RectF, padX: Float) {
+        val m = pickMatch(System.currentTimeMillis()) ?: return
+        val h = rect.height()
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.color = Color.WHITE
+        p.textSize = (h * 0.36f).coerceIn(16f, 34f)
+        p.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        val minute = if (m.state == "in" && m.clock.isNotBlank()) " " + m.clock else ""
+        val text = "${m.home.abbr} ${m.home.score}-${m.away.score} ${m.away.abbr}" + minute
+        val fm = p.fontMetrics
+        canvas.drawText(text, rect.left + padX, rect.centerY() - (fm.ascent + fm.descent) / 2f, p)
     }
 
     // Goal banner: flag of the scoring team, fireworks on that flag only, "GOAL BY name" under it.
@@ -441,12 +567,12 @@ class SportsLive(
         }
     }
 
-    // Expanded notch: score header and FIFA style event list for both teams.
+    // Expanded notch, Match tab: score header and FIFA style events for both teams.
     fun drawExpanded(canvas: Canvas, rect: RectF) {
-        val m = pickMatch(System.currentTimeMillis())
         val h = rect.height()
+        val m = pickMatch(System.currentTimeMillis())
         if (m == null) {
-            val text = if (isEnabled()) "NO LIVE MATCH" else "SPORTS MODE OFF"
+            val text = if (isEnabled()) emptyText() else "SPORTS MODE OFF"
             drawCenteredText(canvas, text, rect.centerX(), rect.centerY(), h * 0.14f, Color.WHITE)
             return
         }
