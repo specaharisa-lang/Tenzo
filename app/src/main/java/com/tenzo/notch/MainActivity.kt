@@ -444,7 +444,7 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener {
                     try {
                         startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                    } catch (_: Exception) {
+                    } catch (ignored: Exception) {
                     }
                 }
             }
@@ -942,7 +942,7 @@ class MainActivity : AppCompatActivity() {
             }
             weatherCard.addView(weatherGrid)
             mainLayout.addView(weatherCard)
-        } catch (_: Exception) {
+        } catch (ignored: Exception) {
             Toast.makeText(this, "Unable to open settings safely", Toast.LENGTH_SHORT).show()
         }
     }
@@ -1141,7 +1141,7 @@ class MainActivity : AppCompatActivity() {
                 out.add(CityCandidate(name, region, country, lat, lon, pop, sc))
             }
             out
-        } catch (_: Exception) {
+        } catch (ignored: Exception) {
             emptyList()
         }
     }
@@ -1280,7 +1280,7 @@ class MainActivity : AppCompatActivity() {
             notifAccessStatusText?.setTextColor(
                 if (granted) Color.parseColor("#30D158") else Color.parseColor("#FF9F0A")
             )
-        } catch (_: Exception) {
+        } catch (ignored: Exception) {
         }
     }
 
@@ -1296,7 +1296,7 @@ class MainActivity : AppCompatActivity() {
             if (TextUtils.isEmpty(flat)) return false
             val target = ComponentName(this, NotchNotificationListenerService::class.java).flattenToString()
             flat.split(":").any { it.equals(target, ignoreCase = true) }
-        } catch (_: Exception) {
+        } catch (ignored: Exception) {
             false
         }
     }
@@ -1315,7 +1315,7 @@ class MainActivity : AppCompatActivity() {
                     locationPermissionReqCode
                 )
             }
-        } catch (_: Exception) {
+        } catch (ignored: Exception) {
         }
     }
 
@@ -1327,7 +1327,7 @@ class MainActivity : AppCompatActivity() {
                 refreshLocationStatusUi(prefs)
                 broadcastRefreshWeather()
             }
-        } catch (_: Exception) {
+        } catch (ignored: Exception) {
         }
     }
 
@@ -1475,7 +1475,7 @@ class MainActivity : AppCompatActivity() {
                 )
                 startActivityForResult(intent, overlayPermissionReqCode)
             }
-        } catch (_: Exception) {
+        } catch (ignored: Exception) {
         }
     }
 
@@ -1487,28 +1487,28 @@ class MainActivity : AppCompatActivity() {
             } else {
                 startService(intent)
             }
-        } catch (_: Exception) {
+        } catch (ignored: Exception) {
         }
     }
 
     private fun stopNotchService() {
         try {
             stopService(Intent(this, NotchOverlayService::class.java))
-        } catch (_: Exception) {
+        } catch (ignored: Exception) {
         }
     }
 
     private fun broadcastUpdate() {
         try {
             sendBroadcast(Intent("com.tenzo.notch.UPDATE_CONFIG").setPackage(packageName))
-        } catch (_: Exception) {
+        } catch (ignored: Exception) {
         }
     }
 
     private fun broadcastRefreshWeather() {
         try {
             sendBroadcast(Intent("com.tenzo.notch.REFRESH_WEATHER").setPackage(packageName))
-        } catch (_: Exception) {
+        } catch (ignored: Exception) {
         }
     }
 }
