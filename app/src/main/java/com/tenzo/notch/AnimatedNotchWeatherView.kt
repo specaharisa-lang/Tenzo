@@ -290,11 +290,13 @@ class AnimatedNotchWeatherView(
     private val sports = SportsLive(
         context,
         { requestLayout(); invalidate() },
-        { compactPageIndex = 2 },
+        { compactPageIndex = 1; autoSportsSwitch = true },
         { isScreenActive }
     )
     private val tabMatchRect = RectF()
     private var lastBannerState = false
+    private var autoSportsSwitch = false
+    private val settingsBtnRect = RectF()
 
  init {
   initWindRibbons()
@@ -735,6 +737,10 @@ class AnimatedNotchWeatherView(
     if (dx <= touchSlopPx && dy <= touchSlopPx) {
      if (isExpanded) {
       when {
+                                settingsBtnRect.contains(tx, ty) -> {
+                                    openSettingsApp()
+                                    return true
+                                }
        tabOverviewRect.contains(tx, ty) -> {
         cardTabIndex = 0
         invalidate()
@@ -937,7 +943,7 @@ class AnimatedNotchWeatherView(
     canvas.clipPath(clipPath)
     drawSeamlessAtmosphere(canvas, rect)
     drawExpandedMediaBackground(canvas, rect)
-    drawWeatherLayer(canvas, rect)
+    drawWeatherLayerForPage(canvas, rect)
     drawNaturalGlassFinish(canvas, rect, r, isClassicNotch = true)
     canvas.restore()
     drawBatteryEdgeGlow(canvas, rect, r, isClassicNotch = true)
@@ -959,7 +965,7 @@ class AnimatedNotchWeatherView(
     canvas.clipPath(clipPath)
     drawSeamlessAtmosphere(canvas, mainRect)
     drawExpandedMediaBackground(canvas, mainRect)
-    drawWeatherLayer(canvas, mainRect)
+    drawWeatherLayerForPage(canvas, mainRect)
     drawNaturalGlassFinish(canvas, mainRect, h / 2f, isClassicNotch = false)
     canvas.restore()
     drawBatteryEdgeGlow(canvas, mainRect, h / 2f, isClassicNotch = false)
@@ -974,7 +980,7 @@ class AnimatedNotchWeatherView(
     canvas.clipPath(clipPath)
     drawSeamlessAtmosphere(canvas, capRect)
     drawExpandedMediaBackground(canvas, capRect)
-    drawWeatherLayer(canvas, capRect)
+    drawWeatherLayerForPage(canvas, capRect)
     drawNaturalGlassFinish(canvas, capRect, h / 2f, isClassicNotch = false)
     canvas.restore()
     canvas.drawRoundRect(capRect, h / 2f, h / 2f, borderOutlinePaint)
@@ -989,7 +995,7 @@ class AnimatedNotchWeatherView(
     canvas.clipPath(clipPath)
     drawSeamlessAtmosphere(canvas, rect)
     drawExpandedMediaBackground(canvas, rect)
-    drawWeatherLayer(canvas, rect)
+    drawWeatherLayerForPage(canvas, rect)
     drawNaturalGlassFinish(canvas, rect, r, isClassicNotch = false)
     canvas.restore()
     canvas.drawRoundRect(rect, r, r, borderOutlinePaint)
@@ -1766,6 +1772,7 @@ class AnimatedNotchWeatherView(
    }
   }
         if (sports.isEnabled() && ((prefs.getBoolean("media_pill_enabled", true) && mediaState.active) || cardTabIndex != 4)) sports.drawStrip(canvas, RectF(pad, 410f, w - pad, 480f))
+        drawSettingsGear(canvas, w, pad)
  }
 
  private fun compactPillRect(w: Float, h: Float): RectF {
@@ -1902,14 +1909,6 @@ class AnimatedNotchWeatherView(
  }
 
 
-    private fun checkGoalTestPref() {
-        val testMs = prefs.getLong("goal_test_ms", 0L)
-        if (testMs != 0L && testMs != lastGoalTestMs) {
-            lastGoalTestMs = testMs
-            sports.testGoal()
-            if (sports.isEnabled()) compactPageIndex = 2
-        }
-    }
 
     private fun drawCardTabs(canvas: Canvas, pad: Float, w: Float, topY: Float) {
         val labels = if (sports.isEnabled()) {
@@ -1945,10 +1944,121 @@ class AnimatedNotchWeatherView(
         }
     }
 
+
+
+
+
+
+    // 0 = weather, 1 = sports, 2 = date. The sports page is the first page after the weather page.
+    private fun pageKind(): Int {
+        if (sports.isEnabled()) {
+            return when (compactPageIndex) {
+                1 -> 1
+                2 -> 2
+                else -> 0
+            }
+        }
+        return if (compactPageIndex == 1) 2 else 0
+    }
+
+    private fun drawCompactPage(canvas: Canvas, w: Float, h: Float) {
+        val kind = pageKind()
+        if (kind == 1) {
+            if (sports.isBannerActive()) {
+                sports.drawBanner(canvas, RectF(0f, 0f, w, h))
+            } else {
+                sports.drawScorecard(canvas, compactPillRect(w, h))
+            }
+            return
+        }
+        if (kind == 2) {
+            drawDatePage(canvas, w, h)
+            return
+        }
+        drawEssentialReadout(canvas, w, h)
+    }
+
+    // Main weather page: only the weather animation. Music and call indicators show only while they are active.
+    private fun drawEssentialReadout(canvas: Canvas, w: Float, h: Float) {
+        val pill = compactPillRect(w, h)
+        val padX = (pill.width() * 0.05f).coerceIn(10f, 22f)
+        if (prefs.getBoolean("media_pill_enabled", true) && mediaState.active) {
+            drawRightEqualizerAndSpinningIcon(canvas, pill.right - padX, pill.centerY(), pill.height())
+            if (mediaState.title.isNotEmpty()) {
+                val titlePaint = Paint(tempPaint)
+                titlePaint.textSize = (pill.height() * 0.38f).coerceIn(18f, 34f)
+                val fm = titlePaint.fontMetrics
+                canvas.drawText(mediaState.title.take(9), pill.left + padX, pill.centerY() - (fm.ascent + fm.descent) / 2f, titlePaint)
+            }
+            return
+        }
+        if (prefs.getBoolean("live_activity_enabled", true) && callState != TelephonyManager.CALL_STATE_IDLE) {
+            val text = if (callState == TelephonyManager.CALL_STATE_OFFHOOK) formatCallDuration() else "CALL"
+            val callPaint = Paint(badgePaint)
+            callPaint.color = Color.parseColor("#30D158")
+            callPaint.textSize = (pill.height() * 0.3f).coerceIn(14f, 27f)
+            val fm = callPaint.fontMetrics
+            canvas.drawText(text, pill.right - padX, pill.centerY() - (fm.ascent + fm.descent) / 2f, callPaint)
+        }
+    }
+
+    // The weather animation is drawn only in the middle band while the sports page is shown,
+    // so the sun, moon and clouds stay away from the team blocks at both sides.
+    private fun drawWeatherLayerForPage(canvas: Canvas, rect: RectF) {
+        if (isExpanded || !sports.isEnabled() || pageKind() != 1) {
+            drawWeatherLayer(canvas, rect)
+            return
+        }
+        canvas.save()
+        canvas.clipRect(rect.left + rect.width() * 0.3f, rect.top, rect.right - rect.width() * 0.3f, rect.bottom)
+        drawWeatherLayer(canvas, rect)
+        canvas.restore()
+    }
+
+    private fun openSettingsApp() {
+        try {
+            val intent = Intent(context, MainActivity::class.java)
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            context.startActivity(intent)
+        } catch (ignored: Exception) {
+        }
+    }
+
+    // Small settings button on the right side of the divider in the expanded card.
+    private fun drawSettingsGear(canvas: Canvas, w: Float, pad: Float) {
+        val cx = w - pad - 24f
+        val cy = 146f
+        val r = 24f
+        settingsBtnRect.set(cx - r, cy - r, cx + r, cy + r)
+        val bg = Paint(Paint.ANTI_ALIAS_FLAG)
+        bg.color = Color.argb(160, 44, 44, 46)
+        canvas.drawCircle(cx, cy, r, bg)
+        val line = Paint(Paint.ANTI_ALIAS_FLAG)
+        line.color = Color.parseColor("#64D2FF")
+        line.strokeWidth = 2.2f
+        line.strokeCap = Paint.Cap.ROUND
+        val knob = Paint(Paint.ANTI_ALIAS_FLAG)
+        knob.color = Color.WHITE
+        val knobX = floatArrayOf(cx - 5f, cx + 5f, cx - 2f)
+        for (i in 0..2) {
+            val y = cy - 8f + i * 8f
+            canvas.drawLine(cx - 10f, y, cx + 10f, y, line)
+            canvas.drawCircle(knobX[i], y, 3f, knob)
+        }
+    }
+
+    private fun checkGoalTestPref() {
+        val testMs = prefs.getLong("goal_test_ms", 0L)
+        if (testMs != 0L && testMs != lastGoalTestMs) {
+            lastGoalTestMs = testMs
+            sports.testGoal()
+        }
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val density = resources.displayMetrics.density
         val hasPeek = peekAlert != null && prefs.getBoolean("smart_peek_enabled", true)
-        val hasBanner = !isExpanded && !hasPeek && sports.isBannerActive()
+        val hasBanner = !isExpanded && !hasPeek && sports.isBannerActive() && pageKind() == 1
 
         val w = if (isExpanded) {
             maxOf(notchWidth * 1.96f, 404f * density).toInt().coerceAtLeast(120)
@@ -1985,35 +2095,14 @@ class AnimatedNotchWeatherView(
         val bannerNow = sports.isBannerActive()
         if (bannerNow != lastBannerState) {
             lastBannerState = bannerNow
+            if (!bannerNow && autoSportsSwitch) {
+                autoSportsSwitch = false
+                if (compactPageIndex == 1) compactPageIndex = 0
+            }
             requestLayout()
         }
         if (callState == TelephonyManager.CALL_STATE_OFFHOOK || currentPeek != null || mediaState.active || snapshot.alerts.size > 1) {
             invalidate()
-        }
-    }
-
-
-    private fun drawCompactPage(canvas: Canvas, w: Float, h: Float) {
-        if (sports.isBannerActive()) {
-            sports.drawBanner(canvas, RectF(0f, 0f, w, h))
-            return
-        }
-        val mediaOn = prefs.getBoolean("media_pill_enabled", true) && mediaState.active
-        if (compactPageIndex == 0 && mediaOn && sports.hasFollowedMatch()) {
-            val pill = compactPillRect(w, h)
-            val padX = (pill.width() * 0.05f).coerceIn(10f, 22f)
-            sports.drawCompactText(canvas, pill, padX)
-            drawRightEqualizerAndSpinningIcon(canvas, pill.right - padX, pill.centerY(), pill.height())
-            return
-        }
-        when (compactPageIndex) {
-            1 -> drawDatePage(canvas, w, h)
-            2 -> if (sports.isEnabled()) {
-                sports.drawScorecard(canvas, compactPillRect(w, h))
-            } else {
-                drawBoldAlignedReadout(canvas, w, h)
-            }
-            else -> drawBoldAlignedReadout(canvas, w, h)
         }
     }
 
