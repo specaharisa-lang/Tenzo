@@ -150,6 +150,9 @@ class SportsLive(
     private val bannerMs = 4000L
     private val fireworksMs = 3000L
 
+    private val notchSansTypeface: Typeface =
+        Typeface.create("sans-serif-medium", Typeface.BOLD)
+
     private val pollRunnable = object : Runnable {
         override fun run() {
             if (!polling) return
@@ -462,7 +465,9 @@ class SportsLive(
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
         p.color = color
         p.textSize = size
-        p.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        p.typeface = notchSansTypeface
+        p.textSkewX = 0f
+        p.letterSpacing = 0.03f
         p.textAlign = Paint.Align.CENTER
         p.setShadowLayer(4f, 0f, 1.5f, Color.argb(210, 0, 0, 0))
         val fm = p.fontMetrics
@@ -489,7 +494,9 @@ class SportsLive(
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
         p.color = Color.WHITE
         p.textSize = (h * 0.40f).coerceIn(18f, 36f)
-        p.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        p.typeface = notchSansTypeface
+        p.textSkewX = 0f
+        p.letterSpacing = 0.03f
         p.setShadowLayer(5f, 0f, 1.5f, Color.argb(220, 0, 0, 0))
         val minute = if (m.clock.isNotBlank()) " ${m.clock}" else ""
         val text = "${m.home.abbr} ${m.home.score}-${m.away.score} ${m.away.abbr}$minute"
@@ -525,16 +532,20 @@ class SportsLive(
     }
 
     private fun clubLabel(team: SportsTeam): String {
+        val abbr = team.abbr.trim().uppercase(Locale.ENGLISH)
+        if (abbr.isNotEmpty() && abbr.length <= 4) return abbr
         val name = team.name.trim()
-        if (name.isEmpty()) return team.abbr
-        return if (name.length <= 10) name else team.abbr
+        if (name.isEmpty()) return abbr
+        return if (name.length <= 10) name.uppercase(Locale.ENGLISH) else abbr
     }
 
     private fun drawScriptText(canvas: Canvas, text: String, x: Float, y: Float, size: Float, color: Int) {
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
         p.color = color
         p.textSize = size
-        p.typeface = Typeface.create("cursive", Typeface.ITALIC)
+        p.typeface = notchSansTypeface
+        p.textSkewX = 0f
+        p.letterSpacing = 0.05f
         p.textAlign = Paint.Align.CENTER
         p.setShadowLayer(4f, 0f, 1.5f, Color.argb(210, 0, 0, 0))
         val fm = p.fontMetrics
@@ -545,7 +556,9 @@ class SportsLive(
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
         p.color = color
         p.textSize = size
-        p.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        p.typeface = notchSansTypeface
+        p.textSkewX = 0f
+        p.letterSpacing = 0.03f
         p.textAlign = if (leftAligned) Paint.Align.LEFT else Paint.Align.RIGHT
         p.setShadowLayer(4f, 0f, 1.5f, Color.argb(210, 0, 0, 0))
         val fm = p.fontMetrics
@@ -639,11 +652,12 @@ class SportsLive(
         val minutePaint = Paint(Paint.ANTI_ALIAS_FLAG)
         minutePaint.color = minuteColor
         minutePaint.textSize = (lineH * 0.90f).coerceAtLeast(13f)
-        minutePaint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        minutePaint.typeface = notchSansTypeface
         minutePaint.setShadowLayer(3f, 0f, 1f, Color.argb(200, 0, 0, 0))
         val namePaint = Paint(Paint.ANTI_ALIAS_FLAG)
         namePaint.color = Color.WHITE
         namePaint.textSize = (lineH * 0.90f).coerceAtLeast(13f)
+        namePaint.typeface = Typeface.create("sans-serif", Typeface.NORMAL)
         namePaint.setShadowLayer(3f, 0f, 1f, Color.argb(200, 0, 0, 0))
         var y = startY
         for (e in events.take(8)) {
