@@ -275,10 +275,15 @@ class NotchOverlayService : Service() {
                         val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
                         if (prefs.getBoolean("smart_peek_enabled", true)) {
                             val pkg = intent.getStringExtra("pkg") ?: ""
-                            if (isPackageAllowedForPeek(pkg, "")) {
+                            val category = intent.getStringExtra("category") ?: "other"
+                            if (prefs.getBoolean("notif_cat_$category", category != "other") && isPackageAllowedForPeek(pkg, "")) {
                                 val appLabel = intent.getStringExtra("app_label") ?: "Alert"
-                                val title = intent.getStringExtra("title") ?: ""
-                                val text = scrubBatteryPercent(intent.getStringExtra("text") ?: "", title)
+                                val rawTitle = intent.getStringExtra("title") ?: ""
+                                val rawText = scrubBatteryPercent(intent.getStringExtra("text") ?: "", rawTitle)
+                                // Money and security notices: digits are hidden on the notch for privacy.
+                                val maskDigits = category == "money" || category == "security"
+                                val title = if (maskDigits) rawTitle.replace(Regex("[0-9]"), "•") else rawTitle
+                                val text = if (maskDigits) rawText.replace(Regex("[0-9]"), "•") else rawText
                                 val sig = intent.getStringExtra("sig") ?: "$pkg|$title|$text"
                                 // Charging notices change with every percent. Show only one per plug-in.
                                 val isChargingNotice = lastChargingState &&
@@ -1439,6 +1444,41 @@ class NotchOverlayService : Service() {
 class NotchNotificationListenerService : NotificationListenerService() {
     private val lastSeenBySig = HashMap<String, Long>()
 
+    // Sorts a notification into a category on this phone only. The text is checked and never stored.
+    private fun notificationCategory(pkg: String, notification: Notification?, title: String, text: String): String {
+        val lowerPkg = pkg.lowercase(Locale.US)
+        val lower = (title + " " + text).lowercase(Locale.US)
+        val category = notification?.category
+        return when {
+            category == Notification.CATEGORY_CALL || lowerPkg.contains("dialer") ||
+                lowerPkg.contains("incallui") || lowerPkg == "com.android.phone" ||
+                lower.contains("missed call") || lower.contains("incoming call") -> "calls"
+            lowerPkg.contains("bank") || lowerPkg.contains("wallet") || lowerPkg.contains("pay") ||
+                lower.contains("otp") || lower.contains("one-time") || lower.contains("verification code") ||
+                lower.contains("debited") || lower.contains("credited") || lower.contains("transaction") ||
+                lower.contains("upi") || lower.contains("payment") -> "money"
+            lower.contains("login") || lower.contains("sign-in") || lower.contains("sign in") ||
+                lower.contains("new device") || lower.contains("password") || lower.contains("security") ||
+                lower.contains("suspicious") -> "security"
+            category == Notification.CATEGORY_TRANSPORT || category == Notification.CATEGORY_PROGRESS ||
+                lowerPkg.contains("uber") || lowerPkg.contains("careem") || lowerPkg.contains("foodpanda") ||
+                lowerPkg.contains("talabat") || lowerPkg.contains("swiggy") || lowerPkg.contains("zomato") ||
+                lowerPkg.contains("deliver") || lowerPkg.contains("amazon") || lowerPkg.contains("daraz") ||
+                lowerPkg.contains("doordash") || lowerPkg.contains("instacart") || lower.contains("deliver") ||
+                lower.contains("arriving") || lower.contains("driver") || lower.contains("shipped") ||
+                lower.contains("courier") || lower.contains("rider") -> "deliveries"
+            category == Notification.CATEGORY_MESSAGE || category == Notification.CATEGORY_EMAIL ||
+                lowerPkg.contains("whatsapp") || lowerPkg.contains("messag") || lowerPkg.contains("telegram") ||
+                lowerPkg.contains("messenger") || lowerPkg.contains("gmail") || lowerPkg.contains("outlook") ||
+                lowerPkg.contains("signal") -> "messages"
+            lowerPkg.contains("weather") || lowerPkg.contains("accuweather") || lower.contains("weather") ||
+                lower.contains("flood") || lower.contains("heat") || lower.contains("storm") ||
+                lower.contains("warning") -> "weather"
+            else -> "other"
+        }
+    }
+
+
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         try {
             val item = sbn ?: return
@@ -1475,6 +1515,7 @@ class NotchNotificationListenerService : NotificationListenerService() {
                     .putExtra("title", title)
                     .putExtra("text", text)
                     .putExtra("sig", sig)
+                    .putExtra("category", notificationCategory(item.packageName, item.notification, title, text))
             )
         } catch (ignored: Exception) {
         }
