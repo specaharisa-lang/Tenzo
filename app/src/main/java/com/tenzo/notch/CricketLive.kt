@@ -71,12 +71,53 @@ data class FollowedCricketTeam(
     val leagues: List<String>
 )
 
+data class CricketTeamCatalogItem(
+    val id: String,
+    val name: String,
+    val abbr: String,
+    val category: String,
+    val tags: List<String>
+)
+
 object CricketStore {
     const val PREF_FOLLOWED = "cricket_followed"
-    const val PREF_LEAGUES = "cricket_leagues"
+    const val PREF_ENABLED = "cricket_mode_enabled"
     const val PREF_SELECTED_MATCH_ID = "cricket_selected_match_id"
-    const val PREF_SELECTED_LEAGUE = "cricket_active_league"
-    val DEFAULT_LEAGUES = listOf("ICC", "PSL", "IPL", "BBL", "T20I", "ODI", "Test")
+
+    val TEAM_CATALOG: List<CricketTeamCatalogItem> = listOf(
+        // National / ICC / T20 / ODI / Test Teams
+        CricketTeamCatalogItem("pak", "Pakistan", "PAK", "ICC • T20 • ODI • Test", listOf("pakistan", "pak", "men in green", "shaheens", "icc", "t20")),
+        CricketTeamCatalogItem("ind", "India", "IND", "ICC • T20 • ODI • Test", listOf("india", "ind", "bharat", "team india", "icc", "t20")),
+        CricketTeamCatalogItem("aus", "Australia", "AUS", "ICC • T20 • ODI • Test", listOf("australia", "aus", "baggy greens", "icc", "t20")),
+        CricketTeamCatalogItem("eng", "England", "ENG", "ICC • T20 • ODI • Test", listOf("england", "eng", "three lions", "icc", "t20")),
+        CricketTeamCatalogItem("rsa", "South Africa", "SA", "ICC • T20 • ODI • Test", listOf("south africa", "rsa", "sa", "proteas", "icc", "t20")),
+        CricketTeamCatalogItem("nz", "New Zealand", "NZ", "ICC • T20 • ODI • Test", listOf("new zealand", "nz", "black caps", "icc", "t20")),
+        CricketTeamCatalogItem("afg", "Afghanistan", "AFG", "ICC • T20 • ODI • Test", listOf("afghanistan", "afg", "blue tigers", "icc", "t20")),
+        CricketTeamCatalogItem("ban", "Bangladesh", "BAN", "ICC • T20 • ODI • Test", listOf("bangladesh", "ban", "tigers", "icc", "t20")),
+        CricketTeamCatalogItem("sl", "Sri Lanka", "SL", "ICC • T20 • ODI • Test", listOf("sri lanka", "sl", "lions", "icc", "t20")),
+        CricketTeamCatalogItem("wi", "West Indies", "WI", "ICC • T20 • ODI • Test", listOf("west indies", "wi", "windies", "icc", "t20")),
+
+        // PSL Teams
+        CricketTeamCatalogItem("lq", "Lahore Qalandars", "LQ", "PSL • T20", listOf("lahore qalandars", "lahore", "lq", "psl", "t20")),
+        CricketTeamCatalogItem("kk", "Karachi Kings", "KK", "PSL • T20", listOf("karachi kings", "karachi", "kk", "psl", "t20")),
+        CricketTeamCatalogItem("iu", "Islamabad United", "IU", "PSL • T20", listOf("islamabad united", "islamabad", "iu", "psl", "t20")),
+        CricketTeamCatalogItem("pz", "Peshawar Zalmi", "PZ", "PSL • T20", listOf("peshawar zalmi", "peshawar", "pz", "psl", "t20")),
+        CricketTeamCatalogItem("ms", "Multan Sultans", "MS", "PSL • T20", listOf("multan sultans", "multan", "ms", "psl", "t20")),
+        CricketTeamCatalogItem("qg", "Quetta Gladiators", "QG", "PSL • T20", listOf("quetta gladiators", "quetta", "qg", "psl", "t20")),
+
+        // IPL & Deccan / Franchise Teams
+        CricketTeamCatalogItem("kkr", "Kolkata Knight Riders", "KKR", "IPL • T20", listOf("kolkata knight riders", "kolkata", "kkr", "ipl", "t20")),
+        CricketTeamCatalogItem("mi", "Mumbai Indians", "MI", "IPL • T20", listOf("mumbai indians", "mumbai", "mi", "ipl", "t20")),
+        CricketTeamCatalogItem("csk", "Chennai Super Kings", "CSK", "IPL • T20", listOf("chennai super kings", "chennai", "csk", "ipl", "t20")),
+        CricketTeamCatalogItem("rcb", "Royal Challengers Bengaluru", "RCB", "IPL • T20", listOf("royal challengers bengaluru", "bangalore", "bengaluru", "rcb", "ipl", "t20")),
+        CricketTeamCatalogItem("srh", "Sunrisers Hyderabad", "SRH", "IPL • T20", listOf("sunrisers hyderabad", "hyderabad", "srh", "ipl", "t20")),
+        CricketTeamCatalogItem("dc_hyd", "Hyderabad Deccan Chargers", "DEC", "IPL • T20", listOf("hyderabad deccan", "deccan chargers", "hyderabad", "deccan", "ipl", "t20")),
+        CricketTeamCatalogItem("dc", "Delhi Capitals", "DC", "IPL • T20", listOf("delhi capitals", "delhi", "dc", "ipl", "t20")),
+        CricketTeamCatalogItem("rr", "Rajasthan Royals", "RR", "IPL • T20", listOf("rajasthan royals", "rajasthan", "jaipur", "rr", "ipl", "t20")),
+        CricketTeamCatalogItem("pbks", "Punjab Kings", "PBKS", "IPL • T20", listOf("punjab kings", "punjab", "pbks", "ipl", "t20")),
+        CricketTeamCatalogItem("gt", "Gujarat Titans", "GT", "IPL • T20", listOf("gujarat titans", "gujarat", "gt", "ipl", "t20")),
+        CricketTeamCatalogItem("lsg", "Lucknow Super Giants", "LSG", "IPL • T20", listOf("lucknow super giants", "lucknow", "lsg", "ipl", "t20"))
+    )
 
     fun toJson(list: List<FollowedCricketTeam>): String {
         return try {
@@ -130,20 +171,51 @@ object CricketStore {
         return fromJson(prefs.getString(PREF_FOLLOWED, ""))
     }
 
-    fun selectedLeagues(prefs: SharedPreferences): List<String> {
-        val raw = prefs.getString(PREF_LEAGUES, "") ?: ""
-        if (raw.isBlank()) return DEFAULT_LEAGUES
-        val list = raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        return if (list.isEmpty()) DEFAULT_LEAGUES else list
+    fun saveFollowed(prefs: SharedPreferences, teams: List<FollowedCricketTeam>) {
+        prefs.edit().putString(PREF_FOLLOWED, toJson(teams.distinctBy { it.id.lowercase(Locale.US) })).apply()
     }
 
-    fun setSelectedLeagues(prefs: SharedPreferences, leagues: List<String>) {
-        val clean = leagues.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        val finalList = clean.ifEmpty { listOf("ICC") }
-        prefs.edit()
-            .putString(PREF_LEAGUES, finalList.joinToString(","))
-            .putString(PREF_SELECTED_LEAGUE, finalList.first())
-            .apply()
+    fun toggleTeam(prefs: SharedPreferences, item: CricketTeamCatalogItem): Boolean {
+        val current = followed(prefs).toMutableList()
+        val idx = current.indexOfFirst {
+            it.id.equals(item.id, ignoreCase = true) || it.name.equals(item.name, ignoreCase = true)
+        }
+        val added = if (idx >= 0) {
+            current.removeAt(idx)
+            false
+        } else {
+            current.add(
+                FollowedCricketTeam(
+                    id = item.id,
+                    name = item.name,
+                    abbr = item.abbr,
+                    leagues = item.tags
+                )
+            )
+            true
+        }
+        saveFollowed(prefs, current)
+        return added
+    }
+
+    fun searchCatalog(query: String): List<CricketTeamCatalogItem> {
+        val q = query.trim().lowercase(Locale.US)
+        if (q.isEmpty()) return TEAM_CATALOG
+        val tokens = q.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        return TEAM_CATALOG.filter { item ->
+            val hay = buildString {
+                append(item.id.lowercase(Locale.US))
+                append(' ')
+                append(item.name.lowercase(Locale.US))
+                append(' ')
+                append(item.abbr.lowercase(Locale.US))
+                append(' ')
+                append(item.category.lowercase(Locale.US))
+                append(' ')
+                append(item.tags.joinToString(" ").lowercase(Locale.US))
+            }
+            tokens.all { tok -> hay.contains(tok) }
+        }
     }
 
     fun getSelectedMatchId(prefs: SharedPreferences): String {
@@ -167,9 +239,7 @@ class CricketLive(
     private val executor = Executors.newSingleThreadExecutor()
 
     private var polling = false
-    private var followedIds = HashSet<String>()
-    private var followedNames = HashSet<String>()
-    private var activeLeagues: List<String> = CricketStore.DEFAULT_LEAGUES
+    private var followedTeams: List<FollowedCricketTeam> = emptyList()
     private var matches: List<CricketMatch> = emptyList()
     private var initialized = false
     private val seenEventKeys = HashSet<String>()
@@ -204,7 +274,9 @@ class CricketLive(
         }
     }
 
-    fun isEnabled(): Boolean = prefs.getBoolean("cricket_mode_enabled", true)
+    fun isEnabled(): Boolean = prefs.getBoolean(CricketStore.PREF_ENABLED, true)
+
+    fun hasSelectedTeams(): Boolean = followedTeams.isNotEmpty()
 
     fun getAvailableMatches(): List<CricketMatch> = matches.toList()
 
@@ -224,13 +296,12 @@ class CricketLive(
                 onChange()
                 return
             }
-            val followed = CricketStore.followed(prefs)
-            followedIds = HashSet(followed.map { it.id.lowercase(Locale.US) }.filter { it.isNotEmpty() })
-            followedNames = HashSet(
-                followed.flatMap { listOf(it.name.lowercase(Locale.US), it.abbr.lowercase(Locale.US)) }
-                    .filter { it.isNotEmpty() }
-            )
-            activeLeagues = CricketStore.selectedLeagues(prefs)
+            followedTeams = CricketStore.followed(prefs)
+            if (followedTeams.isEmpty()) {
+                matches = emptyList()
+                onChange()
+                return
+            }
 
             if (!polling) {
                 polling = true
@@ -290,15 +361,29 @@ class CricketLive(
             val m = pickMatch() ?: lastDisplayedMatch
             if (m != null) {
                 openGoogleSummary(m)
-                return true
+            } else {
+                openGeneralCricketSearch()
             }
+            return true
         }
         return false
     }
 
     fun openGoogleSummary(match: CricketMatch) {
         try {
-            val query = "${match.teamA.name} vs ${match.teamB.name} ${match.league} live score summary"
+            val query = "${match.teamA.name} vs ${match.teamB.name} cricket live score summary"
+            openGoogleQuery(query)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun openGeneralCricketSearch() {
+        val names = followedTeams.joinToString(" ") { it.name }.ifBlank { "cricket live score" }
+        openGoogleQuery("$names live cricket score summary")
+    }
+
+    private fun openGoogleQuery(query: String) {
+        try {
             val encoded = URLEncoder.encode(query, "UTF-8")
             val uri = Uri.parse("https://www.google.com/search?q=$encoded")
             val intent = Intent(Intent.ACTION_VIEW, uri).apply {
@@ -309,10 +394,29 @@ class CricketLive(
         }
     }
 
+    private fun teamMatchesFollowList(teamName: String, teamAbbr: String, teamId: String, followed: List<FollowedCricketTeam>): Boolean {
+        if (followed.isEmpty()) return false
+        val tHay = "${teamName.lowercase(Locale.US)} ${teamAbbr.lowercase(Locale.US)} ${teamId.lowercase(Locale.US)}"
+        return followed.any { f ->
+            val fName = f.name.lowercase(Locale.US).trim()
+            val fAbbr = f.abbr.lowercase(Locale.US).trim()
+            val fId = f.id.lowercase(Locale.US).trim()
+            (fName.isNotEmpty() && tHay.contains(fName)) ||
+                (fAbbr.length >= 2 && Regex("\\b${Regex.escape(fAbbr)}\\b").containsMatchIn(tHay)) ||
+                (fId.length >= 2 && Regex("\\b${Regex.escape(fId)}\\b").containsMatchIn(tHay))
+        }
+    }
+
     private fun fetchSafe() {
-        val leaguesSnapshot = activeLeagues.toList()
-        val idsSnapshot = HashSet(followedIds)
-        val namesSnapshot = HashSet(followedNames)
+        val followedSnapshot = followedTeams.toList()
+        if (followedSnapshot.isEmpty()) {
+            mainHandler.post {
+                matches = emptyList()
+                onChange()
+            }
+            return
+        }
+
         try {
             executor.execute {
                 val parsed = ArrayList<CricketMatch>()
@@ -325,30 +429,21 @@ class CricketLive(
                     )
                     for (u in urls) {
                         val body = httpGetText(u) ?: continue
-                        parsed.addAll(parseCricketScoreboard(body, leaguesSnapshot))
+                        parsed.addAll(parseCricketScoreboard(body))
                     }
                 } catch (_: Exception) {
                 }
 
-                val filtered = if (idsSnapshot.isEmpty() && namesSnapshot.isEmpty()) {
-                    parsed
-                } else {
-                    val matched = parsed.filter { m ->
-                        val t1 = m.teamA.id.lowercase(Locale.US) in idsSnapshot ||
-                            m.teamA.name.lowercase(Locale.US) in namesSnapshot ||
-                            m.teamA.abbr.lowercase(Locale.US) in namesSnapshot
-                        val t2 = m.teamB.id.lowercase(Locale.US) in idsSnapshot ||
-                            m.teamB.name.lowercase(Locale.US) in namesSnapshot ||
-                            m.teamB.abbr.lowercase(Locale.US) in namesSnapshot
-                        t1 || t2
-                    }
-                    matched.ifEmpty { parsed }
-                }
+                // Strictly keep matches involving ONLY user-selected teams
+                val strictFiltered = parsed.filter { m ->
+                    val aMatch = teamMatchesFollowList(m.teamA.name, m.teamA.abbr, m.teamA.id, followedSnapshot)
+                    val bMatch = teamMatchesFollowList(m.teamB.name, m.teamB.abbr, m.teamB.id, followedSnapshot)
+                    aMatch || bMatch
+                }.distinctBy { it.id }
 
-                val deduped = filtered.distinctBy { it.id }
                 mainHandler.post {
                     if (!polling) return@post
-                    applyMatches(deduped)
+                    applyMatches(strictFiltered)
                 }
             }
         } catch (_: Exception) {
@@ -374,12 +469,12 @@ class CricketLive(
         }
     }
 
-    private fun parseCricketScoreboard(body: String, allowedLeagues: List<String>): List<CricketMatch> {
+    private fun parseCricketScoreboard(body: String): List<CricketMatch> {
         val out = ArrayList<CricketMatch>()
         try {
             val root = JSONObject(body)
             val defaultLeague = root.optJSONArray("leagues")?.optJSONObject(0)
-                ?.optString("abbreviation", "ICC") ?: "ICC"
+                ?.optString("abbreviation", "CRICKET") ?: "CRICKET"
             val events = root.optJSONArray("events") ?: return out
 
             for (i in 0 until events.length()) {
@@ -401,10 +496,6 @@ class CricketLive(
                 val leagueLabel = ev.optJSONObject("season")?.optString("slug", "")
                     ?.takeIf { it.isNotBlank() }?.uppercase(Locale.US)
                     ?: defaultLeague.uppercase(Locale.US)
-
-                if (allowedLeagues.isNotEmpty() && !matchesLeagueFilter(leagueLabel, shortDetail, allowedLeagues)) {
-                    continue
-                }
 
                 val tA = parseCompetitor(c0, fallbackId = "a_$i", fallbackAbbr = "TM1")
                 val tB = parseCompetitor(c1, fallbackId = "b_$i", fallbackAbbr = "TM2")
@@ -432,14 +523,6 @@ class CricketLive(
         } catch (_: Exception) {
         }
         return out
-    }
-
-    private fun matchesLeagueFilter(leagueLabel: String, detail: String, selected: List<String>): Boolean {
-        val hay = "$leagueLabel $detail".uppercase(Locale.US)
-        return selected.any { sel ->
-            val u = sel.uppercase(Locale.US)
-            hay.contains(u) || (u == "ICC" && (hay.contains("WORLD") || hay.contains("T20I") || hay.contains("ODI") || hay.contains("TEST")))
-        }
     }
 
     private fun parseCompetitor(c: JSONObject, fallbackId: String, fallbackAbbr: String): CricketTeamScore {
@@ -577,6 +660,7 @@ class CricketLive(
     }
 
     fun pickMatch(): CricketMatch? {
+        if (followedTeams.isEmpty() || matches.isEmpty()) return null
         val selectedId = getSelectedMatchId()
         if (selectedId.isNotBlank()) {
             matches.firstOrNull { it.id == selectedId }?.let { return it }
@@ -593,9 +677,6 @@ class CricketLive(
         }
     }
 
-    /**
-     * Draws a realistic-styled waving flag or franchise/club flag on Canvas
-     */
     fun drawWavingFlag(
         canvas: Canvas,
         rect: RectF,
@@ -688,7 +769,6 @@ class CricketLive(
                 canvas.drawCircle(rect.left + rect.width() * 0.72f, rect.bottom - rect.height() * 0.32f, 2.2f * d, flagPaint)
             }
             else -> {
-                // Club / IPL / PSL / League flag with signature colors + crest
                 val (c1, c2) = leagueOrTeamPalette(key)
                 flagPaint.color = c1
                 canvas.drawRect(rect.left, rect.top - waveAmp * 2f, rect.right, rect.bottom + waveAmp * 2f, flagPaint)
@@ -697,7 +777,6 @@ class CricketLive(
             }
         }
 
-        // Subtle 3D cloth shading across wave crests/troughs
         for (i in 0 until steps) {
             val t = i.toFloat() / steps.toFloat()
             val shade = sin((t * 5.2 - nowSec * 5.5)).toFloat()
@@ -722,6 +801,7 @@ class CricketLive(
             key.contains("chennai") || key == "csk" -> Color.parseColor("#F9CD05") to Color.parseColor("#0081E9")
             key.contains("bangalore") || key == "rcb" -> Color.parseColor("#EC1C24") to Color.parseColor("#111111")
             key.contains("kolkata") || key == "kkr" -> Color.parseColor("#3A225D") to Color.parseColor("#B3995D")
+            key.contains("deccan") || key.contains("hyderabad") || key == "srh" -> Color.parseColor("#0F2342") to Color.parseColor("#FF822A")
             key.contains("lahore") || key == "lq" -> Color.parseColor("#1B8A3D") to Color.parseColor("#97D700")
             key.contains("karachi") || key == "kk" -> Color.parseColor("#0053A0") to Color.parseColor("#E31837")
             key.contains("islamabad") || key == "iu" -> Color.parseColor("#E31837") to Color.parseColor("#F7941D")
@@ -739,9 +819,9 @@ class CricketLive(
             textPaint.typeface = sansBold
             textPaint.textSize = (11f * d).coerceIn(10f, rect.height() * 0.33f)
             textPaint.textAlign = Paint.Align.CENTER
-            textPaint.color = Color.parseColor("#64D2FF")
+            textPaint.color = Color.parseColor("#CBD5E1")
             val fm = textPaint.fontMetrics
-            canvas.drawText("CRICKET LIVE • TAP MORE", rect.centerX(), cy - (fm.ascent + fm.descent) / 2f, textPaint)
+            canvas.drawText("No live match", rect.centerX(), cy - (fm.ascent + fm.descent) / 2f, textPaint)
             return
         }
 
@@ -774,17 +854,23 @@ class CricketLive(
     fun drawExpanded(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float, d: Float) {
         googleLinkRect.setEmpty()
         val m = pickMatch()
+
+        val pad = 8f * d
+        val linkH = 17f * d
+        val mainBottom = (bottom - linkH - 4f * d).coerceAtLeast(top + 28f * d)
+
         if (m == null) {
+            val cardRect = RectF(left, top, right, mainBottom)
+            bgPaint.color = Color.argb(65, 10, 18, 34)
+            canvas.drawRoundRect(cardRect, 13f * d, 13f * d, bgPaint)
+
             textPaint.typeface = sansBold
-            textPaint.textSize = 11.5f * d
+            textPaint.textSize = 12f * d
             textPaint.textAlign = Paint.Align.CENTER
             textPaint.color = Color.WHITE
-            canvas.drawText(
-                "No live match in ${activeLeagues.joinToString(", ")} • Use More Options",
-                (left + right) / 2f,
-                (top + bottom) / 2f,
-                textPaint
-            )
+            canvas.drawText("No live match", cardRect.centerX(), cardRect.centerY() + 4f * d, textPaint)
+
+            drawGoogleLinkBar(canvas, left, mainBottom + 2f * d, right, bottom, d)
             return
         }
 
@@ -793,10 +879,6 @@ class CricketLive(
         val now = System.currentTimeMillis()
         val animActive = (animStartMs > 0L) && ((now - animStartMs) < animDurationMs)
         val progress = if (animActive) ((now - animStartMs).toFloat() / animDurationMs.toFloat()).coerceIn(0f, 1f) else 1f
-
-        val pad = 8f * d
-        val linkH = 16f * d
-        val mainBottom = bottom - linkH - 4f * d
 
         val cardRect = RectF(left, top, right, mainBottom)
         bgPaint.color = Color.argb(65, 10, 18, 34)
@@ -812,7 +894,6 @@ class CricketLive(
             canvas.drawRoundRect(cardRect, 13f * d, 13f * d, bgPaint)
         }
 
-        // Top row: League + Waving Flags for both teams + Overs
         val fW = 20f * d
         val fH = 13f * d
         val f1 = RectF(left + pad, top + 6f * d, left + pad + fW, top + 6f * d + fH)
@@ -832,7 +913,6 @@ class CricketLive(
         textPaint.color = Color.parseColor("#FFD60A")
         canvas.drawText("${bowlTeam.abbr} ${bowlTeam.oversText}", right - pad, f1.centerY() + 3.5f * d, textPaint)
 
-        // Players & Runs row (Google style)
         val playersY = f1.bottom + 12f * d
         textPaint.typeface = sansNormal
         textPaint.textSize = 9.5f * d
@@ -844,11 +924,10 @@ class CricketLive(
                 "${p.name} ${p.runs}$mark"
             }
         } else {
-            "${m.league} • ${m.statusText}"
+            "${batTeam.name} vs ${bowlTeam.name} • ${m.statusText}"
         }
         canvas.drawText(batterSummary, left + pad, playersY, textPaint)
 
-        // Ball-by-ball pills
         val ballsList = if (m.recentBalls.isNotEmpty()) {
             m.recentBalls.takeLast(6)
         } else {
@@ -884,7 +963,6 @@ class CricketLive(
             canvas.drawText(bEv.label, bRect.centerX(), bRect.centerY() + 3f * d, textPaint)
         }
 
-        // Animation / status line inside card
         val statusY = pillY + pillSize + 11f * d
         if (animActive) {
             drawEventAnimationBadge(canvas, left + pad, statusY, right - pad, d, progress)
@@ -893,20 +971,23 @@ class CricketLive(
             textPaint.textSize = 9f * d
             textPaint.textAlign = Paint.Align.LEFT
             textPaint.color = if (m.latestWicketText.isNotBlank()) Color.parseColor("#FCA5A5") else Color.parseColor("#93C5FD")
-            val msg = if (m.latestWicketText.isNotBlank()) m.latestWicketText else "${m.league} • ${m.statusText}"
+            val msg = if (m.latestWicketText.isNotBlank()) m.latestWicketText else m.statusText
             canvas.drawText(msg, left + pad, min(statusY, mainBottom - 5f * d), textPaint)
         }
 
-        // Clickable Google Summary link below scorecard
-        googleLinkRect.set(left, mainBottom + 2f * d, right, bottom)
-        bgPaint.color = Color.argb(55, 10, 132, 255)
+        drawGoogleLinkBar(canvas, left, mainBottom + 2f * d, right, bottom, d)
+    }
+
+    private fun drawGoogleLinkBar(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float, d: Float) {
+        googleLinkRect.set(left, top, right, bottom)
+        bgPaint.color = Color.argb(65, 10, 132, 255)
         canvas.drawRoundRect(googleLinkRect, 8f * d, 8f * d, bgPaint)
 
         textPaint.typeface = sansBold
-        textPaint.textSize = 9.2f * d
+        textPaint.textSize = 9.4f * d
         textPaint.textAlign = Paint.Align.CENTER
         textPaint.color = Color.parseColor("#64D2FF")
-        canvas.drawText("View full match summary on Google →", googleLinkRect.centerX(), googleLinkRect.centerY() + 3.2f * d, textPaint)
+        canvas.drawText("Google Match Summary →", googleLinkRect.centerX(), googleLinkRect.centerY() + 3.2f * d, textPaint)
     }
 
     private fun drawEventAnimationBadge(
