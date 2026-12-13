@@ -270,16 +270,23 @@ class NotchOverlayService : Service() {
                                 val title = intent.getStringExtra("title") ?: ""
                                 val text = intent.getStringExtra("text") ?: ""
                                 val sig = intent.getStringExtra("sig") ?: "$pkg|$title|$text"
-                                overlayView?.showPeekAlertOnce(
-                                    PeekAlert(
-                                        packageName = pkg,
-                                        appLabel = appLabel,
-                                        title = title,
-                                        text = text,
-                                        signature = sig,
-                                        expiresAtMs = System.currentTimeMillis() + 4500L
+                                // Charging notices change with every percent. Show only one per plug-in.
+                                val isChargingNotice = lastChargingState &&
+                                    (title + " " + text).contains("charg", ignoreCase = true)
+                                val suppressed = isChargingNotice && chargeExpandShownForCurrentPlug
+                                if (isChargingNotice) chargeExpandShownForCurrentPlug = true
+                                if (!suppressed) {
+                                    overlayView?.showPeekAlertOnce(
+                                        PeekAlert(
+                                            packageName = pkg,
+                                            appLabel = appLabel,
+                                            title = title,
+                                            text = text,
+                                            signature = sig,
+                                            expiresAtMs = System.currentTimeMillis() + 4500L
+                                        )
                                     )
-                                )
+                                }
                             }
                         }
                     }
