@@ -3,6 +3,11 @@ plugins {
     id 'kotlin-android'
 }
 
+// Fixed signing key: GitHub Actions sets KEYSTORE_PATH only when the KEYSTORE_BASE64 secret exists.
+// When it is not set, the normal debug key is used, so the build still works.
+def fixedKeyPath = System.getenv("KEYSTORE_PATH")
+def useFixedKey = fixedKeyPath != null && fixedKeyPath.trim() != ""
+
 android {
     namespace 'com.tenzo.notch'
     compileSdk 34
@@ -16,14 +21,27 @@ android {
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        fixedRelease {
+            if (useFixedKey) {
+                storeFile file(fixedKeyPath)
+                storePassword System.getenv("KEYSTORE_PASSWORD")
+                keyAlias System.getenv("KEY_ALIAS")
+                keyPassword System.getenv("KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig(useFixedKey ? signingConfigs.fixedRelease : signingConfigs.debug)
         }
         debug {
             applicationIdSuffix ".debug"
             debuggable true
+            signingConfig(useFixedKey ? signingConfigs.fixedRelease : signingConfigs.debug)
         }
     }
 
@@ -43,3 +61,4 @@ dependencies {
     implementation 'com.google.android.material:material:1.11.0'
     implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3'
 }
+
