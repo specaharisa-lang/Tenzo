@@ -316,6 +316,12 @@ class AnimatedNotchWeatherView(
     invalidate()
   }
 
+  // Labels of favourite presets the user removed, stored as one text value separated by "|".
+  private fun hiddenPlaceLabels(prefs: android.content.SharedPreferences): MutableSet<String> {
+    val raw = prefs.getString("hidden_places", "") ?: ""
+    return raw.split("|").filter { it.isNotBlank() }.toMutableSet()
+  }
+
   private fun rebuildQuickPlacesList() {
     quickPlaces.clear()
     val prefs = context.getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
@@ -331,6 +337,8 @@ class AnimatedNotchWeatherView(
       quickPlaces.add(QuickLocationItem(customCity, customLat, customLon, isCurrentGps = false))
     }
 
+    // Favourite presets. A preset whose star the user tapped stays hidden until it is switched on in settings.
+    val hidden = hiddenPlaceLabels(prefs)
     val presets = listOf(
       QuickLocationItem("Islamabad, PK", 33.6844, 73.0479),
       QuickLocationItem("Karachi, PK", 24.8607, 67.0011),
@@ -338,6 +346,7 @@ class AnimatedNotchWeatherView(
       QuickLocationItem("London, UK", 51.5072, -0.1276)
     )
     for (p in presets) {
+      if (hidden.contains(p.label)) continue
       if (quickPlaces.none { it.label.equals(p.label, ignoreCase = true) }) {
         quickPlaces.add(p)
       }
@@ -821,7 +830,9 @@ class AnimatedNotchWeatherView(
           if (refreshBtnRect.contains(tx, ty)) {
             statusNote = "Refreshing..."
             invalidate()
-            onRequestRefresh()
+            // Sync always uses the phone's current GPS place.
+            if (quickPlaces.isEmpty()) rebuildQuickPlacesList()
+            selectQuickPlace(0)
             return true
           }
 
@@ -916,13 +927,24 @@ class AnimatedNotchWeatherView(
   private fun removeQuickPlace(index: Int) {
     if (index <= 0 || index >= quickPlaces.size) return
     val removed = quickPlaces[index]
+    val activeLabel = quickPlaces.getOrNull(activeQuickIndex)?.label
+    val wasActive = index == activeQuickIndex
     val prefs = context.getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
     if (prefs.getString("custom_city_name", "") == removed.label) {
       prefs.edit().remove("custom_city_name").remove("custom_city_lat").remove("custom_city_lon").apply()
+    } else {
+      val hidden = hiddenPlaceLabels(prefs)
+      hidden.add(removed.label)
+      prefs.edit().putString("hidden_places", hidden.joinToString("|")).apply()
     }
-    quickPlaces.removeAt(index)
-    if (activeQuickIndex >= quickPlaces.size) activeQuickIndex = 0
-    selectQuickPlace(activeQuickIndex)
+    rebuildQuickPlacesList()
+    if (wasActive) {
+      // The removed place was on screen, so go back to the GPS place.
+      selectQuickPlace(0)
+    } else {
+      activeQuickIndex = quickPlaces.indexOfFirst { it.label == activeLabel }.coerceAtLeast(0)
+      invalidate()
+    }
   }
 
   private fun launchAppByPackage(pkg: String) {
@@ -2256,8 +2278,9 @@ class AnimatedNotchWeatherView(
 
     if (quickPlaces.isEmpty()) rebuildQuickPlacesList()
 
-    val maxItems = min(4, quickPlaces.size)
-    val gap = 5f * d
+    // Up to six rows: GPS first, then the favourite places.
+    val maxItems = min(6, quickPlaces.size)
+    val gap = 4f * d
     val rowH = ((bottom - top) - gap * (maxItems - 1)) / maxItems.coerceAtLeast(1)
 
     for (i in 0 until maxItems) {
@@ -2268,19 +2291,18 @@ class AnimatedNotchWeatherView(
       val isSelected = i == activeQuickIndex
 
       badgePaint.color = if (isSelected) Color.argb(72, 10, 132, 255) else Color.argb(38, 255, 255, 255)
-      canvas.drawRoundRect(rowRect, 11f * d, 11f * d, badgePaint)
+      canvas.drawRoundRect(rowRect, 9f * d, 9f * d, badgePaint)
 
-      val delSize = 20f * d
+      // Golden star on every favourite. Tap it again to remove the place from the list.
+      val starSize = 20f * d
       val selectRight = if (!item.isCurrentGps) {
-        val delRect = RectF(right - delSize - 6f * d, rowRect.centerY() - delSize / 2f, right - 6f * d, rowRect.centerY() + delSize / 2f)
-        placeDeleteRects.add(Pair(i, delRect))
-        badgePaint.color = Color.argb(70, 255, 69, 58)
-        canvas.drawRoundRect(delRect, 10f * d, 10f * d, badgePaint)
-        primaryTextPaint.textSize = 10f * d
+        val starRect = RectF(right - starSize - 6f * d, rowRect.centerY() - starSize / 2f, right - 6f * d, rowRect.centerY() + starSize / 2f)
+        placeDeleteRects.add(Pair(i, starRect))
+        primaryTextPaint.textSize = 14f * d
         primaryTextPaint.textAlign = Paint.Align.CENTER
-        primaryTextPaint.color = Color.parseColor("#FF453A")
-        canvas.drawText("✕", delRect.centerX(), delRect.centerY() + 3.5f * d, primaryTextPaint)
-        delRect.left - 6f * d
+        primaryTextPaint.color = Color.parseColor("#FFD60A")
+        canvas.drawText("★", starRect.centerX(), starRect.centerY() + 5f * d, primaryTextPaint)
+        starRect.left - 6f * d
       } else {
         right - 8f * d
       }
@@ -2291,7 +2313,7 @@ class AnimatedNotchWeatherView(
       primaryTextPaint.textSize = 11f * d
       primaryTextPaint.textAlign = Paint.Align.LEFT
       primaryTextPaint.color = Color.WHITE
-      val prefix = if (item.isCurrentGps) "GPS • " else if (isSelected) "★ " else "• "
+      val prefix = if (item.isCurrentGps) "GPS • " else "• "
       canvas.drawText(
         ellipsizeText(prefix + item.label, primaryTextPaint, selRect.width() - 16f * d),
         left + 10f * d,
@@ -2301,7 +2323,6 @@ class AnimatedNotchWeatherView(
     }
   }
 
-  // Position on the progress bar under a touch point, from 0 to 1.
   private fun scrubRatioAt(x: Float): Float {
     val width = progressBarRect.width()
     return if (width <= 0f) 0f else ((x - progressBarRect.left) / width).coerceIn(0f, 1f)
