@@ -17,6 +17,7 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.PixelFormat
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.location.Geocoder
@@ -169,8 +170,12 @@ class NotchOverlayService : Service() {
     private var activeCallState: Int = TelephonyManager.CALL_STATE_IDLE
     private val appIconCache = HashMap<String, Bitmap?>()
 
-    private var wasCharging = false
-    private var chargingSessionId = 0L
+    // Service-level battery debounce guard
+    private var lastReportedCharging: Boolean? = null
+    private var lastReportedPct: Int = -1
+    private var lastChargingEventMs: Long = 0L
+
+    private var modernTelephonyCallback: TelephonyCallback? = null
 
     @Suppress("DEPRECATION")
     private val legacyPhoneListener = object : PhoneStateListener() {
@@ -193,35 +198,24 @@ class NotchOverlayService : Service() {
                         }
                         val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
                         val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
-
                         val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || plugged != 0
-                        val justPluggedIn = charging && !wasCharging
-                        if (justPluggedIn) {
-                            chargingSessionId = System.currentTimeMillis()
-                            val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
-                            if (prefs.getBoolean("smart_peek_enabled", true)) {
-                                val modeText = if (prefs.getBoolean("charge_limit_80", false)) {
-                                    "80% Charge Limit active"
-                                } else if (prefs.getBoolean("optimized_battery_charging", true)) {
-                                    "Optimized Charging active"
-                                } else {
-                                    "Connected to power"
-                                }
-                                overlayView?.showPeekAlertOnce(
-                                    PeekAlert(
-                                        packageName = packageName,
-                                        appLabel = "Charger",
-                                        title = "Charging Started",
-                                        text = modeText,
-                                        signature = "charge_session_$chargingSessionId",
-                                        expiresAtMs = System.currentTimeMillis() + 3500L
-                                    )
-                                )
-                            }
-                        } else if (!charging) {
-                            chargingSessionId = 0L
+
+                        val now = System.currentTimeMillis()
+                        val prevCharging = lastReportedCharging
+                        val chargingStateChanged = prevCharging == null || prevCharging != charging
+                        val pctChanged = lastReportedPct == -1 || abs(pct - lastReportedPct) >= 1
+
+                        if (!chargingStateChanged && !pctChanged && (now - lastChargingEventMs) < 15000L) {
+                            return
                         }
-                        wasCharging = charging
+                        if (chargingStateChanged && (now - lastChargingEventMs) < 3500L) {
+                            return
+                        }
+                        if (chargingStateChanged) {
+                            lastChargingEventMs = now
+                        }
+                        lastReportedCharging = charging
+                        lastReportedPct = pct
 
                         overlayView?.applyBatteryTelemetry(
                             BatteryTelemetry(percentage = pct, isCharging = charging)
@@ -256,7 +250,7 @@ class NotchOverlayService : Service() {
                                         title = title,
                                         text = text,
                                         signature = sig,
-                                        expiresAtMs = System.currentTimeMillis() + 4500L
+                                        expiresAtMs = System.currentTimeMillis() + 5500L
                                     )
                                 )
                             }
@@ -337,17 +331,7 @@ class NotchOverlayService : Service() {
 
             val initialBattery = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
             if (initialBattery != null) {
-                val initLevel = initialBattery.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
-                val initScale = initialBattery.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
-                val initPct = if (initLevel >= 0 && initScale > 0) {
-                    ((initLevel * 100f) / initScale).toInt().coerceIn(0, 100)
-                } else {
-                    100
-                }
-                val initStatus = initialBattery.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
-                val initPlugged = initialBattery.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
-                wasCharging = initStatus == BatteryManager.BATTERY_STATUS_CHARGING || initPlugged != 0
-                view.applyBatteryTelemetry(BatteryTelemetry(percentage = initPct, isCharging = wasCharging))
+                receiver.onReceive(this, initialBattery)
             }
 
             registerPhoneCallTracker()
@@ -371,7 +355,7 @@ class NotchOverlayService : Service() {
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                android.graphics.PixelFormat.TRANSLUCENT
+                PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
                 x = offsetXPx
@@ -526,11 +510,13 @@ class NotchOverlayService : Service() {
             }
             val tm = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager ?: return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                tm.registerTelephonyCallback(mainExecutor, object : TelephonyCallback(), TelephonyCallback.CallStateListener {
+                val cb = object : TelephonyCallback(), TelephonyCallback.CallStateListener {
                     override fun onCallStateChanged(state: Int) {
                         handleCallStateChange(state)
                     }
-                })
+                }
+                modernTelephonyCallback = cb
+                tm.registerTelephonyCallback(mainExecutor, cb)
             } else {
                 @Suppress("DEPRECATION")
                 tm.listen(legacyPhoneListener, PhoneStateListener.LISTEN_CALL_STATE)
@@ -1380,8 +1366,13 @@ class NotchOverlayService : Service() {
         }
         try {
             val tm = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
-            @Suppress("DEPRECATION")
-            tm?.listen(legacyPhoneListener, PhoneStateListener.LISTEN_NONE)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                modernTelephonyCallback?.let { tm?.unregisterTelephonyCallback(it) }
+                modernTelephonyCallback = null
+            } else {
+                @Suppress("DEPRECATION")
+                tm?.listen(legacyPhoneListener, PhoneStateListener.LISTEN_NONE)
+            }
         } catch (ignored: Exception) {
         }
         scope.cancel()
