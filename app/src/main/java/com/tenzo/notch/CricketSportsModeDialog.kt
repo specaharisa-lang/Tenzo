@@ -6,6 +6,7 @@ import android.content.Context
 import android.graphics.Color
 import android.text.Editable
 import android.text.TextWatcher
+import android.view.View
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
 import android.widget.Button
@@ -66,9 +67,12 @@ object CricketSportsModeDialog {
             setBackgroundColor(Color.parseColor("#1E293B"))
             setPadding(dp(12), dp(10), dp(12), dp(10))
         }
-        root.addView(searchInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = dp(8)
-        })
+        root.addView(
+            searchInput,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(8)
+            }
+        )
 
         var filteredList: List<CricketTeamCatalogItem> = CricketStore.TEAM_CATALOG
 
@@ -160,9 +164,12 @@ object CricketSportsModeDialog {
                 }
             }
         }
-        root.addView(connectMatchBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(8)
-        })
+        root.addView(
+            connectMatchBtn,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(8)
+            }
+        )
 
         AlertDialog.Builder(activity)
             .setTitle("Cricket Sports Mode")
