@@ -102,6 +102,7 @@ class AnimatedNotchWeatherView(
   )
 
   private val quickPlaces = ArrayList<QuickLocationItem>()
+  private var snapshotReceivedAtMs = 0L
   private var activeQuickIndex = 0
   private val placeDeleteRects = ArrayList<Pair<Int, RectF>>()
   private val placeSelectRects = ArrayList<Pair<Int, RectF>>()
@@ -313,6 +314,8 @@ class AnimatedNotchWeatherView(
     }
     rebuildQuickPlacesList()
     refreshWeatherWarnings()
+    snapshotReceivedAtMs = System.currentTimeMillis()
+    refreshRainPopup()
     invalidate()
   }
 
@@ -1837,6 +1840,45 @@ class AnimatedNotchWeatherView(
   }
 
   // Weather warnings from the alert list. They show in the notch as red popups until swiped away.
+  // Rain countdown from the 15-minute forecast. Only events within 30 minutes count.
+  private class RainEvent(val minutes: Int, val starts: Boolean, val bucket: Long)
+
+  private fun rainEventNow(): RainEvent? {
+    val points = snapshot.minutely
+    if (points.isEmpty()) return null
+    val wetNow = points.first().precipMm >= 0.15
+    val base = snapshotReceivedAtMs
+    if (!wetNow) {
+      val firstWet = points.firstOrNull { it.precipMm >= 0.15 || it.precipProb >= 65 } ?: return null
+      if (firstWet.minuteOffset > 30) return null
+      return RainEvent(firstWet.minuteOffset, true, (base + firstWet.minuteOffset * 60000L) / 900000L)
+    }
+    val firstDry = points.firstOrNull { it.precipMm < 0.15 && it.precipProb < 40 } ?: return null
+    if (firstDry.minuteOffset > 30) return null
+    return RainEvent(firstDry.minuteOffset, false, (base + firstDry.minuteOffset * 60000L) / 900000L)
+  }
+
+  private fun rainHintText(event: RainEvent): String {
+    return if (event.starts) "Rain in ${event.minutes}m" else "Rain ends in ${event.minutes}m"
+  }
+
+  // One popup per rain event: the same event (same 15-minute bucket) never shows twice.
+  private fun refreshRainPopup() {
+    val event = rainEventNow() ?: return
+    val title = if (event.starts) "Rain starts in ${event.minutes} min" else "Rain stops in ${event.minutes} min"
+    val detail = if (event.starts) "Take an umbrella if you go out soon." else "Wait a little before going out."
+    showPeekAlertOnce(
+      PeekAlert(
+        packageName = "weather.rain",
+        appLabel = "RAIN COUNTDOWN",
+        title = title,
+        text = detail,
+        signature = "rain|" + event.bucket + "|" + event.starts,
+        expiresAtMs = System.currentTimeMillis() + 6000L
+      )
+    )
+  }
+
   private fun currentWarningPeeks(): List<PeekAlert> {
     return snapshot.alerts.map { alert ->
       PeekAlert(
@@ -2070,6 +2112,11 @@ class AnimatedNotchWeatherView(
     val infoPrefs = context.getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
     val infoRoom = (right - (left + tempW + 10f * d)) - 30f * d
     var infoLine = hiLo
+    val rainNow = rainEventNow()
+    if (rainNow != null) {
+      val withRain = "$infoLine • ${rainHintText(rainNow)}"
+      if (secondaryTextPaint.measureText(withRain) <= infoRoom) infoLine = withRain
+    }
     if (isNightModeActive() && infoPrefs.getBoolean("show_moon_expanded", true)) {
       val withMoon = "$infoLine • ${moonAgeShort()}"
       if (secondaryTextPaint.measureText(withMoon) <= infoRoom) infoLine = withMoon
