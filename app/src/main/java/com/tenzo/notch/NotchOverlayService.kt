@@ -192,11 +192,20 @@ class NotchOverlayService : Service() {
                 packageName = packageName,
                 appLabel = "Battery",
                 title = "Charging Connected",
-                text = "Battery $pct%",
+                text = "Charging started",
                 signature = "charge_plug_session|$chargeSessionCounter",
                 expiresAtMs = now + 4500L
             )
         )
+    }
+
+    // Battery percentages are not shown in the notch, including inside other apps' charging notices.
+    private fun scrubBatteryPercent(text: String, title: String): String {
+        val combined = title + " " + text
+        if (!combined.contains("batter", ignoreCase = true) && !combined.contains("charg", ignoreCase = true)) {
+            return text
+        }
+        return text.replace(Regex("\\d{1,3}\\s*%"), "").replace(Regex("\\s{2,}"), " ").trim()
     }
 
     private val receiver = object : BroadcastReceiver() {
@@ -268,7 +277,7 @@ class NotchOverlayService : Service() {
                             if (isPackageAllowedForPeek(pkg, prefs.getString("peek_allowed_apps", "") ?: "")) {
                                 val appLabel = intent.getStringExtra("app_label") ?: "Alert"
                                 val title = intent.getStringExtra("title") ?: ""
-                                val text = intent.getStringExtra("text") ?: ""
+                                val text = scrubBatteryPercent(intent.getStringExtra("text") ?: "", title)
                                 val sig = intent.getStringExtra("sig") ?: "$pkg|$title|$text"
                                 // Charging notices change with every percent. Show only one per plug-in.
                                 val isChargingNotice = lastChargingState &&
