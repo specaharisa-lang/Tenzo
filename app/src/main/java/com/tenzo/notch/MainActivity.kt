@@ -18,6 +18,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextUtils
@@ -92,6 +93,7 @@ class MainActivity : AppCompatActivity() {
 
     private val styleButtons = ArrayList<TextView>()
     private val presetButtons = ArrayList<TextView>()
+    private var batteryStatusView: TextView? = null
     private val chargeModeButtons = ArrayList<TextView>()
 
     private val searchExecutor = Executors.newSingleThreadExecutor()
@@ -229,6 +231,29 @@ class MainActivity : AppCompatActivity() {
             masterCard.addView(gpsRow)
 
             mainLayout.addView(masterCard)
+            mainLayout.addView(createSectionHeader("BACKGROUND SETUP (IMPORTANT)"))
+            val setupCard = createIosCard()
+            setupCard.addView(TextView(this).apply {
+                text = "Phone: ${Build.MANUFACTURER} ${Build.MODEL}"
+                textSize = 13f
+                setTextColor(Color.parseColor("#E5E5EA"))
+            })
+            val statusView = TextView(this).apply {
+                textSize = 13f
+                paint.isFakeBoldText = true
+            }
+            batteryStatusView = statusView
+            setupCard.addView(statusView)
+            setupCard.addView(TextView(this).apply {
+                text = brandSetupSteps()
+                textSize = 12f
+                setTextColor(Color.parseColor("#8E8E93"))
+            })
+            setupCard.addView(createSetupButton("Allow unrestricted battery") { requestUnrestrictedBattery() })
+            setupCard.addView(createSetupButton("Open autostart settings") { openAutostartSettings() })
+            setupCard.addView(createSetupButton("Open app settings") { openAppDetailsSettings() })
+            mainLayout.addView(setupCard)
+            refreshBatteryStatus()
 
             mainLayout.addView(createSectionHeader("SMART WORLDWIDE CITY SEARCH & FORECAST"))
             val citySearchCard = createIosCard()
@@ -775,6 +800,38 @@ class MainActivity : AppCompatActivity() {
             styleCard.addView(styleGrid)
             mainLayout.addView(styleCard)
 
+            mainLayout.addView(createSectionHeader("CAMERA CUTOUT"))
+            val cutoutCard = createIosCard()
+            val cutoutRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val cutoutCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
+            }
+            cutoutCol.addView(TextView(this).apply {
+                text = "Auto-detect camera cutout"
+                textSize = 15f
+                setTextColor(Color.WHITE)
+                paint.isFakeBoldText = true
+            })
+            cutoutCol.addView(TextView(this).apply {
+                text = "Places the notch over the camera hole on Android 9 and newer. Turn off to use the presets and sliders below."
+                textSize = 11.5f
+                setTextColor(Color.parseColor("#8E8E93"))
+            })
+            val cutoutSwitch = IosToggleSwitch(this).apply {
+                isChecked = prefs.getBoolean("auto_cutout", true)
+                setOnCheckedChangeListener { enabled ->
+                    prefs.edit().putBoolean("auto_cutout", enabled).apply()
+                    broadcastUpdate()
+                }
+            }
+            cutoutRow.addView(cutoutCol)
+            cutoutRow.addView(cutoutSwitch)
+            cutoutCard.addView(cutoutRow)
+            mainLayout.addView(cutoutCard)
             mainLayout.addView(createSectionHeader("PHONE CUTOUT PRESETS"))
             val presetCard = createIosCard()
             val presetGrid = GridLayout(this).apply { columnCount = 2 }
@@ -1369,6 +1426,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onResume() {
+        refreshBatteryStatus()
         super.onResume()
         try {
             val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
@@ -1480,6 +1538,108 @@ class MainActivity : AppCompatActivity() {
                 setMargins(0, 18, 0, 4)
             }
             setBackgroundColor(Color.parseColor("#2C2C2E"))
+        }
+    }
+
+    private fun createSetupButton(label: String, onClick: () -> Unit): TextView {
+        return TextView(this).apply {
+            text = label
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            paint.isFakeBoldText = true
+            setPadding(16, 24, 16, 24)
+            setBackgroundColor(Color.parseColor("#0A84FF"))
+            setOnClickListener { onClick() }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = 14 }
+        }
+    }
+
+    // Shows whether Android is allowed to keep this app running in the background.
+    private fun refreshBatteryStatus() {
+        val view = batteryStatusView ?: return
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        if (pm.isIgnoringBatteryOptimizations(packageName)) {
+            view.text = "Battery: Unrestricted (good)"
+            view.setTextColor(Color.parseColor("#30D158"))
+        } else {
+            view.text = "Battery: Restricted. The notch may stop in the background."
+            view.setTextColor(Color.parseColor("#FF453A"))
+        }
+    }
+
+    private fun requestUnrestrictedBattery() {
+        try {
+            startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+        } catch (ignored: Exception) {
+            openSettingsSafely(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        }
+    }
+
+    private fun openAppDetailsSettings() {
+        openSettingsSafely(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+    }
+
+    // Tries the autostart screen of the phone brand. Brand menus differ between versions,
+    // so if none of them opens, the app settings page opens instead.
+    private fun openAutostartSettings() {
+        val brand = Build.MANUFACTURER.lowercase(Locale.US)
+        val candidates = when {
+            brand.contains("xiaomi") || brand.contains("redmi") || brand.contains("poco") -> listOf(
+                ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity")
+            )
+            brand.contains("oppo") || brand.contains("realme") || brand.contains("oneplus") -> listOf(
+                ComponentName("com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity"),
+                ComponentName("com.oppo.safe", "com.oppo.safe.permission.startup.StartupAppListActivity"),
+                ComponentName("com.oneplus.security", "com.oneplus.security.chainlaunch.view.ChainLaunchAppListActivity")
+            )
+            brand.contains("vivo") -> listOf(
+                ComponentName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"),
+                ComponentName("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager")
+            )
+            brand.contains("huawei") || brand.contains("honor") -> listOf(
+                ComponentName("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity")
+            )
+            else -> emptyList()
+        }
+        for (component in candidates) {
+            try {
+                startActivity(Intent().setComponent(component))
+                return
+            } catch (ignored: Exception) {
+                // This phone does not have that screen, so try the next one.
+            }
+        }
+        openAppDetailsSettings()
+    }
+
+    private fun openSettingsSafely(intent: Intent) {
+        try {
+            startActivity(intent)
+        } catch (ignored: Exception) {
+            startActivity(Intent(Settings.ACTION_SETTINGS))
+        }
+    }
+
+    // Short English steps for the phone brand that is running the app.
+    private fun brandSetupSteps(): String {
+        val brand = Build.MANUFACTURER.lowercase(Locale.US)
+        return when {
+            brand.contains("xiaomi") || brand.contains("redmi") || brand.contains("poco") ->
+                "1) Turn ON Autostart.\n2) Battery saver: No restrictions.\n3) Open Recents and lock this app."
+            brand.contains("oppo") || brand.contains("realme") || brand.contains("oneplus") ->
+                "1) Turn ON Auto-launch / Startup.\n2) Battery: Allow background activity.\n3) Open Recents and lock this app."
+            brand.contains("vivo") ->
+                "1) Turn ON Autostart.\n2) High background power consumption: allow.\n3) Open Recents and lock this app."
+            brand.contains("huawei") || brand.contains("honor") ->
+                "1) App launch: Manage manually.\n2) Turn ON Auto-launch and Run in background.\n3) Open Recents and lock this app."
+            brand.contains("samsung") ->
+                "1) Battery: Unrestricted.\n2) Remove this app from Sleeping apps.\n3) Open Recents and lock this app."
+            else ->
+                "1) Battery: Unrestricted.\n2) Allow background activity.\n3) Open Recents and lock this app."
         }
     }
 
