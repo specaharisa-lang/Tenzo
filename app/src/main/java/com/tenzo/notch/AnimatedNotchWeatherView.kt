@@ -136,9 +136,10 @@ class AnimatedNotchWeatherView(
     private val refreshBtnRect = RectF()
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val edgeBlendPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 1.6f
+        strokeWidth = 1.0f
     }
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -444,7 +445,7 @@ class AnimatedNotchWeatherView(
     }
 
     private fun backdropAlphaFactor(): Float {
-        return (1f - 0.24f * expandProgress).coerceIn(0.72f, 1f)
+        return (1f - 0.14f * expandProgress).coerceIn(0.84f, 1f)
     }
 
     private fun scaleColorAlpha(color: Int, factor: Float = backdropAlphaFactor()): Int {
@@ -817,37 +818,37 @@ class AnimatedNotchWeatherView(
         if (w <= 4f || h <= 4f) return
 
         val d = resources.displayMetrics.density
-        val pad = 3f * d
+        val pad = 0f
         val isAppleNotch = notchStyle == 1 && expandProgress < 0.25f && topMarginDp <= 2
         val isSplitIsland = notchStyle == 2 && expandProgress < 0.20f
 
         if (isSplitIsland) {
             drawSplitIsland(canvas, w, h, d, pad)
-            draw3DGlassLock(canvas, w / 2f, pad + 3.5f * d, d)
+            draw3DGlassLock(canvas, w / 2f, 2f * d, d)
             return
         }
 
         val radius = if (expandProgress > 0.25f) {
             (28f * d)
         } else {
-            (h - pad * 2f) / 2f
+            h / 2f
         }
 
-        islandRect.set(pad, pad, w - pad, h - pad)
+        islandRect.set(0f, 0f, w, h)
 
         clipPath.reset()
         if (isAppleNotch) {
             val rBottom = 22f * d
             val ear = 10f * d
-            clipPath.moveTo(pad, 0f)
-            clipPath.lineTo(w - pad, 0f)
-            clipPath.quadTo(w - pad - ear, 0f, w - pad - ear, ear)
-            clipPath.lineTo(w - pad - ear, h - pad - rBottom)
-            clipPath.quadTo(w - pad - ear, h - pad, w - pad - ear - rBottom, h - pad)
-            clipPath.lineTo(pad + ear + rBottom, h - pad)
-            clipPath.quadTo(pad + ear, h - pad, pad + ear, h - pad - rBottom)
-            clipPath.lineTo(pad + ear, ear)
-            clipPath.quadTo(pad + ear, 0f, pad, 0f)
+            clipPath.moveTo(0f, 0f)
+            clipPath.lineTo(w, 0f)
+            clipPath.quadTo(w - ear, 0f, w - ear, ear)
+            clipPath.lineTo(w - ear, h - rBottom)
+            clipPath.quadTo(w - ear, h, w - ear - rBottom, h)
+            clipPath.lineTo(ear + rBottom, h)
+            clipPath.quadTo(ear, h, ear, h - rBottom)
+            clipPath.lineTo(ear, ear)
+            clipPath.quadTo(ear, 0f, 0f, 0f)
             clipPath.close()
         } else {
             clipPath.addRoundRect(islandRect, radius, radius, Path.Direction.CW)
@@ -858,6 +859,7 @@ class AnimatedNotchWeatherView(
 
         drawAtmosphericBackdrop(canvas, w, h)
         drawWeatherLayers(canvas, w, h, d)
+        drawScreenEdgeBlend(canvas, w, h, d, radius)
 
         if (expandProgress < 0.35f) {
             drawCompactIslandContent(canvas, w, h, d)
@@ -867,7 +869,61 @@ class AnimatedNotchWeatherView(
 
         canvas.restore()
         drawOutlineAndBatteryGlow(canvas, w, h, d, radius, isAppleNotch)
-        draw3DGlassLock(canvas, w / 2f, islandRect.top + 2.5f * d, d)
+        draw3DGlassLock(canvas, w / 2f, 2f * d, d)
+    }
+
+    private fun drawScreenEdgeBlend(canvas: Canvas, w: Float, h: Float, d: Float, radius: Float) {
+        val blendDepth = min(h * 0.24f, 9f * d)
+        if (blendDepth <= 1f) return
+
+        // Top-to-bottom dark screen merge along the top edge
+        edgeBlendPaint.shader = LinearGradient(
+            0f,
+            0f,
+            0f,
+            blendDepth,
+            intArrayOf(Color.argb(120, 0, 0, 0), Color.TRANSPARENT),
+            null,
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(0f, 0f, w, blendDepth, edgeBlendPaint)
+
+        // Bottom dark screen merge along the bottom edge
+        edgeBlendPaint.shader = LinearGradient(
+            0f,
+            h - blendDepth,
+            0f,
+            h,
+            intArrayOf(Color.TRANSPARENT, Color.argb(115, 0, 0, 0)),
+            null,
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(0f, h - blendDepth, w, h, edgeBlendPaint)
+
+        // Left & right side merge so corners & sides blend smoothly into the display
+        val sideBlend = min(w * 0.10f, max(radius * 0.65f, 14f * d))
+        edgeBlendPaint.shader = LinearGradient(
+            0f,
+            0f,
+            sideBlend,
+            0f,
+            intArrayOf(Color.argb(110, 0, 0, 0), Color.TRANSPARENT),
+            null,
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(0f, 0f, sideBlend, h, edgeBlendPaint)
+
+        edgeBlendPaint.shader = LinearGradient(
+            w - sideBlend,
+            0f,
+            w,
+            0f,
+            intArrayOf(Color.TRANSPARENT, Color.argb(110, 0, 0, 0)),
+            null,
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(w - sideBlend, 0f, w, h, edgeBlendPaint)
+        edgeBlendPaint.shader = null
     }
 
     private fun draw3DGlassLock(canvas: Canvas, centerX: Float, topY: Float, d: Float) {
@@ -877,10 +933,9 @@ class AnimatedNotchWeatherView(
         val bodyRect = RectF(centerX - lockW / 2f, bodyTop, centerX + lockW / 2f, bodyTop + lockH)
         val bodyRadius = 4.2f * d
 
-        // 3D drop shadow under lock
         glassLockPaint.style = Paint.Style.FILL
         glassLockPaint.shader = null
-        glassLockPaint.color = Color.argb(95, 0, 0, 0)
+        glassLockPaint.color = Color.argb(120, 0, 0, 0)
         canvas.drawRoundRect(
             bodyRect.left,
             bodyRect.top + 1.5f * d,
@@ -891,7 +946,6 @@ class AnimatedNotchWeatherView(
             glassLockPaint
         )
 
-        // 3D glass shackle (open when expanded, closed when compact)
         val shackleW = 8.4f * d
         val shackleH = 6.5f * d
         val shackleShiftX = if (isExpanded) 1.6f * d else 0f
@@ -920,12 +974,11 @@ class AnimatedNotchWeatherView(
         canvas.drawArc(shackleRect, 180f, 180f, false, glassLockPaint)
         glassLockPaint.shader = null
 
-        // Frosted 3D glass lock body
         glassLockPaint.style = Paint.Style.FILL
         val accentTint = when {
             batteryInfo.isCharging -> Color.argb(145, 48, 209, 88)
             isExpanded -> Color.argb(150, 100, 210, 255)
-            else -> Color.argb(135, 210, 230, 255)
+            else -> Color.argb(125, 190, 215, 245)
         }
         glassLockPaint.shader = LinearGradient(
             bodyRect.left,
@@ -933,9 +986,9 @@ class AnimatedNotchWeatherView(
             bodyRect.right,
             bodyRect.bottom,
             intArrayOf(
-                Color.argb(185, 255, 255, 255),
+                Color.argb(180, 255, 255, 255),
                 accentTint,
-                Color.argb(110, 35, 50, 75)
+                Color.argb(130, 14, 20, 32)
             ),
             null,
             Shader.TileMode.CLAMP
@@ -943,8 +996,7 @@ class AnimatedNotchWeatherView(
         canvas.drawRoundRect(bodyRect, bodyRadius, bodyRadius, glassLockPaint)
         glassLockPaint.shader = null
 
-        // Specular top-left glass reflection strip
-        glassLockPaint.color = Color.argb(175, 255, 255, 255)
+        glassLockPaint.color = Color.argb(170, 255, 255, 255)
         canvas.drawRoundRect(
             bodyRect.left + 2.2f * d,
             bodyRect.top + 1.4f * d,
@@ -955,15 +1007,13 @@ class AnimatedNotchWeatherView(
             glassLockPaint
         )
 
-        // Glass rim border
         glassLockPaint.style = Paint.Style.STROKE
-        glassLockPaint.strokeWidth = 1.0f * d
-        glassLockPaint.color = Color.argb(210, 255, 255, 255)
+        glassLockPaint.strokeWidth = 0.8f * d
+        glassLockPaint.color = Color.argb(110, 180, 205, 235)
         canvas.drawRoundRect(bodyRect, bodyRadius, bodyRadius, glassLockPaint)
 
-        // Subtle keyhole detail inside glass body
         glassLockPaint.style = Paint.Style.FILL
-        glassLockPaint.color = Color.argb(215, 18, 28, 45)
+        glassLockPaint.color = Color.argb(225, 10, 15, 24)
         val khCx = bodyRect.centerX()
         val khCy = bodyRect.centerY() + 0.5f * d
         canvas.drawCircle(khCx, khCy - 0.8f * d, 1.35f * d, glassLockPaint)
@@ -980,25 +1030,26 @@ class AnimatedNotchWeatherView(
 
     private fun drawSplitIsland(canvas: Canvas, w: Float, h: Float, d: Float, pad: Float) {
         val gap = 36f * d
-        val sideW = ((w - gap - pad * 2f) / 2f).coerceAtLeast(36f * d)
-        val r = (h - pad * 2f) / 2f
+        val sideW = ((w - gap) / 2f).coerceAtLeast(36f * d)
+        val r = h / 2f
 
-        leftSplitRect.set(pad, pad, pad + sideW, h - pad)
-        rightSplitRect.set(w - pad - sideW, pad, w - pad, h - pad)
+        leftSplitRect.set(pad, pad, sideW, h)
+        rightSplitRect.set(w - sideW, pad, w, h)
 
         leftSplitPath.reset()
         leftSplitPath.addRoundRect(leftSplitRect, r, r, Path.Direction.CW)
         canvas.save()
         canvas.clipPath(leftSplitPath)
         drawAtmosphericBackdrop(canvas, w, h)
+        drawScreenEdgeBlend(canvas, w, h, d, r)
         val glyphR = (8.5f * d).coerceAtMost(h * 0.24f)
-        drawMiniWeatherGlyph(canvas, leftSplitRect.left + pad + glyphR + 4f * d, leftSplitRect.centerY(), glyphR)
+        drawMiniWeatherGlyph(canvas, leftSplitRect.left + 10f * d + glyphR, leftSplitRect.centerY(), glyphR)
         primaryTextPaint.textSize = (12.5f * d).coerceIn(11f, h * 0.36f)
         primaryTextPaint.textAlign = Paint.Align.LEFT
         val tStr = formatTemp(snapshot.tempC)
         canvas.drawText(
             tStr,
-            leftSplitRect.left + pad + glyphR * 2f + 9f * d,
+            leftSplitRect.left + 15f * d + glyphR * 2f,
             centeredTextBaseline(primaryTextPaint, leftSplitRect.centerY()),
             primaryTextPaint
         )
@@ -1009,6 +1060,7 @@ class AnimatedNotchWeatherView(
         canvas.save()
         canvas.clipPath(rightSplitPath)
         drawAtmosphericBackdrop(canvas, w, h)
+        drawScreenEdgeBlend(canvas, w, h, d, r)
         primaryTextPaint.textSize = (11.5f * d).coerceIn(10f, h * 0.33f)
         primaryTextPaint.textAlign = Paint.Align.CENTER
         val rightLabel = when {
@@ -1023,12 +1075,6 @@ class AnimatedNotchWeatherView(
             primaryTextPaint
         )
         canvas.restore()
-
-        val mobileBorderColor = Color.argb(125, 226, 232, 240)
-        borderPaint.color = mobileBorderColor
-        borderPaint.strokeWidth = 1.3f * d
-        canvas.drawRoundRect(leftSplitRect, r, r, borderPaint)
-        canvas.drawRoundRect(rightSplitRect, r, r, borderPaint)
     }
 
     private fun applyBackdropTransparency(colors: IntArray): IntArray {
@@ -1047,57 +1093,57 @@ class AnimatedNotchWeatherView(
             isGolden -> intArrayOf(
                 Color.parseColor("#FF7A18"),
                 Color.parseColor("#AF3E4D"),
-                Color.parseColor("#2A1538")
+                Color.parseColor("#04060A")
             )
             weatherCondition == "sunny" -> intArrayOf(
                 Color.parseColor("#1B82E6"),
                 Color.parseColor("#0D47A1"),
-                Color.parseColor("#071733")
+                Color.parseColor("#03060C")
             )
             weatherCondition == "partly_cloudy" -> if (isNight) {
-                intArrayOf(Color.parseColor("#091124"), Color.parseColor("#13203B"), Color.parseColor("#050811"))
+                intArrayOf(Color.parseColor("#040812"), Color.parseColor("#0D1526"), Color.parseColor("#020408"))
             } else {
-                intArrayOf(Color.parseColor("#1E6EC7"), Color.parseColor("#294C7A"), Color.parseColor("#0B1628"))
+                intArrayOf(Color.parseColor("#1E6EC7"), Color.parseColor("#19304F"), Color.parseColor("#04070E"))
             }
             weatherCondition == "night_clear" -> intArrayOf(
-                Color.parseColor("#040814"),
-                Color.parseColor("#0C1633"),
-                Color.parseColor("#03050C")
+                Color.parseColor("#02040A"),
+                Color.parseColor("#070E1F"),
+                Color.parseColor("#010205")
             )
             weatherCondition == "thunder" -> intArrayOf(
-                Color.parseColor("#131524"),
-                Color.parseColor("#241B3D"),
-                Color.parseColor("#090A12")
+                Color.parseColor("#0A0C16"),
+                Color.parseColor("#161126"),
+                Color.parseColor("#030408")
             )
             weatherCondition == "rain" || weatherCondition == "drizzle" -> intArrayOf(
-                Color.parseColor("#0F1D2E"),
-                Color.parseColor("#1D334A"),
-                Color.parseColor("#09111C")
+                Color.parseColor("#08111C"),
+                Color.parseColor("#101F30"),
+                Color.parseColor("#03060B")
             )
             weatherCondition == "snow" || weatherCondition == "hail" -> intArrayOf(
-                Color.parseColor("#1D324A"),
-                Color.parseColor("#355270"),
-                Color.parseColor("#132030")
+                Color.parseColor("#101C2B"),
+                Color.parseColor("#1C2E42"),
+                Color.parseColor("#05090F")
             )
             weatherCondition == "mist" -> intArrayOf(
-                Color.parseColor("#2A3B4C"),
-                Color.parseColor("#445A6E"),
-                Color.parseColor("#1D2A36")
+                Color.parseColor("#141E28"),
+                Color.parseColor("#212F3D"),
+                Color.parseColor("#05080C")
             )
             weatherCondition == "fog" -> intArrayOf(
-                Color.parseColor("#3A3F47"),
-                Color.parseColor("#555C66"),
-                Color.parseColor("#24282E")
+                Color.parseColor("#191D24"),
+                Color.parseColor("#262B33"),
+                Color.parseColor("#06080B")
             )
             weatherCondition == "dust" || weatherCondition == "haze" -> intArrayOf(
-                Color.parseColor("#543A1E"),
-                Color.parseColor("#78552E"),
-                Color.parseColor("#2B1D0E")
+                Color.parseColor("#2E1F0F"),
+                Color.parseColor("#452F17"),
+                Color.parseColor("#090603")
             )
             else -> if (isNight) {
-                intArrayOf(Color.parseColor("#0D1322"), Color.parseColor("#182236"), Color.parseColor("#070A12"))
+                intArrayOf(Color.parseColor("#060A12"), Color.parseColor("#0D1420"), Color.parseColor("#020407"))
             } else {
-                intArrayOf(Color.parseColor("#1E293B"), Color.parseColor("#334155"), Color.parseColor("#0F172A"))
+                intArrayOf(Color.parseColor("#0D131D"), Color.parseColor("#172030"), Color.parseColor("#04060A"))
             }
         }
 
@@ -1483,7 +1529,7 @@ class AnimatedNotchWeatherView(
     }
 
     private fun drawCompactIslandContent(canvas: Canvas, w: Float, h: Float, d: Float) {
-        val padX = 11f * d
+        val padX = 12f * d
         val centerY = h / 2f
 
         if (sports.isBannerActive()) {
@@ -1546,7 +1592,6 @@ class AnimatedNotchWeatherView(
             return
         }
 
-        // Exact vertical & horizontal alignment for weather glyph + alert badge + temperature
         val iconR = (9.0f * d).coerceAtMost(h * 0.25f)
         val iconCx = padX + iconR
         drawMiniWeatherGlyph(canvas, iconCx, centerY, iconR)
@@ -2266,7 +2311,7 @@ class AnimatedNotchWeatherView(
                 Color.argb((210 * pulse).toInt(), 255, 69, 58)
             }
             glowPaint.color = glowColor
-            glowPaint.strokeWidth = 2.4f * d
+            glowPaint.strokeWidth = 2.0f * d
             if (isAppleNotch) {
                 canvas.drawPath(clipPath, glowPaint)
             } else {
@@ -2274,23 +2319,14 @@ class AnimatedNotchWeatherView(
             }
         } else if (topAlert != null) {
             borderPaint.color = topAlert.severityColor
-            borderPaint.strokeWidth = 1.7f * d
-            if (isAppleNotch) {
-                canvas.drawPath(clipPath, borderPaint)
-            } else {
-                canvas.drawRoundRect(islandRect, radius, radius, borderPaint)
-            }
-        } else {
-            // Mobile frame-matched crisp rim + subtle glass edge
-            val rimAlpha = if (expandProgress > 0.25f) 115 else 135
-            borderPaint.color = Color.argb(rimAlpha, 226, 232, 240)
-            borderPaint.strokeWidth = 1.25f * d
+            borderPaint.strokeWidth = 1.4f * d
             if (isAppleNotch) {
                 canvas.drawPath(clipPath, borderPaint)
             } else {
                 canvas.drawRoundRect(islandRect, radius, radius, borderPaint)
             }
         }
+        // Normal state mein koi grey stroke draw nahi hoga taake edges screen ke saath merge rahein
     }
 
     private fun formatConditionTitle(cond: String): String {
