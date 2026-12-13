@@ -544,6 +544,49 @@ class MainActivity : AppCompatActivity() {
                 placesCard.addView(placeRow)
             }
             mainLayout.addView(placesCard)
+            mainLayout.addView(createSectionHeader("NOTIFICATION TYPES (WHAT THE NOTCH SHOWS)"))
+            val typesCard = createIosCard()
+            val notifTypes = listOf(
+                Triple("Calls", "Missed and incoming calls.", "notif_cat_calls"),
+                Triple("Messages and email", "WhatsApp, SMS, Gmail and similar apps.", "notif_cat_messages"),
+                Triple("Deliveries and rides", "Orders, riders and shipping updates.", "notif_cat_deliveries"),
+                Triple("Money and OTP", "Bank and payment alerts. Digits are hidden on the notch.", "notif_cat_money"),
+                Triple("Security", "Login and new device alerts. Digits are hidden.", "notif_cat_security"),
+                Triple("Weather from other apps", "Weather warnings from other apps.", "notif_cat_weather"),
+                Triple("Other apps", "Everything else. Off by default.", "notif_cat_other")
+            )
+            for ((typeTitle, typeDesc, typeKey) in notifTypes) {
+                val typeRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val typeCol = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
+                }
+                typeCol.addView(TextView(this).apply {
+                    text = typeTitle
+                    textSize = 15f
+                    setTextColor(Color.WHITE)
+                    paint.isFakeBoldText = true
+                })
+                typeCol.addView(TextView(this).apply {
+                    text = typeDesc
+                    textSize = 11.5f
+                    setTextColor(Color.parseColor("#8E8E93"))
+                })
+                val typeSwitch = IosToggleSwitch(this).apply {
+                    isChecked = prefs.getBoolean(typeKey, typeKey != "notif_cat_other")
+                    setOnCheckedChangeListener { enabled ->
+                        prefs.edit().putBoolean(typeKey, enabled).apply()
+                        broadcastUpdate()
+                    }
+                }
+                typeRow.addView(typeCol)
+                typeRow.addView(typeSwitch)
+                typesCard.addView(typeRow)
+            }
+            mainLayout.addView(typesCard)
 
             mainLayout.addView(createSectionHeader("SCREEN COMPATIBILITY & BATTERY GUARD"))
             val guardCard = createIosCard()
