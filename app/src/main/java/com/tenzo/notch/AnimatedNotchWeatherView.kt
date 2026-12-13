@@ -203,6 +203,15 @@ class AnimatedNotchWeatherView(
     private val frostScale = 0.18f
     private val frostMaxAlpha = 200f
     private var frostBitmap: Bitmap? = null
+    private val cloudSpriteCache = HashMap<Int, Bitmap>()
+    private val cloudDrawPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val cloudDstRect = RectF()
+    private val starTints = intArrayOf(
+        Color.rgb(200, 220, 255),
+        Color.rgb(255, 244, 225),
+        Color.WHITE,
+        Color.rgb(190, 210, 255)
+    )
 
     init {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -997,7 +1006,7 @@ class AnimatedNotchWeatherView(
         val rightLabel = when {
             callState == TelephonyManager.CALL_STATE_OFFHOOK -> "CALL"
             mediaPillEnabled && mediaState.active && mediaState.isPlaying -> "♫"
-            batteryInfo.isCharging -> "⚡${batteryInfo.percentage}%"
+            batteryInfo.isCharging -> "⚡"
             else -> "${snapshot.humidity}%"
         }
         canvas.drawText(rightLabel, rightSplitRect.centerX(), rightSplitRect.centerY() - (fm.ascent + fm.descent) / 2f, primaryTextPaint)
@@ -1243,8 +1252,20 @@ class AnimatedNotchWeatherView(
         canvas.drawCircle(cx, cy, sunR * 2.2f * pulse * blurSpread, particlePaint)
         particlePaint.shader = null
 
-        particlePaint.color = Color.argb(coreAlpha, 255, 214, 10)
+        particlePaint.shader = RadialGradient(
+            cx,
+            cy,
+            sunR,
+            intArrayOf(
+                Color.argb(coreAlpha, 255, 252, 236),
+                Color.argb(coreAlpha, 255, 214, 10),
+                Color.argb((coreAlpha * 0.8f).toInt(), 255, 165, 0)
+            ),
+            floatArrayOf(0f, 0.6f, 1f),
+            Shader.TileMode.CLAMP
+        )
         canvas.drawCircle(cx, cy, sunR, particlePaint)
+        particlePaint.shader = null
     }
 
     private fun drawTwinklingStars(canvas: Canvas, w: Float, h: Float) {
@@ -1253,8 +1274,16 @@ class AnimatedNotchWeatherView(
             val sx = ((i * 73 + 19) % 100) / 100f * w
             val sy = ((i * 41 + 11) % 100) / 100f * h
             val twinkle = (0.35f + 0.65f * abs(sin(phase * 1.4f + i))).coerceIn(0.2f, 1.0f)
-            val starRadius = (if (i % 3 == 0) 2.2f else 1.4f) * (1f + expandProgress * 0.75f)
-            particlePaint.color = Color.argb((twinkle * 225f * blurFade).toInt().coerceIn(0, 255), 235, 244, 255)
+            val bright = i % 3 == 0
+            val starRadius = (if (bright) 2.2f else 1.4f) * (1f + expandProgress * 0.75f)
+            val tint = starTints[i % starTints.size]
+            val starAlpha = (twinkle * 225f * blurFade).toInt().coerceIn(0, 255)
+            if (bright) {
+                // Soft glow around the brighter stars.
+                particlePaint.color = Color.argb((starAlpha * 0.22f).toInt(), Color.red(tint), Color.green(tint), Color.blue(tint))
+                canvas.drawCircle(sx, sy, starRadius * 3.2f, particlePaint)
+            }
+            particlePaint.color = Color.argb(starAlpha, Color.red(tint), Color.green(tint), Color.blue(tint))
             canvas.drawCircle(sx, sy, starRadius, particlePaint)
         }
     }
@@ -1263,81 +1292,188 @@ class AnimatedNotchWeatherView(
         val age = snapshot.lunarAgeDays
         val frac = (age / 29.530588853).toFloat().coerceIn(0f, 1f)
         val blurSpread = 1.0f + expandProgress * 0.65f
-        val moonAlpha = (255f * (1f - expandProgress * 0.42f)).toInt().coerceIn(90, 255)
+        val fade = 1f - expandProgress * 0.42f
 
+        // Cool halo around the moon.
         particlePaint.shader = RadialGradient(
             cx,
             cy,
-            radius * 2.1f * blurSpread,
+            radius * 2.4f * blurSpread,
             intArrayOf(
-                Color.argb(95, 215, 232, 255),
-                Color.argb(35, 180, 210, 255),
+                Color.argb((110 * fade).toInt(), 205, 222, 255),
+                Color.argb((40 * fade).toInt(), 170, 200, 255),
                 Color.TRANSPARENT
             ),
-            floatArrayOf(0f, 0.55f, 1f),
+            floatArrayOf(0f, 0.5f, 1f),
             Shader.TileMode.CLAMP
         )
-        canvas.drawCircle(cx, cy, radius * 2.1f * blurSpread, particlePaint)
+        canvas.drawCircle(cx, cy, radius * 2.4f * blurSpread, particlePaint)
         particlePaint.shader = null
 
         val moonSave = canvas.save()
         val moonClip = Path().apply { addCircle(cx, cy, radius, Path.Direction.CW) }
         canvas.clipPath(moonClip)
 
-        particlePaint.color = Color.argb(moonAlpha, 245, 247, 250)
+        // Lit surface: brightest toward the upper left, cooler grey toward the edge.
+        particlePaint.shader = RadialGradient(
+            cx - radius * 0.35f,
+            cy - radius * 0.35f,
+            radius * 1.9f,
+            intArrayOf(
+                Color.argb((255 * fade).toInt(), 252, 252, 255),
+                Color.argb((255 * fade).toInt(), 222, 228, 238),
+                Color.argb((255 * fade).toInt(), 150, 160, 178)
+            ),
+            floatArrayOf(0f, 0.6f, 1f),
+            Shader.TileMode.CLAMP
+        )
         canvas.drawCircle(cx, cy, radius, particlePaint)
+        particlePaint.shader = null
 
-        particlePaint.color = Color.argb((34f * (1f - expandProgress * 0.4f)).toInt().coerceIn(0, 255), 145, 158, 178)
-        canvas.drawCircle(cx - radius * 0.28f, cy - radius * 0.18f, radius * 0.22f, particlePaint)
-        canvas.drawCircle(cx + radius * 0.22f, cy + radius * 0.24f, radius * 0.16f, particlePaint)
+        // Dark maria (seas) as soft blobs.
+        val maria = arrayOf(
+            floatArrayOf(-0.30f, -0.20f, 0.30f),
+            floatArrayOf(0.18f, -0.04f, 0.24f),
+            floatArrayOf(-0.10f, 0.30f, 0.20f),
+            floatArrayOf(0.30f, 0.26f, 0.14f)
+        )
+        for (m in maria) {
+            val mx = cx + m[0] * radius
+            val my = cy + m[1] * radius
+            val mr = m[2] * radius
+            particlePaint.shader = RadialGradient(
+                mx,
+                my,
+                mr,
+                intArrayOf(Color.argb((70 * fade).toInt(), 120, 132, 152), Color.TRANSPARENT),
+                floatArrayOf(0f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(mx, my, mr, particlePaint)
+        }
+        particlePaint.shader = null
 
+        // Craters: a dark bowl with a light rim on its lower right edge.
+        val craters = arrayOf(
+            floatArrayOf(-0.46f, 0.10f, 0.10f),
+            floatArrayOf(0.44f, -0.42f, 0.09f),
+            floatArrayOf(0.22f, 0.48f, 0.07f),
+            floatArrayOf(-0.20f, 0.56f, 0.06f)
+        )
+        for (k in craters) {
+            val kx = cx + k[0] * radius
+            val ky = cy + k[1] * radius
+            val kr = k[2] * radius
+            particlePaint.color = Color.argb((46 * fade).toInt(), 255, 255, 255)
+            canvas.drawCircle(kx + kr * 0.22f, ky + kr * 0.22f, kr, particlePaint)
+            particlePaint.color = Color.argb((58 * fade).toInt(), 110, 120, 140)
+            canvas.drawCircle(kx, ky, kr, particlePaint)
+        }
+
+        // Shadow that forms the phase, with a soft edge along the terminator.
         val shadowShift = if (frac <= 0.5f) {
             -radius * 2.0f * (frac / 0.5f)
         } else {
             radius * 2.0f * ((1.0f - frac) / 0.5f)
         }
-        particlePaint.color = Color.argb(235, 8, 14, 28)
-        canvas.drawCircle(cx + shadowShift, cy, radius * 1.03f, particlePaint)
+        particlePaint.shader = RadialGradient(
+            cx + shadowShift,
+            cy,
+            radius * 1.08f,
+            intArrayOf(
+                Color.argb(238, 8, 14, 28),
+                Color.argb(232, 8, 14, 28),
+                Color.argb(0, 8, 14, 28)
+            ),
+            floatArrayOf(0f, 0.86f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(cx + shadowShift, cy, radius * 1.08f, particlePaint)
+        particlePaint.shader = null
 
         canvas.restoreToCount(moonSave)
     }
 
-    private fun drawMovingClouds(canvas: Canvas, w: Float, h: Float, color: Int) {
-        val alphaFactor = 1f - expandProgress * 0.28f
-        particlePaint.color = Color.argb(
-            (Color.alpha(color) * alphaFactor).toInt().coerceIn(0, 255),
-            Color.red(color),
-            Color.green(color),
-            Color.blue(color)
+    private fun cloudSprite(color: Int): Bitmap {
+        cloudSpriteCache[color]?.let { return it }
+        val size = 128
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val spriteCanvas = Canvas(bitmap)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val baseAlpha = Color.alpha(color)
+        val r = Color.red(color)
+        val g = Color.green(color)
+        val b = Color.blue(color)
+        // Puffs as (x, y, radius) fractions of the sprite.
+        val puffs = arrayOf(
+            floatArrayOf(0.50f, 0.50f, 0.28f),
+            floatArrayOf(0.28f, 0.60f, 0.20f),
+            floatArrayOf(0.72f, 0.60f, 0.20f),
+            floatArrayOf(0.40f, 0.42f, 0.22f),
+            floatArrayOf(0.62f, 0.40f, 0.19f)
         )
+        for (puff in puffs) {
+            val px = puff[0] * size
+            val py = puff[1] * size
+            val pr = puff[2] * size
+            paint.shader = RadialGradient(
+                px,
+                py,
+                pr,
+                intArrayOf(
+                    Color.argb(baseAlpha, r, g, b),
+                    Color.argb((baseAlpha * 0.6f).toInt(), r, g, b),
+                    Color.argb(0, r, g, b)
+                ),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            spriteCanvas.drawCircle(px, py, pr, paint)
+        }
+        cloudSpriteCache[color] = bitmap
+        return bitmap
+    }
+
+    private fun drawMovingClouds(canvas: Canvas, w: Float, h: Float, color: Int) {
+        val sprite = cloudSprite(color)
+        cloudDrawPaint.alpha = (255f * (1f - expandProgress * 0.28f)).toInt().coerceIn(0, 255)
         for (c in clouds) {
             val cx = c.x * w
             val cy = c.yRatio * h
             val r = min(w, h) * 0.20f * c.scale
-            canvas.drawCircle(cx, cy, r, particlePaint)
-            canvas.drawCircle(cx - r * 0.72f, cy + r * 0.18f, r * 0.75f, particlePaint)
-            canvas.drawCircle(cx + r * 0.78f, cy + r * 0.16f, r * 0.80f, particlePaint)
+            cloudDstRect.set(cx - r * 1.45f, cy - r * 1.05f, cx + r * 1.45f, cy + r * 0.95f)
+            canvas.drawBitmap(sprite, null, cloudDstRect, cloudDrawPaint)
         }
     }
 
     private fun drawRainStreaks(canvas: Canvas, w: Float, h: Float, heavy: Boolean) {
         particlePaint.strokeCap = Paint.Cap.ROUND
-        particlePaint.strokeWidth = if (heavy) 2.3f else 1.5f
         val count = if (heavy) particles.size else 18
+        val baseLen = if (heavy) 12f else 7f
+        val baseAlpha = if (heavy) 150f else 110f
         for (i in 0 until count) {
             val p = particles[i]
             val sx = p.x * w
             val sy = p.y * h
-            val len = if (heavy) 15f else 8f
-            particlePaint.color = Color.argb(if (heavy) 210 else 155, 130, 202, 255)
-            canvas.drawLine(sx, sy, sx + 2.5f, sy + len, particlePaint)
+            // Nearer drops (bigger size) are longer, thicker and brighter.
+            val depth = (p.size / 4.4f).coerceIn(0.35f, 1f)
+            val len = baseLen + depth * baseLen
+            particlePaint.strokeWidth = (if (heavy) 1.4f else 1.0f) + depth * 0.9f
+            particlePaint.color = Color.argb((baseAlpha * depth + 40f).toInt().coerceIn(0, 255), 150, 210, 255)
+            canvas.drawLine(sx, sy, sx + len * 0.18f, sy + len, particlePaint)
         }
     }
 
     private fun drawSnowflakes(canvas: Canvas, w: Float, h: Float) {
         for (p in particles) {
+            val x = p.x * w
+            val y = p.y * h
+            val r = p.size * 1.25f
+            // Soft glow around each flake, then the bright core.
+            particlePaint.color = Color.argb(p.alpha / 4, 225, 240, 255)
+            canvas.drawCircle(x, y, r * 2.1f, particlePaint)
             particlePaint.color = Color.argb(p.alpha, 255, 255, 255)
-            canvas.drawCircle(p.x * w, p.y * h, p.size * 1.25f, particlePaint)
+            canvas.drawCircle(x, y, r, particlePaint)
         }
     }
 
@@ -1456,8 +1592,8 @@ class AnimatedNotchWeatherView(
             val topAlert = snapshot.alerts.firstOrNull()
             val badgeText = when {
                 topAlert != null -> topAlert.code
-                batteryInfo.isCharging -> "⚡${batteryInfo.percentage}%"
-                batteryInfo.percentage <= 20 -> "${batteryInfo.percentage}%"
+                batteryInfo.isCharging -> "⚡"
+                batteryInfo.percentage <= 20 -> "LOW"
                 else -> "${snapshot.humidity}%"
             }
             secondaryTextPaint.textSize = (10.5f * d).coerceIn(9.5f, h * 0.30f)
@@ -1566,7 +1702,7 @@ class AnimatedNotchWeatherView(
         canvas.drawRoundRect(batRect, 11f * d, 11f * d, badgePaint)
         primaryTextPaint.textSize = 10f * d
         primaryTextPaint.textAlign = Paint.Align.CENTER
-        val batText = if (batteryInfo.isCharging) "⚡${batteryInfo.percentage}%" else "${batteryInfo.percentage}%"
+        val batText = if (batteryInfo.isCharging) "⚡" else ""
         canvas.drawText(batText, batRect.centerX(), batRect.centerY() + 3.5f * d, primaryTextPaint)
 
         val showSportsTab = sports.isEnabled()
