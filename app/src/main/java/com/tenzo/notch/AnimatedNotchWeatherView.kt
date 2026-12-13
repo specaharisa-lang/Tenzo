@@ -833,9 +833,9 @@ class AnimatedNotchWeatherView(
           }
 
           if (refreshBtnRect.contains(tx, ty)) {
-            statusNote = "Refreshing..."
+            statusNote = "Syncing current location..."
             invalidate()
-            if (quickPlaces.isEmpty()) rebuildQuickPlacesList()
+            rebuildQuickPlacesList()
             selectQuickPlace(0)
             return true
           }
