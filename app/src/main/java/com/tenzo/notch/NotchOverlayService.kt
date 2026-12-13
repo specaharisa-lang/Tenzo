@@ -275,7 +275,7 @@ class NotchOverlayService : Service() {
                         val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
                         if (prefs.getBoolean("smart_peek_enabled", true)) {
                             val pkg = intent.getStringExtra("pkg") ?: ""
-                            if (isPackageAllowedForPeek(pkg, prefs.getString("peek_allowed_apps", "") ?: "")) {
+                            if (isPackageAllowedForPeek(pkg, "")) {
                                 val appLabel = intent.getStringExtra("app_label") ?: "Alert"
                                 val title = intent.getStringExtra("title") ?: ""
                                 val text = scrubBatteryPercent(intent.getStringExtra("text") ?: "", title)
@@ -801,17 +801,9 @@ class NotchOverlayService : Service() {
         return Pair(rawAge, phaseLabel)
     }
 
-    private fun isHighLandslideTerrain(locationLabel: String, lat: Double, lon: Double): Boolean {
-        val lower = locationLabel.lowercase(Locale.US)
-        val highlandKeywords = listOf(
-            "murree", "nathia", "gali", "muzaffarabad", "pir chanasi", "neelum",
-            "swat", "kalam", "malam jabba", "chitral", "dir", "kohistan", "shangla",
-            "buner", "mansehra", "abbottabad", "balakot", "naran", "kaghan", "gilgit",
-            "hunza", "skardu", "ghizer", "bagh", "rawalakot", "kashmir", "himalaya",
-            "karakoram", "hindu kush", "margalla", "quetta", "ziarat"
-        )
-        if (highlandKeywords.any { lower.contains(it) }) return true
-        return lat in 33.2..37.2 && lon in 71.0..77.8
+    // Hilly and mountain ground anywhere in the world: about 700 m above sea level or higher.
+    private fun isHighLandslideTerrain(elevationM: Double): Boolean {
+        return elevationM >= 700.0
     }
 
     private fun buildWeatherAlerts(
@@ -826,10 +818,11 @@ class NotchOverlayService : Service() {
         precipChance: Int,
         precipSumMm: Double,
         aqiUs: Int,
-        code: Int
+        code: Int,
+        elevationM: Double
     ): List<WeatherAlertItem> {
         val list = ArrayList<WeatherAlertItem>()
-        val isMountainZone = isHighLandslideTerrain(locationLabel, lat, lon)
+        val isMountainZone = isHighLandslideTerrain(elevationM)
 
         if (code in listOf(95, 96, 99)) {
             list.add(
@@ -1208,7 +1201,8 @@ class NotchOverlayService : Service() {
                     precipChance = precipChance,
                     precipSumMm = precipSumMm,
                     aqiUs = aqiUs,
-                    code = code
+                    code = code,
+                    elevationM = root.optDouble("elevation", 0.0)
                 )
 
                 val syncedCondition = mapWmoCode(
