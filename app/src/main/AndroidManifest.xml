@@ -14,8 +14,8 @@
 
     <application
         android:allowBackup="true"
-        android:icon="@android:drawable/ic_menu_compass"
-        android:label="Tenzo"
+        android:icon="@mipmap/ic_launcher"
+        android:label="LumaDynamicNotch"
         android:roundIcon="@android:drawable/ic_menu_compass"
         android:supportsRtl="true"
         android:theme="@style/Theme.AppCompat.NoActionBar">
@@ -38,7 +38,7 @@
 
         <service
             android:name=".NotchNotificationListenerService"
-            android:label="Tenzo Notification Peek"
+            android:label="LumaDynamicNotch Notification Peek"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
             android:exported="true">
             <intent-filter>
