@@ -695,6 +695,16 @@ class AnimatedNotchWeatherView(
     }
 
     @SuppressLint("ClickableViewAccessibility")
+    private fun dismissActivePeek() {
+        activePeek = null
+        if (peekAutoExpanded && isExpanded) {
+            peekAutoExpanded = false
+            setExpandedState(false)
+        } else {
+            invalidate()
+        }
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val tx = event.x
         val ty = event.y
@@ -713,6 +723,14 @@ class AnimatedNotchWeatherView(
             }
             MotionEvent.ACTION_UP -> {
                 val dx = tx - touchStartX
+                val swipedPeek = activePeek
+                if (swipedPeek != null && System.currentTimeMillis() < swipedPeek.expiresAtMs &&
+                    abs(dx) > 40f && abs(dx) > abs(ty - touchStartY)
+                ) {
+                    // A left or right swipe on a popup dismisses it at once.
+                    dismissActivePeek()
+                    return true
+                }
                 if (!isExpanded && isSportsVisible() && abs(dx) > 40f && abs(dx) > abs(ty - touchStartY)) {
                     compactPage = if (compactPage == 0) 1 else 0
                     invalidate()
