@@ -1538,6 +1538,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         refreshBatteryStatus()
+        autoSetupForThisPhone()
         updateCutoutStatus()
         window.decorView.post {
             val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
@@ -1605,6 +1606,41 @@ class MainActivity : AppCompatActivity() {
             }
         } catch (ignored: Exception) {
         }
+    }
+
+    // Preset for this phone, chosen by its brand and model.
+    private fun presetIndexForPhone(): Int {
+        val brand = Build.MANUFACTURER.lowercase(Locale.US)
+        val model = Build.MODEL.uppercase(Locale.US)
+        return when {
+            brand.contains("samsung") && (model.startsWith("SM-S92") || model.startsWith("SM-S93")) -> 1
+            brand.contains("samsung") && (model.startsWith("SM-S90") || model.startsWith("SM-S91") || model.startsWith("SM-G99")) -> 0
+            brand.contains("google") && model.startsWith("PIXEL") -> 2
+            else -> 3
+        }
+    }
+
+    private fun presetConfig(index: Int): IntArray = when (index) {
+        0 -> intArrayOf(225, 44, 8, 0)
+        1 -> intArrayOf(212, 42, 9, 0)
+        2 -> intArrayOf(216, 44, 11, 0)
+        else -> intArrayOf(230, 44, 9, 0)
+    }
+
+    // The first time the app runs on a phone (or on a different phone), this phone's preset is applied.
+    // The camera check that runs after it refines the position when the phone reports a cutout.
+    private fun autoSetupForThisPhone() {
+        val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+        val deviceKey = Build.MANUFACTURER + "|" + Build.MODEL
+        if (prefs.getString("device_key_applied", "") == deviceKey) return
+        val index = presetIndexForPhone()
+        val cfg = presetConfig(index)
+        applyCalibration(prefs, index, cfg[0], cfg[1], cfg[2], cfg[3])
+        if (presetButtons.isNotEmpty()) updateChipSelection(presetButtons, index)
+        prefs.edit()
+            .putString("device_key_applied", deviceKey)
+            .putBoolean("camera_detected", false)
+            .apply()
     }
 
     private fun applyCalibration(
