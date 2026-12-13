@@ -111,7 +111,7 @@ object SportsStore {
 
     fun summary(prefs: SharedPreferences): String {
         val list = followed(prefs)
-        if (list.isEmpty()) return "Koi club ya nation chuni nahi gayi"
+        if (list.isEmpty()) return "No club or nation selected"
         return "Following: " + list.joinToString(", ") { it.name }
     }
 }
@@ -397,7 +397,7 @@ class SportsLive(
     }
 
     private fun emptyText(): String {
-        return if (followedIds.isEmpty()) "TEAM CHUNEIN" else "KOI LIVE MATCH NAHI"
+        return if (followedIds.isEmpty()) "CHOOSE A TEAM" else "NO LIVE MATCH"
     }
 
     private fun logoFor(url: String): Bitmap? {
@@ -500,7 +500,7 @@ class SportsLive(
     fun drawScorecard(canvas: Canvas, rect: RectF) {
         val m = pickMatch(System.currentTimeMillis())
         if (m == null) {
-            drawScriptText(canvas, emptyText(), rect.centerX(), rect.centerY(), (rect.height() * 0.24f).coerceAtLeast(14f), Color.parseColor("#E5E5EA"))
+            drawScriptText(canvas, emptyText(), rect.centerX(), rect.centerY(), (rect.height() * 0.24f).coerceAtLeast(14f), Color.argb(150, 229, 229, 234))
             return
         }
         drawScoreBlocks(canvas, m, rect)
@@ -603,7 +603,7 @@ class SportsLive(
         val h = rect.height()
         val m = pickMatch(System.currentTimeMillis())
         if (m == null) {
-            val text = if (isEnabled()) emptyText() else "SPORTS MODE BAND HAI"
+            val text = if (isEnabled()) emptyText() else "SPORTS MODE IS OFF"
             drawCenteredText(canvas, text, rect.centerX(), rect.centerY(), (h * 0.16f).coerceAtLeast(16f), Color.WHITE)
             return
         }
