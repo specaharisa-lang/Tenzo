@@ -173,13 +173,30 @@ class NotchOverlayService : Service() {
     private var lastBatteryPct: Int = -1
     private var lastChargingState: Boolean = false
     private var chargeSessionCounter: Long = 0L
-    private var lastPlugPopupAtMs: Long = 0L
+    private var chargeExpandShownForCurrentPlug: Boolean = false
 
     @Suppress("DEPRECATION")
     private val legacyPhoneListener = object : PhoneStateListener() {
         override fun onCallStateChanged(state: Int, phoneNumber: String?) {
             handleCallStateChange(state)
         }
+    }
+
+    private fun triggerSinglePlugExpandIfNeeded(pct: Int) {
+        if (chargeExpandShownForCurrentPlug) return
+        chargeExpandShownForCurrentPlug = true
+        chargeSessionCounter++
+        val now = System.currentTimeMillis()
+        overlayView?.showPeekAlertOnce(
+            PeekAlert(
+                packageName = packageName,
+                appLabel = "Battery",
+                title = "Charging Connected",
+                text = "Battery $pct%",
+                signature = "charge_plug_session|$chargeSessionCounter",
+                expiresAtMs = now + 4500L
+            )
+        )
     }
 
     private val receiver = object : BroadcastReceiver() {
@@ -198,12 +215,21 @@ class NotchOverlayService : Service() {
                         val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
                         val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || plugged != 0
 
+                        val transitionedToCharging = charging && !lastChargingState
+                        if (!charging && lastChargingState) {
+                            chargeExpandShownForCurrentPlug = false
+                        }
+
                         if (pct != lastBatteryPct || charging != lastChargingState) {
                             lastBatteryPct = pct
                             lastChargingState = charging
                             overlayView?.applyBatteryTelemetry(
                                 BatteryTelemetry(percentage = pct, isCharging = charging)
                             )
+                        }
+
+                        if (transitionedToCharging) {
+                            triggerSinglePlugExpandIfNeeded(pct)
                         }
                     }
                     Intent.ACTION_POWER_CONNECTED -> {
@@ -212,25 +238,12 @@ class NotchOverlayService : Service() {
                         overlayView?.applyBatteryTelemetry(
                             BatteryTelemetry(percentage = currentPct, isCharging = true)
                         )
-                        val now = System.currentTimeMillis()
-                        if (now - lastPlugPopupAtMs > 4000L) {
-                            lastPlugPopupAtMs = now
-                            chargeSessionCounter++
-                            overlayView?.showPeekAlertOnce(
-                                PeekAlert(
-                                    packageName = packageName,
-                                    appLabel = "Battery",
-                                    title = "Charging Connected",
-                                    text = "Battery $currentPct%",
-                                    signature = "charge_connect|$chargeSessionCounter",
-                                    expiresAtMs = now + 4500L
-                                )
-                            )
-                        }
+                        triggerSinglePlugExpandIfNeeded(currentPct)
                     }
                     Intent.ACTION_POWER_DISCONNECTED -> {
                         val currentPct = if (lastBatteryPct >= 0) lastBatteryPct else 0
                         lastChargingState = false
+                        chargeExpandShownForCurrentPlug = false
                         overlayView?.applyBatteryTelemetry(
                             BatteryTelemetry(percentage = currentPct, isCharging = false)
                         )
@@ -359,6 +372,7 @@ class NotchOverlayService : Service() {
                 val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || plugged != 0
                 lastBatteryPct = pct
                 lastChargingState = charging
+                chargeExpandShownForCurrentPlug = charging
                 view.applyBatteryTelemetry(BatteryTelemetry(percentage = pct, isCharging = charging))
             }
 
@@ -601,7 +615,7 @@ class NotchOverlayService : Service() {
             }
             val notification: Notification = NotificationCompat.Builder(this, channelId)
                 .setContentTitle("Tenzo OS • Pro Weather Island")
-                .setContentText("14-Day, Nowcast, Radar, Pressure/Dew/Vis/Gusts & Single-Expand Peek")
+                .setContentText("Single-Plug Charge Peek & Soft Expanded Blur")
                 .setSmallIcon(android.R.drawable.ic_menu_compass)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setOngoing(true)
