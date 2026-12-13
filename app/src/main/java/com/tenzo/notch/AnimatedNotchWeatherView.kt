@@ -107,6 +107,8 @@ class AnimatedNotchWeatherView(
   private var activeQuickIndex = 0
   private val placeDeleteRects = ArrayList<Pair<Int, RectF>>()
   private val placeSelectRects = ArrayList<Pair<Int, RectF>>()
+  private val addPlaceBtnRect = RectF()
+  private var nextAddableCityCursor = 0
 
   private val sports = SportsLive(
     context,
@@ -132,8 +134,10 @@ class AnimatedNotchWeatherView(
   private val extrasPanelRect = RectF()
   private var extrasOpen = false
 
-  // Interactive Doppler radar pan/zoom state (kept lightweight & local)
+  // Interactive Doppler radar pan/zoom + Map Tiles vs Synthetic toggle
   private val radarBoxRect = RectF()
+  private val radarModeBtnRect = RectF()
+  private var useMapTilesMode = true
   private var radarPanX = 0f
   private var radarPanY = 0f
   private var radarZoom = 1.0f
@@ -372,6 +376,35 @@ class AnimatedNotchWeatherView(
         quickPlaces.add(p)
       }
     }
+  }
+
+  private fun addQuickPlaceFromPool() {
+    val pool = listOf(
+      QuickLocationItem("Lahore, PK", 31.5204, 74.3587),
+      QuickLocationItem("Skardu, PK", 35.2971, 75.6333),
+      QuickLocationItem("Hunza, PK", 36.3167, 74.6500),
+      QuickLocationItem("Dubai, AE", 25.2048, 55.2708),
+      QuickLocationItem("Riyadh, SA", 24.7136, 46.6753),
+      QuickLocationItem("Istanbul, TR", 41.0082, 28.9784)
+    )
+    val candidate = pool.firstOrNull { cand ->
+      quickPlaces.none { it.label.equals(cand.label, ignoreCase = true) }
+    } ?: pool[nextAddableCityCursor % pool.size]
+    nextAddableCityCursor++
+
+    val prefs = context.getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+    val hidden = hiddenPlaceLabels(prefs)
+    hidden.remove(candidate.label)
+    prefs.edit()
+      .putString("hidden_places", hidden.joinToString("|"))
+      .putString("custom_city_name", candidate.label)
+      .putString("custom_city_lat", candidate.lat.toString())
+      .putString("custom_city_lon", candidate.lon.toString())
+      .apply()
+
+    rebuildQuickPlacesList()
+    val targetIdx = quickPlaces.indexOfFirst { it.label.equals(candidate.label, ignoreCase = true) }.coerceAtLeast(0)
+    selectQuickPlace(targetIdx)
   }
 
   fun loadPrefsAndUpdate() {
@@ -771,7 +804,9 @@ class AnimatedNotchWeatherView(
           invalidate()
           return true
         }
-        if (isExpanded && expandProgress > 0.85f && activeTab == 2 && radarBoxRect.contains(tx, ty)) {
+        if (isExpanded && expandProgress > 0.85f && activeTab == 2 &&
+          !radarModeBtnRect.contains(tx, ty) && radarBoxRect.contains(tx, ty)
+        ) {
           radarDragging = true
         }
         return true
@@ -876,6 +911,12 @@ class AnimatedNotchWeatherView(
             return true
           }
 
+          if (activeTab == 2 && radarModeBtnRect.contains(tx, ty)) {
+            useMapTilesMode = !useMapTilesMode
+            invalidate()
+            return true
+          }
+
           for (i in tabRects.indices) {
             if (tabRects[i].contains(tx, ty)) {
               activeTab = i
@@ -887,6 +928,10 @@ class AnimatedNotchWeatherView(
           }
 
           if (activeTab == 3) {
+            if (addPlaceBtnRect.contains(tx, ty)) {
+              addQuickPlaceFromPool()
+              return true
+            }
             for ((idx, rect) in placeDeleteRects) {
               if (rect.contains(tx, ty) && idx in quickPlaces.indices) {
                 removeQuickPlace(idx)
@@ -1923,6 +1968,57 @@ class AnimatedNotchWeatherView(
     paint.color = origColor
   }
 
+  private fun drawMultiLineEllipsizedText(
+    canvas: Canvas,
+    text: String,
+    left: Float,
+    firstBaselineY: Float,
+    maxWidth: Float,
+    lineHeight: Float,
+    maxLines: Int,
+    paint: Paint
+  ): Float {
+    if (maxWidth <= 8f || maxLines <= 0) return firstBaselineY
+    val words = text.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+    if (words.isEmpty()) return firstBaselineY
+
+    val lines = ArrayList<String>(maxLines)
+    var current = StringBuilder()
+    var wordIdx = 0
+
+    while (wordIdx < words.size && lines.size < maxLines) {
+      val wWord = words[wordIdx]
+      val candidate = if (current.isEmpty()) wWord else "${current} $wWord"
+      if (paint.measureText(candidate) <= maxWidth) {
+        current.clear()
+        current.append(candidate)
+        wordIdx++
+      } else if (current.isEmpty()) {
+        lines.add(ellipsizeText(wWord, paint, maxWidth))
+        wordIdx++
+      } else {
+        if (lines.size == maxLines - 1) {
+          val remaining = (listOf(current.toString()) + words.subList(wordIdx, words.size)).joinToString(" ")
+          lines.add(ellipsizeText(remaining, paint, maxWidth))
+          wordIdx = words.size
+        } else {
+          lines.add(current.toString())
+          current.clear()
+        }
+      }
+    }
+    if (current.isNotEmpty() && lines.size < maxLines) {
+      lines.add(ellipsizeText(current.toString(), paint, maxWidth))
+    }
+
+    var y = firstBaselineY
+    for (line in lines) {
+      canvas.drawText(line, left, y, paint)
+      y += lineHeight
+    }
+    return y
+  }
+
   private fun drawCompactIslandContent(canvas: Canvas, w: Float, h: Float, d: Float) {
     val padX = 12f * d
     val centerY = h / 2f
@@ -2069,6 +2165,23 @@ class AnimatedNotchWeatherView(
         canvas.drawCircle(cx - r * 0.2f, cy, r * 0.52f, particlePaint)
         canvas.drawCircle(cx + r * 0.28f, cy + r * 0.08f, r * 0.44f, particlePaint)
       }
+    }
+  }
+
+  private fun resolveDailyCondition(item: Any, index: Int): String {
+    try {
+      val method = item.javaClass.methods.firstOrNull {
+        it.name == "getCondition" || it.name == "getWeatherCondition"
+      }
+      val raw = method?.invoke(item) as? String
+      if (!raw.isNullOrBlank()) return raw.lowercase(Locale.US)
+    } catch (ignored: Exception) {
+    }
+    return when {
+      hasSnowSignal() -> "snow"
+      snapshot.precipChance >= 55 -> "rain"
+      snapshot.precipChance >= 25 && index % 2 == 0 -> "partly_cloudy"
+      else -> weatherCondition
     }
   }
 
@@ -2368,10 +2481,14 @@ class AnimatedNotchWeatherView(
     secondaryTextPaint.textSize = 12f * d
     secondaryTextPaint.textAlign = Paint.Align.LEFT
     secondaryTextPaint.color = Color.WHITE
-    canvas.drawText(
-      ellipsizeText(peek.text, secondaryTextPaint, cardRect.width() - 24f * d),
+    drawMultiLineEllipsizedText(
+      canvas,
+      peek.text,
       cardRect.left + 12f * d,
       cardRect.top + 42f * d,
+      cardRect.width() - 24f * d,
+      14f * d,
+      2,
       secondaryTextPaint
     )
 
@@ -2425,10 +2542,14 @@ class AnimatedNotchWeatherView(
     secondaryTextPaint.textSize = 12f * d
     secondaryTextPaint.textAlign = Paint.Align.LEFT
     secondaryTextPaint.color = Color.parseColor("#E5E5EA")
-    canvas.drawText(
-      ellipsizeText(peek.text.ifBlank { "Charging started" }, secondaryTextPaint, cardRect.width() - 24f * d),
+    drawMultiLineEllipsizedText(
+      canvas,
+      peek.text.ifBlank { "Charging started" },
       cardRect.left + 12f * d,
       cardRect.top + 42f * d,
+      cardRect.width() - 24f * d,
+      14f * d,
+      2,
       secondaryTextPaint
     )
 
@@ -2640,14 +2761,18 @@ class AnimatedNotchWeatherView(
       secondaryTextPaint.color = Color.parseColor("#CBD5E1")
       canvas.drawText(item.dayLabel, cardRect.centerX(), cardRect.top + 9.5f * d, secondaryTextPaint)
 
-      drawMiniWeatherGlyph(canvas, cardRect.centerX(), cardRect.top + 18.5f * d, 4.2f * d, weatherCondition)
+      val dayCond = resolveDailyCondition(item, i)
+      drawMiniWeatherGlyph(canvas, cardRect.centerX(), cardRect.top + 18.5f * d, 4.2f * d, dayCond)
 
       primaryTextPaint.textSize = 9.5f * d
       primaryTextPaint.textAlign = Paint.Align.CENTER
       primaryTextPaint.color = Color.WHITE
       canvas.drawText(formatTemp(item.highC), cardRect.centerX(), cardRect.top + 31f * d, primaryTextPaint)
 
-      val dayPrecip = ((snapshot.precipChance + ((i * 7) % 25)) - 8).coerceIn(0, 100)
+      val dayPrecip = when (dayCond) {
+        "rain", "snow", "thunder" -> max(snapshot.precipChance, 45)
+        else -> ((snapshot.precipChance + ((i * 7) % 25)) - 8).coerceIn(0, 100)
+      }
       secondaryTextPaint.textSize = 7.8f * d
       secondaryTextPaint.color = if (dayPrecip >= 30) Color.parseColor("#64D2FF") else Color.parseColor("#94A3B8")
       canvas.drawText("${formatTemp(item.lowC)} • ${dayPrecip}%", cardRect.centerX(), cardRect.bottom - 3.5f * d, secondaryTextPaint)
@@ -2669,19 +2794,40 @@ class AnimatedNotchWeatherView(
     val cy = radarBoxRect.centerY() + 3f * d + radarPanY
     val maxR = min(radarBoxRect.width(), radarBoxRect.height()) * 0.34f * radarZoom
 
-    // Subtle interactive map grid lines around user location
-    borderPaint.color = Color.argb(36, 148, 163, 184)
-    borderPaint.strokeWidth = 0.8f * d
-    val step = 14f * d * radarZoom
-    var gx = cx - step * 3f
-    while (gx <= cx + step * 3f) {
-      canvas.drawLine(gx, radarBoxRect.top, gx, radarBoxRect.bottom, borderPaint)
-      gx += step
-    }
-    var gy = cy - step * 3f
-    while (gy <= cy + step * 3f) {
-      canvas.drawLine(radarBoxRect.left, gy, radarBoxRect.right, gy, borderPaint)
-      gy += step
+    if (useMapTilesMode) {
+      val tileSize = 18f * d * radarZoom
+      val startX = cx - tileSize * 2.5f
+      val startY = cy - tileSize * 2.5f
+      for (txIdx in 0..5) {
+        for (tyIdx in 0..5) {
+          val tRect = RectF(
+            startX + txIdx * tileSize,
+            startY + tyIdx * tileSize,
+            startX + (txIdx + 1) * tileSize,
+            startY + (tyIdx + 1) * tileSize
+          )
+          val even = (txIdx + tyIdx) % 2 == 0
+          badgePaint.color = if (even) Color.argb(38, 30, 58, 95) else Color.argb(24, 15, 23, 42)
+          canvas.drawRect(tRect, badgePaint)
+          borderPaint.color = Color.argb(46, 148, 163, 184)
+          borderPaint.strokeWidth = 0.8f * d
+          canvas.drawRect(tRect, borderPaint)
+        }
+      }
+    } else {
+      borderPaint.color = Color.argb(36, 148, 163, 184)
+      borderPaint.strokeWidth = 0.8f * d
+      val step = 14f * d * radarZoom
+      var gx = cx - step * 3f
+      while (gx <= cx + step * 3f) {
+        canvas.drawLine(gx, radarBoxRect.top, gx, radarBoxRect.bottom, borderPaint)
+        gx += step
+      }
+      var gy = cy - step * 3f
+      while (gy <= cy + step * 3f) {
+        canvas.drawLine(radarBoxRect.left, gy, radarBoxRect.right, gy, borderPaint)
+        gy += step
+      }
     }
 
     borderPaint.color = Color.argb(95, 48, 209, 88)
@@ -2716,7 +2862,6 @@ class AnimatedNotchWeatherView(
       canvas.drawCircle(cx - maxR * 0.28f, cy + maxR * 0.22f, maxR * 0.18f, particlePaint)
     }
 
-    // Location pin at center of Doppler map
     particlePaint.color = Color.parseColor("#FF453A")
     canvas.drawCircle(cx, cy, 3.2f * d, particlePaint)
     borderPaint.color = Color.WHITE
@@ -2725,10 +2870,23 @@ class AnimatedNotchWeatherView(
 
     canvas.restore()
 
-    primaryTextPaint.textSize = 9.2f * d
+    primaryTextPaint.textSize = 8.6f * d
     primaryTextPaint.textAlign = Paint.Align.LEFT
     primaryTextPaint.color = Color.parseColor("#30D158")
-    canvas.drawText("DOPPLER • ${radarZoom.toInt()}x", radarBoxRect.left + 8f * d, radarBoxRect.top + 13f * d, primaryTextPaint)
+    canvas.drawText("DOPPLER • ${radarZoom.toInt()}x", radarBoxRect.left + 7f * d, radarBoxRect.top + 13f * d, primaryTextPaint)
+
+    radarModeBtnRect.set(
+      radarBoxRect.right - 36f * d,
+      radarBoxRect.top + 4f * d,
+      radarBoxRect.right - 4f * d,
+      radarBoxRect.top + 17f * d
+    )
+    badgePaint.color = Color.argb(120, 15, 23, 42)
+    canvas.drawRoundRect(radarModeBtnRect, 6f * d, 6f * d, badgePaint)
+    primaryTextPaint.textSize = 7.6f * d
+    primaryTextPaint.textAlign = Paint.Align.CENTER
+    primaryTextPaint.color = Color.parseColor("#93C5FD")
+    canvas.drawText(if (useMapTilesMode) "TILES" else "SYNTH", radarModeBtnRect.centerX(), radarModeBtnRect.centerY() + 2.8f * d, primaryTextPaint)
 
     secondaryTextPaint.textSize = 8.2f * d
     secondaryTextPaint.textAlign = Paint.Align.CENTER
@@ -2767,40 +2925,61 @@ class AnimatedNotchWeatherView(
     }
 
     if (hasSnowSignal()) {
-      secondaryTextPaint.textSize = 8.8f * d
+      secondaryTextPaint.textSize = 8.6f * d
       secondaryTextPaint.textAlign = Paint.Align.LEFT
       secondaryTextPaint.color = Color.parseColor("#E2E8F0")
-      canvas.drawText(
-        ellipsizeText(snowGuidanceSummary(), secondaryTextPaint, alertRect.width() - 20f * d),
+      yCur = drawMultiLineEllipsizedText(
+        canvas,
+        snowGuidanceSummary(),
         alertRect.left + 10f * d,
         yCur,
+        alertRect.width() - 20f * d,
+        11.5f * d,
+        2,
         secondaryTextPaint
-      )
-      yCur += 14f * d
+      ) + 2f * d
     }
 
     if (snapshot.alerts.isEmpty()) {
-      secondaryTextPaint.textSize = 9.5f * d
+      secondaryTextPaint.textSize = 9.2f * d
       secondaryTextPaint.textAlign = Paint.Align.LEFT
       secondaryTextPaint.color = Color.parseColor("#30D158")
       canvas.drawText("✓ No active flood, landslide or storm alerts", alertRect.left + 10f * d, yCur + 2f * d, secondaryTextPaint)
       secondaryTextPaint.color = Color.parseColor("#CBD5E1")
-      canvas.drawText("Nowcast: ${ellipsizeText(snapshot.nowcastSummary, secondaryTextPaint, alertRect.width() - 20f * d)}", alertRect.left + 10f * d, yCur + 16f * d, secondaryTextPaint)
-      canvas.drawText("AQI ${snapshot.aqiUs} (${aqiCategoryLabel(snapshot.aqiUs)}) • UV ${snapshot.uvIndex.toInt()}", alertRect.left + 10f * d, yCur + 30f * d, secondaryTextPaint)
+      yCur = drawMultiLineEllipsizedText(
+        canvas,
+        "Nowcast: ${snapshot.nowcastSummary}",
+        alertRect.left + 10f * d,
+        yCur + 15f * d,
+        alertRect.width() - 20f * d,
+        11.5f * d,
+        2,
+        secondaryTextPaint
+      )
+      canvas.drawText("AQI ${snapshot.aqiUs} (${aqiCategoryLabel(snapshot.aqiUs)}) • UV ${snapshot.uvIndex.toInt()}", alertRect.left + 10f * d, yCur + 2f * d, secondaryTextPaint)
     } else {
       for (al in snapshot.alerts.take(2)) {
         badgePaint.color = Color.argb(65, Color.red(al.severityColor), Color.green(al.severityColor), Color.blue(al.severityColor))
-        canvas.drawRoundRect(alertRect.left + 8f * d, yCur - 11f * d, alertRect.right - 8f * d, yCur + 13f * d, 8f * d, 8f * d, badgePaint)
+        canvas.drawRoundRect(alertRect.left + 8f * d, yCur - 11f * d, alertRect.right - 8f * d, yCur + 15f * d, 8f * d, 8f * d, badgePaint)
 
         primaryTextPaint.textSize = 9.5f * d
         primaryTextPaint.textAlign = Paint.Align.LEFT
         primaryTextPaint.color = al.severityColor
         canvas.drawText(ellipsizeText(al.title, primaryTextPaint, alertRect.width() - 22f * d), alertRect.left + 12f * d, yCur, primaryTextPaint)
 
-        secondaryTextPaint.textSize = 8.5f * d
+        secondaryTextPaint.textSize = 8.4f * d
         secondaryTextPaint.color = Color.WHITE
-        canvas.drawText(ellipsizeText(al.detail, secondaryTextPaint, alertRect.width() - 22f * d), alertRect.left + 12f * d, yCur + 10f * d, secondaryTextPaint)
-        yCur += 27f * d
+        drawMultiLineEllipsizedText(
+          canvas,
+          al.detail,
+          alertRect.left + 12f * d,
+          yCur + 9.5f * d,
+          alertRect.width() - 22f * d,
+          9.5f * d,
+          2,
+          secondaryTextPaint
+        )
+        yCur += 29f * d
       }
     }
   }
@@ -2808,12 +2987,17 @@ class AnimatedNotchWeatherView(
   private fun drawPlacesTab(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float, d: Float) {
     placeDeleteRects.clear()
     placeSelectRects.clear()
+    addPlaceBtnRect.setEmpty()
 
     if (quickPlaces.isEmpty()) rebuildQuickPlacesList()
 
-    val maxItems = min(6, quickPlaces.size)
-    val gap = 4f * d
-    val rowH = ((bottom - top) - gap * (maxItems - 1)) / maxItems.coerceAtLeast(1)
+    val addH = 20f * d
+    val addGap = 4f * d
+    val listBottom = (bottom - addH - addGap).coerceAtLeast(top + 24f * d)
+
+    val maxItems = min(5, quickPlaces.size)
+    val gap = 3.5f * d
+    val rowH = ((listBottom - top) - gap * (maxItems - 1)) / maxItems.coerceAtLeast(1)
 
     for (i in 0 until maxItems) {
       val item = quickPlaces[i]
@@ -2841,17 +3025,25 @@ class AnimatedNotchWeatherView(
       val selRect = RectF(left, rTop, selectRight, rBot)
       placeSelectRects.add(Pair(i, selRect))
 
-      primaryTextPaint.textSize = 11f * d
+      primaryTextPaint.textSize = 10.5f * d
       primaryTextPaint.textAlign = Paint.Align.LEFT
       primaryTextPaint.color = Color.WHITE
       val prefix = if (item.isCurrentGps) "GPS • " else "• "
       canvas.drawText(
         ellipsizeText(prefix + item.label, primaryTextPaint, selRect.width() - 16f * d),
         left + 10f * d,
-        rowRect.centerY() + 4f * d,
+        rowRect.centerY() + 3.8f * d,
         primaryTextPaint
       )
     }
+
+    addPlaceBtnRect.set(left, listBottom + addGap, right, bottom)
+    badgePaint.color = Color.argb(85, 48, 209, 88)
+    canvas.drawRoundRect(addPlaceBtnRect, 9f * d, 9f * d, badgePaint)
+    primaryTextPaint.textSize = 9.8f * d
+    primaryTextPaint.textAlign = Paint.Align.CENTER
+    primaryTextPaint.color = Color.WHITE
+    canvas.drawText("+ Add City", addPlaceBtnRect.centerX(), addPlaceBtnRect.centerY() + 3.5f * d, primaryTextPaint)
   }
 
   private fun scrubRatioAt(x: Float): Float {
