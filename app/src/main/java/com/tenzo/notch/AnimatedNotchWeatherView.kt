@@ -907,6 +907,10 @@ class AnimatedNotchWeatherView(
         if (touchMoved) return true
 
         if (isExpanded && expandProgress > 0.85f) {
+          if (activeSwipeMode == 2 && cricket.handleExpandedTap(tx, ty)) {
+            return true
+          }
+
           val peek = activePeek
           if (peek != null && System.currentTimeMillis() < peek.expiresAtMs) {
             if (peek.warning) {
