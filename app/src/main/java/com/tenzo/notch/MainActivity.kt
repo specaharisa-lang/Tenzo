@@ -7,7 +7,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
-import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -1007,6 +1006,84 @@ class MainActivity : AppCompatActivity() {
             )
             sportsCard.addView(moreRow)
             mainLayout.addView(sportsCard)
+
+            // Cricket Sports Mode directly below Football Sports Mode
+            mainLayout.addView(createSectionHeader("LIVE SPORTS (CRICKET SCORES)"))
+            val cricketCard = createIosCard()
+            val cricketRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val cricketCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
+            }
+            cricketCol.addView(TextView(this).apply {
+                text = "Cricket Mode: live scores, flags & batters"
+                textSize = 15f
+                setTextColor(Color.WHITE)
+                paint.isFakeBoldText = true
+            })
+            cricketCol.addView(TextView(this).apply {
+                text = "Only selected nations & league clubs show in notch, with waving flags, runs & Google summary."
+                textSize = 11.5f
+                setTextColor(Color.parseColor("#8E8E93"))
+            })
+            val cricketSwitch = IosToggleSwitch(this).apply {
+                isChecked = prefs.getBoolean(CricketStore.PREF_ENABLED, true)
+                setOnCheckedChangeListener { enabled ->
+                    prefs.edit().putBoolean(CricketStore.PREF_ENABLED, enabled).apply()
+                    broadcastRefreshWeather()
+                    broadcastUpdate()
+                }
+            }
+            cricketRow.addView(cricketCol)
+            cricketRow.addView(cricketSwitch)
+            cricketCard.addView(cricketRow)
+
+            fun cricketSelectionSummary(p: SharedPreferences): String {
+                val list = CricketStore.followed(p)
+                return if (list.isEmpty()) {
+                    "Selected Teams: None (Tap Search & choose team)"
+                } else {
+                    "Selected (${list.size}): " + list.joinToString(", ") { "${it.name} (${it.abbr})" }
+                }
+            }
+
+            val cricketSummary = TextView(this).apply {
+                text = cricketSelectionSummary(prefs)
+                textSize = 12f
+                setTextColor(Color.parseColor("#64D2FF"))
+                setPadding(0, 8, 0, 8)
+            }
+            cricketCard.addView(cricketSummary)
+
+            val cricketMoreRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END
+            }
+            val cricketSearchBtn = Button(this).apply {
+                text = "Search & choose team"
+                textSize = 12f
+                isAllCaps = false
+                setTextColor(Color.parseColor("#64D2FF"))
+                setPadding((14 * sportsDensity).toInt(), 0, (14 * sportsDensity).toInt(), 0)
+                background = createPillDrawable("#2C2C2E", 17f)
+                setOnClickListener {
+                    CricketSportsModeDialog.open(this@MainActivity, null) {
+                        cricketSummary.text = cricketSelectionSummary(prefs)
+                        broadcastRefreshWeather()
+                        broadcastUpdate()
+                    }
+                }
+            }
+            cricketMoreRow.addView(
+                cricketSearchBtn,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, (34 * sportsDensity).toInt())
+            )
+            cricketCard.addView(cricketMoreRow)
+            mainLayout.addView(cricketCard)
+
             mainLayout.addView(createSectionHeader("EXPANDED NOTCH INFO"))
             val infoCard = createIosCard()
             val infoOptions = listOf(
