@@ -58,10 +58,18 @@ class AnimatedNotchWeatherView(
     private var activeTab = 0 // 0=Today, 1=14-Day, 2=Radar/Alerts, 3=Places, 4=Match
     private var screenActive = true
 
+    // Notification Peek State & Timer
     private var activePeek: PeekAlert? = null
     private var peekStartMs = 0L
+    private var peekDurationMs = 5500L
     private var peekAutoExpanded = false
+    private var peekDismissOffsetX = 0f
     private val displayedPeekSignatures = LinkedHashSet<String>()
+
+    // Battery Debounce State (prevents repeated charging pop-ups)
+    private var lastChargingState: Boolean? = null
+    private var lastChargingTriggerMs = 0L
+    private var lastBatteryPct = -1
 
     private var mediaState = MediaState()
     private var activeMediaController: MediaController? = null
@@ -210,15 +218,28 @@ class AnimatedNotchWeatherView(
     }
 
     fun tickLiveActivity() {
+        val now = System.currentTimeMillis()
         val peek = activePeek
-        if (peek != null && System.currentTimeMillis() > peek.expiresAtMs) {
-            activePeek = null
-            if (peekAutoExpanded && isExpanded) {
-                peekAutoExpanded = false
-                setExpandedState(false)
+        if (peek != null) {
+            val deadline = min(peek.expiresAtMs, peekStartMs + peekDurationMs)
+            if (now >= deadline) {
+                dismissActivePeek(autoCollapse = true)
+            } else {
+                invalidate()
             }
-            invalidate()
         } else if (callState == TelephonyManager.CALL_STATE_OFFHOOK || (mediaState.active && mediaState.isPlaying)) {
+            invalidate()
+        }
+    }
+
+    private fun dismissActivePeek(autoCollapse: Boolean) {
+        val shouldCollapse = autoCollapse || peekAutoExpanded
+        activePeek = null
+        peekDismissOffsetX = 0f
+        peekAutoExpanded = false
+        if (shouldCollapse && isExpanded) {
+            setExpandedState(false)
+        } else {
             invalidate()
         }
     }
@@ -237,8 +258,13 @@ class AnimatedNotchWeatherView(
             }
         }
 
-        activePeek = peek
-        peekStartMs = System.currentTimeMillis()
+        val now = System.currentTimeMillis()
+        val rawDuration = (peek.expiresAtMs - now).coerceIn(2500L, 10000L)
+        peekDurationMs = if (peek.expiresAtMs > now) rawDuration else 5500L
+        activePeek = peek.copy(expiresAtMs = now + peekDurationMs)
+        peekStartMs = now
+        peekDismissOffsetX = 0f
+
         if (!isExpanded) {
             peekAutoExpanded = true
             setExpandedState(true)
@@ -264,6 +290,29 @@ class AnimatedNotchWeatherView(
     }
 
     fun applyBatteryTelemetry(telemetry: BatteryTelemetry) {
+        val now = System.currentTimeMillis()
+        val prevCharging = lastChargingState
+        val chargingChanged = prevCharging == null || prevCharging != telemetry.isCharging
+        val pctChanged = lastBatteryPct == -1 || abs(telemetry.percentage - lastBatteryPct) >= 1
+
+        if (!chargingChanged && !pctChanged && (now - lastChargingTriggerMs) < 12000L) {
+            batteryInfo = batteryInfo.copy(
+                percentage = telemetry.percentage,
+                isCharging = telemetry.isCharging
+            )
+            return
+        }
+
+        if (chargingChanged && (now - lastChargingTriggerMs) < 3500L) {
+            batteryInfo = batteryInfo.copy(percentage = telemetry.percentage)
+            return
+        }
+
+        if (chargingChanged) {
+            lastChargingTriggerMs = now
+        }
+        lastChargingState = telemetry.isCharging
+        lastBatteryPct = telemetry.percentage
         batteryInfo = telemetry
         invalidate()
     }
@@ -364,6 +413,13 @@ class AnimatedNotchWeatherView(
                 phase = it.animatedValue as Float
                 frameCounter++
                 updatePhysics()
+                if (activePeek != null && frameCounter % 3L == 0L) {
+                    val now = System.currentTimeMillis()
+                    val deadline = min(activePeek!!.expiresAtMs, peekStartMs + peekDurationMs)
+                    if (now >= deadline) {
+                        dismissActivePeek(autoCollapse = true)
+                    }
+                }
                 invalidate()
             }
             start()
@@ -378,11 +434,12 @@ class AnimatedNotchWeatherView(
     }
 
     private fun setExpandedState(expand: Boolean) {
-        if (isExpanded == expand) return
+        if (isExpanded == expand && expandAnimator?.isRunning != true) return
         isExpanded = expand
         if (!expand) {
             peekAutoExpanded = false
             isScrubbingMedia = false
+            peekDismissOffsetX = 0f
         }
         expandAnimator?.cancel()
         val target = if (isExpanded) 1f else 0f
@@ -591,7 +648,8 @@ class AnimatedNotchWeatherView(
         val compactH = (effectiveBaseH * d).toInt()
 
         val expandedW = min((screenW * 0.94f).toInt(), (392 * d).toInt())
-        val expandedH = if (activePeek != null && System.currentTimeMillis() < activePeek!!.expiresAtMs) {
+        val hasPeek = activePeek != null && System.currentTimeMillis() < min(activePeek!!.expiresAtMs, peekStartMs + peekDurationMs)
+        val expandedH = if (hasPeek) {
             (188 * d).toInt()
         } else if (activeTab == 2) {
             (254 * d).toInt()
@@ -614,6 +672,7 @@ class AnimatedNotchWeatherView(
                 touchStartX = tx
                 touchStartY = ty
                 touchMoved = false
+                peekDismissOffsetX = 0f
 
                 val canScrubMedia = isExpanded &&
                     expandProgress > 0.85f &&
@@ -644,7 +703,15 @@ class AnimatedNotchWeatherView(
                     invalidate()
                     return true
                 }
-                if (abs(tx - touchStartX) > 20f || abs(ty - touchStartY) > 20f) {
+                val dx = tx - touchStartX
+                val dy = ty - touchStartY
+                if (activePeek != null && abs(dx) > 10f * d && abs(dx) > abs(dy)) {
+                    peekDismissOffsetX = dx
+                    touchMoved = true
+                    invalidate()
+                    return true
+                }
+                if (abs(dx) > 20f || abs(dy) > 20f) {
                     touchMoved = true
                 }
                 return true
@@ -664,24 +731,33 @@ class AnimatedNotchWeatherView(
                 }
 
                 val dx = tx - touchStartX
-                if (!isExpanded && isSportsVisible() && abs(dx) > 40f && abs(dx) > abs(ty - touchStartY)) {
+                val dy = ty - touchStartY
+
+                // Left or right swipe immediately dismisses active notification peek
+                if (activePeek != null && abs(dx) > 36f * d && abs(dx) > abs(dy)) {
+                    dismissActivePeek(autoCollapse = true)
+                    return true
+                }
+                peekDismissOffsetX = 0f
+
+                if (!isExpanded && isSportsVisible() && abs(dx) > 40f && abs(dx) > abs(dy)) {
                     compactPage = if (compactPage == 0) 1 else 0
                     invalidate()
                     return true
                 }
-                if (touchMoved) return true
+                if (touchMoved) {
+                    invalidate()
+                    return true
+                }
 
                 if (isExpanded && expandProgress > 0.85f) {
                     val peek = activePeek
-                    if (peek != null && System.currentTimeMillis() < peek.expiresAtMs) {
+                    if (peek != null && System.currentTimeMillis() < min(peek.expiresAtMs, peekStartMs + peekDurationMs)) {
                         if (openAppBtnRect.contains(tx, ty)) {
                             launchAppByPackage(peek.packageName)
-                            activePeek = null
-                            setExpandedState(false)
+                            dismissActivePeek(autoCollapse = true)
                             return true
                         }
-                        activePeek = null
-                        setExpandedState(false)
                         return true
                     }
 
@@ -753,6 +829,7 @@ class AnimatedNotchWeatherView(
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
+                peekDismissOffsetX = 0f
                 if (isScrubbingMedia) {
                     isScrubbingMedia = false
                     invalidate()
@@ -876,7 +953,6 @@ class AnimatedNotchWeatherView(
         val blendDepth = min(h * 0.24f, 9f * d)
         if (blendDepth <= 1f) return
 
-        // Top-to-bottom dark screen merge along the top edge
         edgeBlendPaint.shader = LinearGradient(
             0f,
             0f,
@@ -888,7 +964,6 @@ class AnimatedNotchWeatherView(
         )
         canvas.drawRect(0f, 0f, w, blendDepth, edgeBlendPaint)
 
-        // Bottom dark screen merge along the bottom edge
         edgeBlendPaint.shader = LinearGradient(
             0f,
             h - blendDepth,
@@ -900,7 +975,6 @@ class AnimatedNotchWeatherView(
         )
         canvas.drawRect(0f, h - blendDepth, w, h, edgeBlendPaint)
 
-        // Left & right side merge so corners & sides blend smoothly into the display
         val sideBlend = min(w * 0.10f, max(radius * 0.65f, 14f * d))
         edgeBlendPaint.shader = LinearGradient(
             0f,
@@ -1819,10 +1893,15 @@ class AnimatedNotchWeatherView(
 
     private fun drawExpandedDashboard(canvas: Canvas, w: Float, h: Float, d: Float) {
         val pad = 16f * d
-
+        val now = System.currentTimeMillis()
         val peek = activePeek
-        if (peek != null && System.currentTimeMillis() < peek.expiresAtMs) {
-            drawSingleExpandPeekCard(canvas, w, h, d, pad, peek)
+        if (peek != null) {
+            val deadline = min(peek.expiresAtMs, peekStartMs + peekDurationMs)
+            if (now >= deadline) {
+                dismissActivePeek(autoCollapse = true)
+                return
+            }
+            drawSingleExpandPeekCard(canvas, w, h, d, pad, peek, now, deadline)
             return
         }
 
@@ -1921,17 +2000,29 @@ class AnimatedNotchWeatherView(
         h: Float,
         d: Float,
         pad: Float,
-        peek: PeekAlert
+        peek: PeekAlert,
+        nowMs: Long,
+        deadlineMs: Long
     ) {
-        val remainMs = (peek.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L)
-        val progressRatio = (remainMs / 4500f).coerceIn(0f, 1f)
+        val remainMs = (deadlineMs - nowMs).coerceAtLeast(0L)
+        val totalSpan = max(1L, deadlineMs - peekStartMs)
+        val progressRatio = (remainMs.toFloat() / totalSpan.toFloat()).coerceIn(0f, 1f)
+        val remainSec = ((remainMs + 999L) / 1000L).toInt()
+
+        canvas.save()
+        canvas.translate(peekDismissOffsetX, 0f)
 
         badgePaint.color = Color.argb(65, 10, 132, 255)
-        canvas.drawRoundRect(pad, pad, pad + 110f * d, pad + 22f * d, 11f * d, 11f * d, badgePaint)
+        canvas.drawRoundRect(pad, pad, pad + 114f * d, pad + 22f * d, 11f * d, 11f * d, badgePaint)
         primaryTextPaint.textSize = 10f * d
         primaryTextPaint.textAlign = Paint.Align.CENTER
         primaryTextPaint.color = Color.parseColor("#64D2FF")
-        canvas.drawText(ellipsizeText(peek.appLabel, primaryTextPaint, 96f * d), pad + 55f * d, pad + 14.5f * d, primaryTextPaint)
+        canvas.drawText(ellipsizeText(peek.appLabel, primaryTextPaint, 100f * d), pad + 57f * d, pad + 14.5f * d, primaryTextPaint)
+
+        secondaryTextPaint.textSize = 9.5f * d
+        secondaryTextPaint.textAlign = Paint.Align.CENTER
+        secondaryTextPaint.color = Color.parseColor("#94A3B8")
+        canvas.drawText("← Swipe ${remainSec}s →", w / 2f, pad + 14.5f * d, secondaryTextPaint)
 
         openAppBtnRect.set(w - pad - 82f * d, pad, w - pad, pad + 22f * d)
         badgePaint.color = Color.parseColor("#0A84FF")
@@ -1968,6 +2059,8 @@ class AnimatedNotchWeatherView(
         canvas.drawRoundRect(pad, barTop, w - pad, barTop + 4f * d, 2f * d, 2f * d, badgePaint)
         badgePaint.color = Color.parseColor("#30D158")
         canvas.drawRoundRect(pad, barTop, pad + (w - pad * 2f) * progressRatio, barTop + 4f * d, 2f * d, 2f * d, badgePaint)
+
+        canvas.restore()
     }
 
     private fun drawTodayTab(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float, d: Float) {
@@ -2326,7 +2419,6 @@ class AnimatedNotchWeatherView(
                 canvas.drawRoundRect(islandRect, radius, radius, borderPaint)
             }
         }
-        // Normal state mein koi grey stroke draw nahi hoga taake edges screen ke saath merge rahein
     }
 
     private fun formatConditionTitle(cond: String): String {
