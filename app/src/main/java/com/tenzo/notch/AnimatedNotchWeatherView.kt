@@ -123,6 +123,8 @@ class AnimatedNotchWeatherView(
     private var touchStartX = 0f
     private var touchStartY = 0f
     private var touchMoved = false
+    private var scrubbing = false
+    private var scrubRatio = 0f
 
     private val tabRects = Array(5) { RectF() }
     private val prevBtnRect = RectF()
@@ -722,15 +724,47 @@ class AnimatedNotchWeatherView(
                 touchStartX = tx
                 touchStartY = ty
                 touchMoved = false
+                // Touching the media progress bar starts a seek drag.
+                val density = resources.displayMetrics.density
+                scrubbing = isExpanded && expandProgress > 0.85f && mediaPillEnabled && mediaState.active &&
+                    mediaState.durationMs > 0L && progressBarRect.width() > 0f &&
+                    tx >= progressBarRect.left - 8f * density && tx <= progressBarRect.right + 8f * density &&
+                    ty >= progressBarRect.top - 14f * density && ty <= progressBarRect.bottom + 14f * density
+                if (scrubbing) {
+                    scrubRatio = scrubRatioAt(tx)
+                    invalidate()
+                }
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
+                if (scrubbing) {
+                    scrubRatio = scrubRatioAt(tx)
+                    invalidate()
+                    return true
+                }
                 if (abs(tx - touchStartX) > 20f || abs(ty - touchStartY) > 20f) {
                     touchMoved = true
                 }
                 return true
             }
+            MotionEvent.ACTION_CANCEL -> {
+                scrubbing = false
+                invalidate()
+                return true
+            }
             MotionEvent.ACTION_UP -> {
+                if (scrubbing) {
+                    // Release the drag: jump the player to the chosen point.
+                    scrubbing = false
+                    val target = (mediaState.durationMs * scrubRatio).toLong()
+                    activeMediaController?.transportControls?.seekTo(target)
+                    mediaState = mediaState.copy(
+                        positionMs = target,
+                        syncedAtElapsedMs = SystemClock.elapsedRealtime()
+                    )
+                    invalidate()
+                    return true
+                }
                 val dx = tx - touchStartX
                 val swipedPeek = activePeek
                 if (swipedPeek != null && System.currentTimeMillis() < swipedPeek.expiresAtMs &&
@@ -1006,7 +1040,6 @@ class AnimatedNotchWeatherView(
         val rightLabel = when {
             callState == TelephonyManager.CALL_STATE_OFFHOOK -> "CALL"
             mediaPillEnabled && mediaState.active && mediaState.isPlaying -> "♫"
-            batteryInfo.isCharging -> "⚡"
             else -> "${snapshot.humidity}%"
         }
         canvas.drawText(rightLabel, rightSplitRect.centerX(), rightSplitRect.centerY() - (fm.ascent + fm.descent) / 2f, primaryTextPaint)
@@ -1592,15 +1625,11 @@ class AnimatedNotchWeatherView(
             val topAlert = snapshot.alerts.firstOrNull()
             val badgeText = when {
                 topAlert != null -> topAlert.code
-                batteryInfo.isCharging -> "⚡"
-                batteryInfo.percentage <= 20 -> "LOW"
                 else -> "${snapshot.humidity}%"
             }
             secondaryTextPaint.textSize = (10.5f * d).coerceIn(9.5f, h * 0.30f)
             secondaryTextPaint.color = when {
                 topAlert != null -> topAlert.severityColor
-                batteryInfo.isCharging -> Color.parseColor("#30D158")
-                batteryInfo.percentage <= 20 -> Color.parseColor("#FF453A")
                 else -> Color.parseColor("#D1D1D6")
             }
             secondaryTextPaint.textAlign = Paint.Align.RIGHT
@@ -1702,7 +1731,7 @@ class AnimatedNotchWeatherView(
         canvas.drawRoundRect(batRect, 11f * d, 11f * d, badgePaint)
         primaryTextPaint.textSize = 10f * d
         primaryTextPaint.textAlign = Paint.Align.CENTER
-        val batText = if (batteryInfo.isCharging) "⚡" else ""
+        val batText = if (batteryInfo.isCharging) "⚡${batteryInfo.percentage}%" else "${batteryInfo.percentage}%"
         canvas.drawText(batText, batRect.centerX(), batRect.centerY() + 3.5f * d, primaryTextPaint)
 
         val showSportsTab = sports.isEnabled()
@@ -2077,6 +2106,23 @@ class AnimatedNotchWeatherView(
         }
     }
 
+    // Position on the progress bar under a touch point, from 0 to 1.
+    private fun scrubRatioAt(x: Float): Float {
+        val width = progressBarRect.width()
+        return if (width <= 0f) 0f else ((x - progressBarRect.left) / width).coerceIn(0f, 1f)
+    }
+
+    private fun formatMediaTime(ms: Long): String {
+        val totalSec = (ms / 1000L).coerceAtLeast(0L)
+        val minutes = totalSec / 60L
+        val seconds = totalSec % 60L
+        return if (minutes >= 60L) {
+            String.format(Locale.US, "%d:%02d:%02d", minutes / 60L, minutes % 60L, seconds)
+        } else {
+            String.format(Locale.US, "%d:%02d", minutes, seconds)
+        }
+    }
+
     private fun drawCompactExpandedMediaStrip(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float, d: Float) {
         cardRect.set(left, top, right, bottom)
         badgePaint.color = Color.argb(56, 255, 255, 255)
@@ -2102,12 +2148,13 @@ class AnimatedNotchWeatherView(
         primaryTextPaint.textAlign = Paint.Align.LEFT
         primaryTextPaint.color = Color.WHITE
         val titleMaxW = (prevBtnRect.left - openAppBtnRect.right - 10f * d).coerceAtLeast(30f * d)
-        canvas.drawText(
-            ellipsizeText(mediaState.title.ifBlank { "Active Media" }, primaryTextPaint, titleMaxW),
-            openAppBtnRect.right + 6f * d,
-            cy + 3.5f * d,
-            primaryTextPaint
-        )
+        // While dragging, the title line shows the position being chosen.
+        val titleLabel = if (scrubbing) {
+            formatMediaTime((mediaState.durationMs * scrubRatio).toLong()) + " / " + formatMediaTime(mediaState.durationMs)
+        } else {
+            ellipsizeText(mediaState.title.ifBlank { "Active Media" }, primaryTextPaint, titleMaxW)
+        }
+        canvas.drawText(titleLabel, openAppBtnRect.right + 6f * d, cy + 3.5f * d, primaryTextPaint)
 
         primaryTextPaint.textAlign = Paint.Align.CENTER
         canvas.drawText("⏮", prevBtnRect.centerX(), cy + 3.5f * d, primaryTextPaint)
@@ -2118,7 +2165,7 @@ class AnimatedNotchWeatherView(
         val dur = mediaState.durationMs
         progressBarRect.set(openAppBtnRect.right + 6f * d, bottom - 4f * d, prevBtnRect.left - 6f * d, bottom - 1.5f * d)
         if (dur > 0L && progressBarRect.width() > 16f * d) {
-            val ratio = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+            val ratio = if (scrubbing) scrubRatio else (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
             badgePaint.color = Color.argb(55, 255, 255, 255)
             canvas.drawRoundRect(progressBarRect, 1.5f * d, 1.5f * d, badgePaint)
             badgePaint.color = Color.parseColor("#30D158")
@@ -2131,6 +2178,10 @@ class AnimatedNotchWeatherView(
                 1.5f * d,
                 badgePaint
             )
+            // Grab handle: a dot on the bar that grows while the user drags it.
+            val knobR = (if (scrubbing) 4.5f else 3.2f) * d
+            badgePaint.color = Color.WHITE
+            canvas.drawCircle(progressBarRect.left + progressBarRect.width() * ratio, progressBarRect.centerY(), knobR, badgePaint)
         }
     }
 
