@@ -156,7 +156,8 @@ data class PeekAlert(
     val title: String,
     val text: String,
     val signature: String,
-    val expiresAtMs: Long
+    val expiresAtMs: Long,
+    val warning: Boolean = false
 )
 
 class NotchOverlayService : Service() {
