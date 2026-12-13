@@ -164,6 +164,7 @@ class NotchOverlayService : Service() {
 
     private var windowManager: WindowManager? = null
     private var overlayView: AnimatedNotchWeatherView? = null
+    private var compactNotice: CompactNoticeOverlay? = null
     private var windowParams: WindowManager.LayoutParams? = null
     private val scope = CoroutineScope(Dispatchers.Main + Job())
     private var isReceiverRegistered = false
@@ -183,12 +184,51 @@ class NotchOverlayService : Service() {
         }
     }
 
+    // Notifications and the charging notice: when the notch is open the expanded card is used,
+    // when it is closed a short 2 second notice is shown inside the closed notch.
+    private fun showNotificationNotice(peek: PeekAlert) {
+        if (isNotchOpen()) {
+            overlayView?.showPeekAlertOnce(peek)
+        } else {
+            showCompactNotice(peek.appLabel, peek.title)
+        }
+    }
+
+    // Size of the closed notch in dp, worked out the same way the notch view does it.
+    private fun closedNotchSizeDp(): IntArray {
+        val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+        var w = prefs.getInt("notch_width", 225)
+        var h = prefs.getInt("notch_height", 44)
+        if (prefs.getInt("notch_style", 0) == 3) {
+            w = (w * 0.84f).toInt().coerceAtLeast(130)
+            h = (h * 0.82f).toInt().coerceAtLeast(28)
+        }
+        return intArrayOf(w, h)
+    }
+
+    private fun isNotchOpen(): Boolean {
+        val view = overlayView ?: return false
+        val density = resources.displayMetrics.density
+        val closedHeight = closedNotchSizeDp()[1] * density
+        return view.height > closedHeight * 1.6f
+    }
+
+    private fun showCompactNotice(appLabel: String, title: String) {
+        val view = overlayView ?: return
+        val params = windowParams ?: return
+        if (view.visibility != View.VISIBLE) return
+        val size = closedNotchSizeDp()
+        val density = resources.displayMetrics.density
+        val notice = compactNotice ?: CompactNoticeOverlay(this).also { compactNotice = it }
+        notice.show(appLabel, title, (size[0] * density).toInt(), (size[1] * density).toInt(), params.x, params.y, 2000L)
+    }
+
     private fun triggerSinglePlugExpandIfNeeded(pct: Int) {
         if (chargeExpandShownForCurrentPlug) return
         chargeExpandShownForCurrentPlug = true
         chargeSessionCounter++
         val now = System.currentTimeMillis()
-        overlayView?.showPeekAlertOnce(
+        showNotificationNotice(
             PeekAlert(
                 packageName = packageName,
                 appLabel = "Battery",
@@ -291,7 +331,7 @@ class NotchOverlayService : Service() {
                                 val suppressed = isChargingNotice && chargeExpandShownForCurrentPlug
                                 if (isChargingNotice) chargeExpandShownForCurrentPlug = true
                                 if (!suppressed) {
-                                    overlayView?.showPeekAlertOnce(
+                                    showNotificationNotice(
                                         PeekAlert(
                                             packageName = pkg,
                                             appLabel = appLabel,
@@ -1414,6 +1454,7 @@ class NotchOverlayService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        compactNotice?.remove()
         if (isReceiverRegistered) {
             try {
                 unregisterReceiver(receiver)
