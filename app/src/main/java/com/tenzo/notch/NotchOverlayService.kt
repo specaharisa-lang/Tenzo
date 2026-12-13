@@ -583,18 +583,6 @@ class NotchOverlayService : Service() {
         }
     }
 
-    // Centre of the camera hole in screen pixels, read from the phone's display cutout (Android 9+).
-    // Returns null when the phone does not report a cutout at the top of the screen.
-    private fun cameraHoleCenter(view: View): Pair<Int, Int>? {
-        val cutout = view.rootWindowInsets?.displayCutout ?: return null
-        val topLimit = resources.displayMetrics.heightPixels * 0.25f
-        val hole = cutout.boundingRects
-            .filter { it.width() > 0 && it.height() > 0 && it.top < topLimit }
-            .minByOrNull { it.top }
-            ?: return null
-        return Pair(hole.centerX(), hole.centerY())
-    }
-
     private fun updateWindowVisibilityAndPosition() {
         val wm = windowManager ?: return
         val view = overlayView ?: return
@@ -604,17 +592,8 @@ class NotchOverlayService : Service() {
             val density = resources.displayMetrics.density
             val targetW = WindowManager.LayoutParams.WRAP_CONTENT
             val targetH = WindowManager.LayoutParams.WRAP_CONTENT
-            var targetX = (prefs.getInt("notch_offset_x", 0) * density).toInt()
-            var targetY = (prefs.getInt("notch_top_margin", 8) * density).toInt()
-            // Auto-detect: centre the notch on the camera hole that the phone reports.
-            if (prefs.getBoolean("auto_cutout", true)) {
-                val hole = cameraHoleCenter(view)
-                if (hole != null) {
-                    val notchHeightPx = (prefs.getInt("notch_height", 44) * density).toInt()
-                    targetX = hole.first - resources.displayMetrics.widthPixels / 2
-                    targetY = (hole.second - notchHeightPx / 2).coerceAtLeast(0)
-                }
-            }
+            val targetX = (prefs.getInt("notch_offset_x", 0) * density).toInt()
+            val targetY = (prefs.getInt("notch_top_margin", 8) * density).toInt()
 
             val hideLandscape = prefs.getBoolean("hide_in_landscape", true)
             val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
