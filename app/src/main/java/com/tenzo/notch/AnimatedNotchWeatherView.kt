@@ -131,9 +131,6 @@ class AnimatedNotchWeatherView(
   private val extrasDotsRect = RectF()
   private val extrasPanelRect = RectF()
   private var extrasOpen = false
-  private val hourlyStripRect = RectF()
-  private val hourlyDetailRect = RectF()
-  private var hourlyDetailOpen = false
 
   private val tabRects = Array(5) { RectF() }
   private val prevBtnRect = RectF()
@@ -433,7 +430,6 @@ class AnimatedNotchWeatherView(
     isExpanded = expand
     if (!expand) {
       peekAutoExpanded = false
-      hourlyDetailOpen = false
       extrasOpen = false
     }
     expandAnimator?.cancel()
@@ -795,11 +791,6 @@ class AnimatedNotchWeatherView(
           invalidate()
           return true
         }
-        if (hourlyDetailOpen) {
-          hourlyDetailOpen = false
-          invalidate()
-          return true
-        }
         if (extrasOpen) {
           extrasOpen = false
           invalidate()
@@ -807,11 +798,6 @@ class AnimatedNotchWeatherView(
         }
         if (activeTab == 0 && isExpanded && expandProgress > 0.85f && extrasDotsRect.contains(tx, ty)) {
           extrasOpen = true
-          invalidate()
-          return true
-        }
-        if (activeTab == 0 && isExpanded && expandProgress > 0.85f && hourlyStripRect.contains(tx, ty)) {
-          hourlyDetailOpen = true
           invalidate()
           return true
         }
@@ -859,7 +845,6 @@ class AnimatedNotchWeatherView(
           for (i in tabRects.indices) {
             if (tabRects[i].contains(tx, ty)) {
               activeTab = i
-              hourlyDetailOpen = false
               extrasOpen = false
               requestLayout()
               invalidate()
@@ -2135,7 +2120,6 @@ class AnimatedNotchWeatherView(
       3 -> drawPlacesTab(canvas, pad, contentTop, w - pad, contentBottom, d)
       4 -> sports.drawExpanded(canvas, RectF(pad, contentTop, w - pad, contentBottom))
     }
-    if (hourlyDetailOpen && activeTab == 0) drawHourlyDetailPanel(canvas, pad, contentTop, w - pad, contentBottom, d)
     if (extrasOpen && activeTab == 0) drawExtrasPanel(canvas, pad, contentTop, w - pad, contentBottom, d)
 
     var bottomY = h - pad
@@ -2201,70 +2185,6 @@ class AnimatedNotchWeatherView(
     }
 
     return found.values.toList()
-  }
-
-  private fun drawHourlyDetailPanel(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float, d: Float) {
-    hourlyDetailRect.set(left, top, right, bottom)
-    badgePaint.color = Color.argb(238, 10, 14, 26)
-    canvas.drawRoundRect(hourlyDetailRect, 14f * d, 14f * d, badgePaint)
-
-    primaryTextPaint.textSize = 10.5f * d
-    primaryTextPaint.textAlign = Paint.Align.LEFT
-    primaryTextPaint.color = Color.WHITE
-    canvas.drawText("HOURLY FORECAST", left + 12f * d, top + 16f * d, primaryTextPaint)
-
-    val hazards = detectRealHazards()
-    if (hazards.isNotEmpty()) {
-      val hText = hazards.joinToString(" • ") { it.label }
-      secondaryTextPaint.textSize = 9.5f * d
-      secondaryTextPaint.textAlign = Paint.Align.RIGHT
-      secondaryTextPaint.color = hazards.first().color
-      canvas.drawText(ellipsizeText(hText, secondaryTextPaint, (right - left) * 0.48f), right - 12f * d, top + 16f * d, secondaryTextPaint)
-    }
-
-    val slots = snapshot.hourly
-    if (slots.isEmpty()) {
-      secondaryTextPaint.textSize = 10.5f * d
-      secondaryTextPaint.textAlign = Paint.Align.CENTER
-      secondaryTextPaint.color = Color.parseColor("#94A3B8")
-      canvas.drawText("No hourly forecast data available", (left + right) / 2f, (top + bottom) / 2f, secondaryTextPaint)
-      return
-    }
-
-    val cols = 4
-    val rows = ((slots.size + cols - 1) / cols).coerceAtLeast(1)
-    val gridTop = top + 24f * d
-    val gridBot = bottom - 18f * d
-    val gapX = 5f * d
-    val gapY = 5f * d
-    val cellW = ((right - left - 24f * d) - gapX * (cols - 1)) / cols
-    val cellH = ((gridBot - gridTop) - gapY * (rows - 1)) / rows
-
-    for (i in slots.indices) {
-      val r = i / cols
-      val c = i % cols
-      val slot = slots[i]
-      val cLeft = left + 12f * d + c * (cellW + gapX)
-      val cTop = gridTop + r * (cellH + gapY)
-      cardRect.set(cLeft, cTop, cLeft + cellW, cTop + cellH)
-      badgePaint.color = if (i == 0) Color.argb(72, 10, 132, 255) else Color.argb(45, 255, 255, 255)
-      canvas.drawRoundRect(cardRect, 9f * d, 9f * d, badgePaint)
-
-      secondaryTextPaint.textSize = 8.5f * d
-      secondaryTextPaint.textAlign = Paint.Align.CENTER
-      secondaryTextPaint.color = Color.parseColor("#CBD5E1")
-      canvas.drawText(slot.hourLabel, cardRect.centerX(), cardRect.top + 10f * d, secondaryTextPaint)
-
-      primaryTextPaint.textSize = 10.5f * d
-      primaryTextPaint.textAlign = Paint.Align.CENTER
-      primaryTextPaint.color = Color.WHITE
-      canvas.drawText(formatTemp(slot.tempC), cardRect.centerX(), cardRect.bottom - 5f * d, primaryTextPaint)
-    }
-
-    secondaryTextPaint.textSize = 9f * d
-    secondaryTextPaint.textAlign = Paint.Align.LEFT
-    secondaryTextPaint.color = Color.parseColor("#94A3B8")
-    canvas.drawText("Tap anywhere to close", left + 12f * d, bottom - 5f * d, secondaryTextPaint)
   }
 
   private class RainEvent(val minutes: Int, val starts: Boolean, val bucket: Long)
@@ -2570,7 +2490,6 @@ class AnimatedNotchWeatherView(
 
     val hourlyTop = metricsTop + metricsH + 7f * d
     val hourlyH = (bottom - hourlyTop).coerceAtLeast(36f * d)
-    hourlyStripRect.set(left, hourlyTop, right, hourlyTop + hourlyH)
     val slots = snapshot.hourly
     if (slots.isNotEmpty()) {
       val gap = 4f * d
@@ -2599,8 +2518,6 @@ class AnimatedNotchWeatherView(
           canvas.drawCircle(cardRect.right - 5f * d, cardRect.top + 6f * d, 2.5f * d, badgePaint)
         }
       }
-    } else {
-      hourlyStripRect.setEmpty()
     }
   }
 
