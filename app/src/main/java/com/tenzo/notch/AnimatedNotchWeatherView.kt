@@ -442,6 +442,15 @@ class AnimatedNotchWeatherView(
         return weatherCondition == "golden_hour" || (forcedWeather.isEmpty() && snapshot.isGoldenHour)
     }
 
+    private fun backdropAlphaFactor(): Float {
+        return (1f - 0.24f * expandProgress).coerceIn(0.72f, 1f)
+    }
+
+    private fun scaleColorAlpha(color: Int, factor: Float = backdropAlphaFactor()): Int {
+        val a = (Color.alpha(color) * factor).toInt().coerceIn(0, 255)
+        return Color.argb(a, Color.red(color), Color.green(color), Color.blue(color))
+    }
+
     private fun initParticles() {
         particles.clear()
         for (i in 0 until 40) {
@@ -895,17 +904,16 @@ class AnimatedNotchWeatherView(
     }
 
     private fun applyBackdropTransparency(colors: IntArray): IntArray {
-        val factor = (1f - 0.24f * expandProgress).coerceIn(0.72f, 1f)
+        val factor = backdropAlphaFactor()
         return IntArray(colors.size) { idx ->
-            val c = colors[idx]
-            val a = (Color.alpha(c) * factor).toInt().coerceIn(0, 255)
-            Color.argb(a, Color.red(c), Color.green(c), Color.blue(c))
+            scaleColorAlpha(colors[idx], factor)
         }
     }
 
     private fun drawAtmosphericBackdrop(canvas: Canvas, w: Float, h: Float) {
         val isNight = isNightModeActive()
         val isGolden = isGoldenHourVisual()
+        val alphaFactor = backdropAlphaFactor()
 
         val rawColors = when {
             isGolden -> intArrayOf(
@@ -971,7 +979,7 @@ class AnimatedNotchWeatherView(
         bgPaint.shader = null
 
         if (lightningAlpha > 0.02f) {
-            val flashAlpha = (lightningAlpha * 165f * (1f - 0.25f * expandProgress)).toInt().coerceIn(0, 255)
+            val flashAlpha = (lightningAlpha * 165f * alphaFactor).toInt().coerceIn(0, 255)
             particlePaint.color = Color.argb(flashAlpha, 215, 232, 255)
             canvas.drawRect(0f, 0f, w, h, particlePaint)
         }
@@ -980,6 +988,7 @@ class AnimatedNotchWeatherView(
     private fun drawWeatherLayers(canvas: Canvas, w: Float, h: Float, d: Float) {
         val isNight = isNightModeActive()
         val isGolden = isGoldenHourVisual()
+        val alphaFactor = backdropAlphaFactor()
 
         when {
             isGolden -> drawGoldenHourSun(canvas, w, h)
@@ -991,7 +1000,7 @@ class AnimatedNotchWeatherView(
                 } else {
                     drawSunAndRays(canvas, w * 0.85f, h * 0.85f)
                 }
-                drawMovingClouds(canvas, w, h, Color.argb(190, 244, 248, 255))
+                drawMovingClouds(canvas, w, h, scaleColorAlpha(Color.argb(190, 244, 248, 255), alphaFactor))
             }
             weatherCondition == "night_clear" -> {
                 drawTwinklingStars(canvas, w, h)
@@ -1003,33 +1012,33 @@ class AnimatedNotchWeatherView(
                     drawRealisticMoon(canvas, w * 0.20f, h * 0.32f, min(w, h) * 0.20f)
                 }
                 val cloudTint = if (isNight) Color.argb(165, 145, 160, 188) else Color.argb(205, 224, 232, 244)
-                drawMovingClouds(canvas, w, h, cloudTint)
+                drawMovingClouds(canvas, w, h, scaleColorAlpha(cloudTint, alphaFactor))
             }
             weatherCondition == "rain" -> {
-                drawMovingClouds(canvas, w, h, Color.argb(185, 88, 110, 136))
+                drawMovingClouds(canvas, w, h, scaleColorAlpha(Color.argb(185, 88, 110, 136), alphaFactor))
                 drawRainStreaks(canvas, w, h, heavy = true)
             }
             weatherCondition == "drizzle" -> {
-                drawMovingClouds(canvas, w, h, Color.argb(165, 124, 145, 172))
+                drawMovingClouds(canvas, w, h, scaleColorAlpha(Color.argb(165, 124, 145, 172), alphaFactor))
                 drawRainStreaks(canvas, w, h, heavy = false)
             }
             weatherCondition == "thunder" -> {
-                drawMovingClouds(canvas, w, h, Color.argb(205, 58, 65, 88))
+                drawMovingClouds(canvas, w, h, scaleColorAlpha(Color.argb(205, 58, 65, 88), alphaFactor))
                 drawRainStreaks(canvas, w, h, heavy = true)
                 if (lightningAlpha > 0.05f) {
                     particlePaint.style = Paint.Style.STROKE
                     particlePaint.strokeWidth = 2.6f * d
-                    particlePaint.color = Color.argb((lightningAlpha * 255).toInt(), 255, 250, 200)
+                    particlePaint.color = Color.argb((lightningAlpha * 255f * alphaFactor).toInt().coerceIn(0, 255), 255, 250, 200)
                     canvas.drawPath(lightningBolt, particlePaint)
                     particlePaint.style = Paint.Style.FILL
                 }
             }
             weatherCondition == "snow" -> {
-                drawMovingClouds(canvas, w, h, Color.argb(120, 195, 215, 235))
+                drawMovingClouds(canvas, w, h, scaleColorAlpha(Color.argb(120, 195, 215, 235), alphaFactor))
                 drawSnowflakes(canvas, w, h)
             }
             weatherCondition == "hail" -> {
-                drawMovingClouds(canvas, w, h, Color.argb(145, 130, 155, 180))
+                drawMovingClouds(canvas, w, h, scaleColorAlpha(Color.argb(145, 130, 155, 180), alphaFactor))
                 drawHailstones(canvas, w, h)
             }
             weatherCondition == "mist" -> {
@@ -1039,7 +1048,7 @@ class AnimatedNotchWeatherView(
                 drawMistOrFogLayer(canvas, w, h, isDenseFog = true)
             }
             weatherCondition == "windy" -> {
-                drawMovingClouds(canvas, w, h, Color.argb(155, 220, 232, 245))
+                drawMovingClouds(canvas, w, h, scaleColorAlpha(Color.argb(155, 220, 232, 245), alphaFactor))
                 drawWindRibbons(canvas, w, h, d)
             }
             weatherCondition == "dust" || weatherCondition == "haze" -> {
@@ -1049,12 +1058,13 @@ class AnimatedNotchWeatherView(
     }
 
     private fun drawMistOrFogLayer(canvas: Canvas, w: Float, h: Float, isDenseFog: Boolean) {
+        val alphaFactor = backdropAlphaFactor()
         val bandCount = if (isDenseFog) 5 else 3
         for (i in 0 until bandCount) {
             val yFrac = 0.22f + i * (0.65f / bandCount)
             val cy = h * yFrac + sin(phase * (if (isDenseFog) 0.55f else 0.9f) + i * 1.4f) * (h * 0.05f)
             val bandH = if (isDenseFog) h * 0.34f else h * 0.20f
-            val alpha = if (isDenseFog) 125 else 72
+            val alpha = ((if (isDenseFog) 125 else 72) * alphaFactor).toInt().coerceIn(0, 255)
             val mistColor = if (isDenseFog) {
                 Color.argb(alpha, 215, 220, 226)
             } else {
@@ -1077,16 +1087,18 @@ class AnimatedNotchWeatherView(
             val px = p.x * w
             val py = p.y * h
             val r = p.size * (if (isDenseFog) 4.2f else 2.5f)
+            val a = ((if (isDenseFog) 55 else 42) * alphaFactor).toInt().coerceIn(0, 255)
             particlePaint.color = if (isDenseFog) {
-                Color.argb(55, 228, 232, 238)
+                Color.argb(a, 228, 232, 238)
             } else {
-                Color.argb(42, 200, 230, 250)
+                Color.argb(a, 200, 230, 250)
             }
             canvas.drawCircle(px, py, r, particlePaint)
         }
     }
 
     private fun drawGoldenHourSun(canvas: Canvas, w: Float, h: Float) {
+        val alphaFactor = backdropAlphaFactor()
         val cx = w * 0.80f
         val cy = h * 0.68f
         val baseR = min(w, h) * 0.34f
@@ -1097,8 +1109,8 @@ class AnimatedNotchWeatherView(
             cy,
             baseR * 2.8f * pulse,
             intArrayOf(
-                Color.argb(225, 255, 214, 102),
-                Color.argb(125, 255, 118, 56),
+                Color.argb((225f * alphaFactor).toInt().coerceIn(0, 255), 255, 214, 102),
+                Color.argb((125f * alphaFactor).toInt().coerceIn(0, 255), 255, 118, 56),
                 Color.TRANSPARENT
             ),
             null,
@@ -1112,7 +1124,10 @@ class AnimatedNotchWeatherView(
             cy - baseR,
             cx,
             cy + baseR,
-            intArrayOf(Color.parseColor("#FFF0A6"), Color.parseColor("#FF8A3D")),
+            intArrayOf(
+                scaleColorAlpha(Color.parseColor("#FFF0A6"), alphaFactor),
+                scaleColorAlpha(Color.parseColor("#FF8A3D"), alphaFactor)
+            ),
             null,
             Shader.TileMode.CLAMP
         )
@@ -1121,6 +1136,7 @@ class AnimatedNotchWeatherView(
     }
 
     private fun drawSunAndRays(canvas: Canvas, w: Float, h: Float) {
+        val alphaFactor = backdropAlphaFactor()
         val cx = w * 0.82f
         val cy = h * 0.35f
         val sunR = min(w, h) * 0.25f
@@ -1130,7 +1146,11 @@ class AnimatedNotchWeatherView(
             cx,
             cy,
             sunR * 2.6f * pulse,
-            intArrayOf(Color.argb(185, 255, 228, 115), Color.argb(72, 255, 179, 0), Color.TRANSPARENT),
+            intArrayOf(
+                Color.argb((185f * alphaFactor).toInt().coerceIn(0, 255), 255, 228, 115),
+                Color.argb((72f * alphaFactor).toInt().coerceIn(0, 255), 255, 179, 0),
+                Color.TRANSPARENT
+            ),
             null,
             Shader.TileMode.CLAMP
         )
@@ -1140,7 +1160,7 @@ class AnimatedNotchWeatherView(
         particlePaint.style = Paint.Style.STROKE
         particlePaint.strokeCap = Paint.Cap.ROUND
         particlePaint.strokeWidth = max(1.6f, sunR * 0.10f)
-        particlePaint.color = Color.argb(120, 255, 224, 102)
+        particlePaint.color = Color.argb((120f * alphaFactor).toInt().coerceIn(0, 255), 255, 224, 102)
         for (i in 0 until 8) {
             val angle = phase * 0.35f + (i * PI / 4.0).toFloat()
             val innerR = sunR * 1.25f
@@ -1155,21 +1175,23 @@ class AnimatedNotchWeatherView(
         }
         particlePaint.style = Paint.Style.FILL
 
-        particlePaint.color = Color.parseColor("#FFD60A")
+        particlePaint.color = scaleColorAlpha(Color.parseColor("#FFD60A"), alphaFactor)
         canvas.drawCircle(cx, cy, sunR, particlePaint)
     }
 
     private fun drawTwinklingStars(canvas: Canvas, w: Float, h: Float) {
+        val alphaFactor = backdropAlphaFactor()
         for (i in 0 until 18) {
             val sx = ((i * 73 + 19) % 100) / 100f * w
             val sy = ((i * 41 + 11) % 100) / 100f * h
             val twinkle = (0.35f + 0.65f * abs(sin(phase * 1.4f + i))).coerceIn(0.2f, 1.0f)
-            particlePaint.color = Color.argb((twinkle * 225).toInt(), 235, 244, 255)
+            particlePaint.color = Color.argb((twinkle * 225f * alphaFactor).toInt().coerceIn(0, 255), 235, 244, 255)
             canvas.drawCircle(sx, sy, if (i % 3 == 0) 2.2f else 1.4f, particlePaint)
         }
     }
 
     private fun drawRealisticMoon(canvas: Canvas, cx: Float, cy: Float, radius: Float) {
+        val alphaFactor = backdropAlphaFactor()
         val age = snapshot.lunarAgeDays
         val frac = (age / 29.530588853).toFloat().coerceIn(0f, 1f)
 
@@ -1177,7 +1199,7 @@ class AnimatedNotchWeatherView(
             cx,
             cy,
             radius * 2.1f,
-            intArrayOf(Color.argb(85, 215, 232, 255), Color.TRANSPARENT),
+            intArrayOf(Color.argb((85f * alphaFactor).toInt().coerceIn(0, 255), 215, 232, 255), Color.TRANSPARENT),
             null,
             Shader.TileMode.CLAMP
         )
@@ -1188,10 +1210,10 @@ class AnimatedNotchWeatherView(
         val moonClip = Path().apply { addCircle(cx, cy, radius, Path.Direction.CW) }
         canvas.clipPath(moonClip)
 
-        particlePaint.color = Color.parseColor("#F5F7FA")
+        particlePaint.color = scaleColorAlpha(Color.parseColor("#F5F7FA"), alphaFactor)
         canvas.drawCircle(cx, cy, radius, particlePaint)
 
-        particlePaint.color = Color.argb(34, 145, 158, 178)
+        particlePaint.color = Color.argb((34f * alphaFactor).toInt().coerceIn(0, 255), 145, 158, 178)
         canvas.drawCircle(cx - radius * 0.28f, cy - radius * 0.18f, radius * 0.22f, particlePaint)
         canvas.drawCircle(cx + radius * 0.22f, cy + radius * 0.24f, radius * 0.16f, particlePaint)
 
@@ -1200,7 +1222,7 @@ class AnimatedNotchWeatherView(
         } else {
             radius * 2.0f * ((1.0f - frac) / 0.5f)
         }
-        particlePaint.color = Color.argb(235, 8, 14, 28)
+        particlePaint.color = Color.argb((235f * alphaFactor).toInt().coerceIn(0, 255), 8, 14, 28)
         canvas.drawCircle(cx + shadowShift, cy, radius * 1.03f, particlePaint)
 
         canvas.restoreToCount(moonSave)
@@ -1246,6 +1268,7 @@ class AnimatedNotchWeatherView(
     }
 
     private fun drawRainStreaks(canvas: Canvas, w: Float, h: Float, heavy: Boolean) {
+        val alphaFactor = backdropAlphaFactor()
         particlePaint.strokeCap = Paint.Cap.ROUND
         particlePaint.strokeWidth = if (heavy) 2.2f else 1.4f
         val windSlant = (snapshot.windKmh.coerceIn(0.0, 60.0) / 60.0).toFloat() * 5.5f + 2.5f
@@ -1257,8 +1280,8 @@ class AnimatedNotchWeatherView(
             val len = if (heavy) 16f else 9f
             val ex = sx + windSlant
             val ey = sy + len
-            val topAlpha = if (heavy) 65 else 40
-            val botAlpha = if (heavy) 225 else 160
+            val topAlpha = ((if (heavy) 65 else 40) * alphaFactor).toInt().coerceIn(0, 255)
+            val botAlpha = ((if (heavy) 225 else 160) * alphaFactor).toInt().coerceIn(0, 255)
             particlePaint.shader = LinearGradient(
                 sx,
                 sy,
@@ -1277,33 +1300,37 @@ class AnimatedNotchWeatherView(
     }
 
     private fun drawSnowflakes(canvas: Canvas, w: Float, h: Float) {
+        val alphaFactor = backdropAlphaFactor()
         for (p in particles) {
             val fx = p.x * w
             val fy = p.y * h
             val rad = p.size * 1.25f
-            particlePaint.color = Color.argb((p.alpha * 0.32f).toInt(), 210, 235, 255)
+            val a = (p.alpha * alphaFactor).toInt().coerceIn(0, 255)
+            particlePaint.color = Color.argb((a * 0.32f).toInt(), 210, 235, 255)
             canvas.drawCircle(fx, fy, rad * 1.85f, particlePaint)
-            particlePaint.color = Color.argb(p.alpha, 255, 255, 255)
+            particlePaint.color = Color.argb(a, 255, 255, 255)
             canvas.drawCircle(fx, fy, rad, particlePaint)
         }
     }
 
     private fun drawHailstones(canvas: Canvas, w: Float, h: Float) {
+        val alphaFactor = backdropAlphaFactor()
         for (p in particles) {
             val hx = p.x * w
             val hy = p.y * h
             val rad = p.size * 1.35f
-            particlePaint.color = Color.argb(235, 195, 230, 255)
+            particlePaint.color = Color.argb((235f * alphaFactor).toInt().coerceIn(0, 255), 195, 230, 255)
             canvas.drawCircle(hx, hy, rad, particlePaint)
-            particlePaint.color = Color.argb(210, 255, 255, 255)
+            particlePaint.color = Color.argb((210f * alphaFactor).toInt().coerceIn(0, 255), 255, 255, 255)
             canvas.drawCircle(hx - rad * 0.28f, hy - rad * 0.28f, rad * 0.38f, particlePaint)
         }
     }
 
     private fun drawWindRibbons(canvas: Canvas, w: Float, h: Float, d: Float) {
+        val alphaFactor = backdropAlphaFactor()
         particlePaint.style = Paint.Style.STROKE
         particlePaint.strokeWidth = 1.8f * d
-        particlePaint.color = Color.argb(145, 215, 238, 255)
+        particlePaint.color = Color.argb((145f * alphaFactor).toInt().coerceIn(0, 255), 215, 238, 255)
         for (i in 0 until 4) {
             val yBase = h * (0.25f + i * 0.18f)
             val path = Path()
@@ -1320,8 +1347,9 @@ class AnimatedNotchWeatherView(
     }
 
     private fun drawDustSwirls(canvas: Canvas, w: Float, h: Float) {
+        val alphaFactor = backdropAlphaFactor()
         for (p in particles) {
-            particlePaint.color = Color.argb(150, 235, 190, 120)
+            particlePaint.color = Color.argb((150f * alphaFactor).toInt().coerceIn(0, 255), 235, 190, 120)
             canvas.drawCircle(p.x * w, p.y * h, p.size * 1.3f, particlePaint)
         }
     }
@@ -1435,33 +1463,34 @@ class AnimatedNotchWeatherView(
     }
 
     private fun drawMiniWeatherGlyph(canvas: Canvas, cx: Float, cy: Float, r: Float) {
+        val alphaFactor = backdropAlphaFactor()
         when (weatherCondition) {
             "sunny", "golden_hour" -> {
-                particlePaint.color = Color.parseColor("#FFD60A")
+                particlePaint.color = scaleColorAlpha(Color.parseColor("#FFD60A"), alphaFactor)
                 canvas.drawCircle(cx, cy, r * 0.72f, particlePaint)
             }
             "night_clear" -> {
-                particlePaint.color = Color.parseColor("#E5E5EA")
+                particlePaint.color = scaleColorAlpha(Color.parseColor("#E5E5EA"), alphaFactor)
                 canvas.drawCircle(cx, cy, r * 0.68f, particlePaint)
-                particlePaint.color = Color.parseColor("#0A1328")
+                particlePaint.color = scaleColorAlpha(Color.parseColor("#0A1328"), alphaFactor)
                 canvas.drawCircle(cx + r * 0.30f, cy - r * 0.22f, r * 0.56f, particlePaint)
             }
             "rain", "drizzle", "thunder" -> {
-                particlePaint.color = Color.parseColor("#64D2FF")
+                particlePaint.color = scaleColorAlpha(Color.parseColor("#64D2FF"), alphaFactor)
                 canvas.drawCircle(cx - r * 0.25f, cy - r * 0.1f, r * 0.48f, particlePaint)
                 canvas.drawCircle(cx + r * 0.28f, cy - r * 0.05f, r * 0.42f, particlePaint)
             }
             "snow", "hail" -> {
-                particlePaint.color = Color.WHITE
+                particlePaint.color = scaleColorAlpha(Color.WHITE, alphaFactor)
                 canvas.drawCircle(cx, cy, r * 0.65f, particlePaint)
             }
             "mist", "fog" -> {
-                particlePaint.color = Color.parseColor("#CBD5E1")
+                particlePaint.color = scaleColorAlpha(Color.parseColor("#CBD5E1"), alphaFactor)
                 canvas.drawRoundRect(cx - r * 0.8f, cy - r * 0.35f, cx + r * 0.8f, cy - r * 0.12f, 3f, 3f, particlePaint)
                 canvas.drawRoundRect(cx - r * 0.6f, cy + r * 0.10f, cx + r * 0.9f, cy + r * 0.33f, 3f, 3f, particlePaint)
             }
             else -> {
-                particlePaint.color = Color.parseColor("#E2E8F0")
+                particlePaint.color = scaleColorAlpha(Color.parseColor("#E2E8F0"), alphaFactor)
                 canvas.drawCircle(cx - r * 0.2f, cy, r * 0.52f, particlePaint)
                 canvas.drawCircle(cx + r * 0.28f, cy + r * 0.08f, r * 0.44f, particlePaint)
             }
