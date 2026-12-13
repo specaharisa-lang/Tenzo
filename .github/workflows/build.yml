@@ -26,7 +26,23 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      - name: Prepare fixed signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/luma-release.p12"
+            echo "KEYSTORE_PATH=$RUNNER_TEMP/luma-release.p12" >> "$GITHUB_ENV"
+            echo "Fixed signing key found. Every build will use it."
+          else
+            echo "No KEYSTORE_BASE64 secret found. Using the default debug key."
+          fi
+
       - name: Build Debug APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle assembleDebug --stacktrace
 
       - name: Upload LumaDynamicNotch APK
