@@ -244,7 +244,7 @@ class MainActivity : AppCompatActivity() {
             citySearchCard.addView(modeTv)
 
             val searchInput = EditText(this).apply {
-                hint = "Search any city (e.g. Karchi, Islambad, London, Tokyo)"
+                hint = "Search any city (e.g. Karachi, Islamabad, London, Tokyo)"
                 setText(if (prefs.getBoolean("use_custom_city", false)) prefs.getString("custom_city_name", "") ?: "" else "")
                 setTextColor(Color.WHITE)
                 setHintTextColor(Color.parseColor("#636366"))
@@ -933,7 +933,7 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener {
                     prefs.edit().putLong("goal_test_ms", System.currentTimeMillis()).apply()
                     broadcastRefreshWeather()
-                    Toast.makeText(this@MainActivity, "Notch par goal animation chal rahi hai", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@MainActivity, "Playing goal animation on notch", Toast.LENGTH_SHORT).show()
                 }
             }
             goalCard.addView(goalTestBtn)
@@ -963,8 +963,9 @@ class MainActivity : AppCompatActivity() {
                     else -> "#2C2C2E"
                 }
                 val txtColor = when {
+                    isLiveBtn -> Color.WHITE
                     isGoldenBtn || isSunnyBtn -> Color.parseColor("#FFD60A")
-                    else -> Color.WHITE
+                    else -> Color.parseColor("#E5E5EA")
                 }
                 val btn = Button(this).apply {
                     text = weatherType
