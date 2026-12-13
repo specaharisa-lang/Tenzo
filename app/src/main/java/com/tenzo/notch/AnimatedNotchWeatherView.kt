@@ -1232,7 +1232,6 @@ class AnimatedNotchWeatherView(
     canvas.translate(w * 0.56f, h * 0.52f)
     canvas.rotate(-26f)
 
-    // Cool teal-blue galactic glow
     particlePaint.shader = RadialGradient(
       0f,
       0f,
@@ -1248,7 +1247,6 @@ class AnimatedNotchWeatherView(
     canvas.drawOval(RectF(-w * 0.65f, -h * 0.42f, w * 0.65f, h * 0.42f), particlePaint)
     particlePaint.shader = null
 
-    // Warm golden-cream galactic core toward lower-right along the Milky Way
     particlePaint.shader = RadialGradient(
       w * 0.16f,
       h * 0.10f,
@@ -1264,7 +1262,6 @@ class AnimatedNotchWeatherView(
     canvas.drawCircle(w * 0.16f, h * 0.10f, max(w, h) * 0.34f, particlePaint)
     particlePaint.shader = null
 
-    // Subtle dark cosmic dust rift through the galactic plane
     particlePaint.shader = LinearGradient(
       0f,
       -h * 0.11f,
@@ -1281,7 +1278,6 @@ class AnimatedNotchWeatherView(
     canvas.drawRect(-w * 0.7f, -h * 0.11f, w * 0.7f, h * 0.11f, particlePaint)
     particlePaint.shader = null
 
-    // Dense micro-star dust scattered along the Milky Way band
     for (i in 0 until 46) {
       val sx = (((i * 61 + 17) % 100) / 100f - 0.5f) * w * 1.15f
       val spread = sin((i * 0.7f).toDouble()).toFloat() * h * 0.16f
@@ -1585,39 +1581,48 @@ class AnimatedNotchWeatherView(
   }
 
   private fun drawRealisticMoon(canvas: Canvas, cx: Float, cy: Float, radius: Float) {
-    val age = snapshot.lunarAgeDays
-    val rawFrac = (age / 29.530588853).toFloat().coerceIn(0f, 1f)
-    val frac = if (rawFrac < 0.08f || rawFrac > 0.92f) 0.22f else rawFrac
-    val blurSpread = 1.0f + expandProgress * 0.65f
-    val fade = 1f - expandProgress * 0.32f
+    val age = snapshot.lunarAgeDays.coerceIn(0.0, 29.530588853)
+    val frac = (age / 29.530588853).toFloat().coerceIn(0.02f, 0.98f)
+    val isWaxing = frac <= 0.5f
 
+    // ~6.5 seconds smooth breathing cycle (slow & battery-friendly)
+    val slowTimeSec = SystemClock.uptimeMillis() / 1000.0
+    val slowWave = (0.5 + 0.5 * sin(slowTimeSec * (2.0 * PI / 6.5))).toFloat()
+
+    // Day 1 stays subtle and opens smoothly from Day 2+
+    val dayVisibility = ((age - 0.5) / 2.2).toFloat().coerceIn(0.18f, 1.0f)
+    val blurSpread = 1.0f + expandProgress * 0.65f
+    val fade = (1f - expandProgress * 0.32f) * (0.55f + 0.45f * dayVisibility)
+
+    // Subtle outer ambient halo
     particlePaint.shader = RadialGradient(
       cx,
       cy,
-      radius * 2.5f * blurSpread,
+      radius * 2.4f * blurSpread,
       intArrayOf(
-        Color.argb((122 * fade).toInt(), 210, 224, 248),
-        Color.argb((46 * fade).toInt(), 165, 188, 228),
+        Color.argb((88 * fade).toInt().coerceIn(0, 255), 210, 224, 248),
+        Color.argb((34 * fade).toInt().coerceIn(0, 255), 165, 188, 228),
         Color.TRANSPARENT
       ),
-      floatArrayOf(0f, 0.48f, 1f),
+      floatArrayOf(0f, 0.5f, 1f),
       Shader.TileMode.CLAMP
     )
-    canvas.drawCircle(cx, cy, radius * 2.5f * blurSpread, particlePaint)
+    canvas.drawCircle(cx, cy, radius * 2.4f * blurSpread, particlePaint)
     particlePaint.shader = null
 
     val moonSave = canvas.save()
     val moonClip = Path().apply { addCircle(cx, cy, radius, Path.Direction.CW) }
     canvas.clipPath(moonClip)
 
+    // Base lunar surface
     particlePaint.shader = RadialGradient(
       cx + radius * 0.35f,
       cy - radius * 0.25f,
       radius * 1.85f,
       intArrayOf(
-        Color.argb((255 * fade).toInt(), 248, 249, 252),
-        Color.argb((255 * fade).toInt(), 212, 216, 224),
-        Color.argb((255 * fade).toInt(), 148, 154, 166)
+        Color.argb((240 * fade).toInt().coerceIn(0, 255), 246, 248, 252),
+        Color.argb((230 * fade).toInt().coerceIn(0, 255), 205, 210, 220),
+        Color.argb((220 * fade).toInt().coerceIn(0, 255), 142, 148, 160)
       ),
       floatArrayOf(0f, 0.58f, 1f),
       Shader.TileMode.CLAMP
@@ -1625,6 +1630,7 @@ class AnimatedNotchWeatherView(
     canvas.drawCircle(cx, cy, radius, particlePaint)
     particlePaint.shader = null
 
+    // Lunar maria (soft grey regions)
     val maria = arrayOf(
       floatArrayOf(0.28f, -0.22f, 0.34f),
       floatArrayOf(0.45f, 0.14f, 0.28f),
@@ -1641,8 +1647,8 @@ class AnimatedNotchWeatherView(
         my,
         mr,
         intArrayOf(
-          Color.argb((98 * fade).toInt(), 118, 124, 136),
-          Color.argb((44 * fade).toInt(), 132, 138, 150),
+          Color.argb((90 * fade).toInt().coerceIn(0, 255), 118, 124, 136),
+          Color.argb((40 * fade).toInt().coerceIn(0, 255), 132, 138, 150),
           Color.TRANSPARENT
         ),
         floatArrayOf(0f, 0.62f, 1f),
@@ -1652,6 +1658,7 @@ class AnimatedNotchWeatherView(
     }
     particlePaint.shader = null
 
+    // Craters
     val craters = arrayOf(
       floatArrayOf(0.46f, -0.12f, 0.13f),
       floatArrayOf(0.34f, 0.32f, 0.11f),
@@ -1667,7 +1674,7 @@ class AnimatedNotchWeatherView(
       val ky = cy + k[1] * radius
       val kr = k[2] * radius
 
-      particlePaint.color = Color.argb((85 * fade).toInt(), 255, 255, 255)
+      particlePaint.color = Color.argb((75 * fade).toInt().coerceIn(0, 255), 255, 255, 255)
       canvas.drawCircle(kx - kr * 0.16f, ky + kr * 0.14f, kr * 1.06f, particlePaint)
 
       particlePaint.shader = RadialGradient(
@@ -1675,9 +1682,9 @@ class AnimatedNotchWeatherView(
         ky - kr * 0.18f,
         kr,
         intArrayOf(
-          Color.argb((125 * fade).toInt(), 92, 98, 110),
-          Color.argb((92 * fade).toInt(), 126, 132, 144),
-          Color.argb((45 * fade).toInt(), 170, 176, 188)
+          Color.argb((115 * fade).toInt().coerceIn(0, 255), 92, 98, 110),
+          Color.argb((84 * fade).toInt().coerceIn(0, 255), 126, 132, 144),
+          Color.argb((40 * fade).toInt().coerceIn(0, 255), 170, 176, 188)
         ),
         floatArrayOf(0f, 0.68f, 1f),
         Shader.TileMode.CLAMP
@@ -1686,31 +1693,50 @@ class AnimatedNotchWeatherView(
       particlePaint.shader = null
     }
 
-    val isWaxing = frac <= 0.5f
+    // Shadow side (grey soft glow only, not flashing)
     val phaseNorm = if (isWaxing) (frac / 0.5f) else ((1.0f - frac) / 0.5f)
     val shadowOffset = if (isWaxing) {
-      -radius * (0.42f + 1.58f * phaseNorm)
+      -radius * (0.28f + 1.65f * phaseNorm)
     } else {
-      radius * (0.42f + 1.58f * phaseNorm)
+      radius * (0.28f + 1.65f * phaseNorm)
     }
     particlePaint.shader = RadialGradient(
       cx + shadowOffset,
       cy,
-      radius * 1.12f,
+      radius * 1.15f,
       intArrayOf(
-        Color.argb((206 * fade).toInt(), 10, 16, 30),
-        Color.argb((196 * fade).toInt(), 12, 19, 36),
-        Color.argb(0, 12, 19, 36)
+        Color.argb((198 * fade).toInt().coerceIn(0, 255), 14, 20, 34),
+        Color.argb((178 * fade).toInt().coerceIn(0, 255), 24, 32, 48),
+        Color.argb(0, 24, 32, 48)
       ),
-      floatArrayOf(0f, 0.87f, 1f),
+      floatArrayOf(0f, 0.88f, 1f),
       Shader.TileMode.CLAMP
     )
-    canvas.drawCircle(cx + shadowOffset, cy, radius * 1.12f, particlePaint)
+    canvas.drawCircle(cx + shadowOffset, cy, radius * 1.15f, particlePaint)
+    particlePaint.shader = null
+
+    // Bright side shine ONLY (slow 6.5s cycle on the illuminated side)
+    val brightSideX = if (isWaxing) cx + radius * 0.42f else cx - radius * 0.42f
+    val brightSideY = cy - radius * 0.20f
+    val shineAlpha = ((24f + 56f * slowWave) * fade * dayVisibility).toInt().coerceIn(0, 255)
+    particlePaint.shader = RadialGradient(
+      brightSideX,
+      brightSideY,
+      radius * 1.15f,
+      intArrayOf(
+        Color.argb(shineAlpha, 255, 253, 242),
+        Color.argb((shineAlpha * 0.45f).toInt(), 230, 240, 255),
+        Color.TRANSPARENT
+      ),
+      floatArrayOf(0f, 0.62f, 1f),
+      Shader.TileMode.CLAMP
+    )
+    canvas.drawCircle(brightSideX, brightSideY, radius * 1.15f, particlePaint)
     particlePaint.shader = null
 
     borderPaint.style = Paint.Style.STROKE
-    borderPaint.strokeWidth = (radius * 0.06f).coerceAtLeast(1f)
-    borderPaint.color = Color.argb((95 * fade).toInt(), 255, 255, 255)
+    borderPaint.strokeWidth = (radius * 0.055f).coerceAtLeast(1f)
+    borderPaint.color = Color.argb((82 * fade).toInt().coerceIn(0, 255), 255, 255, 255)
     canvas.drawCircle(cx, cy, radius - borderPaint.strokeWidth * 0.5f, borderPaint)
 
     canvas.restoreToCount(moonSave)
