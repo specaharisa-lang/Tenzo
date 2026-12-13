@@ -125,6 +125,9 @@ class AnimatedNotchWeatherView(
     private var touchMoved = false
     private var scrubbing = false
     private var scrubRatio = 0f
+    private val extrasDotsRect = RectF()
+    private val extrasPanelRect = RectF()
+    private var extrasOpen = false
 
     private val tabRects = Array(5) { RectF() }
     private val prevBtnRect = RectF()
@@ -765,6 +768,16 @@ class AnimatedNotchWeatherView(
                     invalidate()
                     return true
                 }
+                if (extrasOpen) {
+                    extrasOpen = false
+                    invalidate()
+                    return true
+                }
+                if (activeTab == 0 && isExpanded && expandProgress > 0.85f && extrasDotsRect.contains(tx, ty)) {
+                    extrasOpen = true
+                    invalidate()
+                    return true
+                }
                 val dx = tx - touchStartX
                 val swipedPeek = activePeek
                 if (swipedPeek != null && System.currentTimeMillis() < swipedPeek.expiresAtMs &&
@@ -1022,7 +1035,7 @@ class AnimatedNotchWeatherView(
         canvas.save()
         canvas.clipPath(leftSplitPath)
         drawAtmosphericBackdrop(canvas, w, h)
-        drawMiniWeatherGlyph(canvas, leftSplitRect.left + 16f * d, leftSplitRect.centerY(), 8f * d)
+        if (!showsCelestialBackdrop()) drawMiniWeatherGlyph(canvas, leftSplitRect.left + 16f * d, leftSplitRect.centerY(), 8f * d)
         primaryTextPaint.textSize = (12.5f * d).coerceIn(11f, h * 0.36f)
         primaryTextPaint.textAlign = Paint.Align.LEFT
         val tStr = formatTemp(snapshot.tempC)
@@ -1609,7 +1622,7 @@ class AnimatedNotchWeatherView(
         }
 
         val iconR = (8.5f * d).coerceAtMost(h * 0.25f)
-        drawMiniWeatherGlyph(canvas, padX + iconR, centerY, iconR)
+        if (!showsCelestialBackdrop()) drawMiniWeatherGlyph(canvas, padX + iconR, centerY, iconR)
 
         val tempStr = formatTemp(snapshot.tempC)
         primaryTextPaint.textSize = (13.5f * d).coerceIn(11f, h * 0.38f)
@@ -1778,6 +1791,7 @@ class AnimatedNotchWeatherView(
             3 -> drawPlacesTab(canvas, pad, contentTop, w - pad, contentBottom, d)
             4 -> sports.drawExpanded(canvas, RectF(pad, contentTop, w - pad, contentBottom))
         }
+        if (extrasOpen && activeTab == 0) drawExtrasPanel(canvas, pad, contentTop, w - pad, contentBottom, d)
 
         var bottomY = h - pad
         if (hasSportsStrip) {
@@ -1845,6 +1859,52 @@ class AnimatedNotchWeatherView(
         canvas.drawRoundRect(pad, barTop, pad + (w - pad * 2f) * progressRatio, barTop + 4f * d, 2f * d, 2f * d, badgePaint)
     }
 
+    // The big sun or moon in the sky already shows for these, so the small icon is skipped.
+    private fun showsCelestialBackdrop(): Boolean {
+        return isGoldenHourVisual() || weatherCondition == "sunny" ||
+            weatherCondition == "night_clear" || weatherCondition == "partly_cloudy"
+    }
+
+    // "Day 2 • Waxing Crescent" becomes "Moon Day 2".
+    private fun moonAgeShort(): String {
+        val day = snapshot.moonPhaseName.substringBefore(" •").trim()
+        return "Moon $day"
+    }
+
+    // Three dots in the top right of the Today tab. Tapping them opens the extra info panel.
+    private fun drawExtrasDots(canvas: Canvas, cx: Float, cy: Float, d: Float) {
+        extrasDotsRect.set(cx - 10f * d, cy - 10f * d, cx + 10f * d, cy + 10f * d)
+        particlePaint.color = if (extrasOpen) Color.WHITE else Color.argb(190, 255, 255, 255)
+        for (i in -1..1) {
+            canvas.drawCircle(cx + i * 4.5f * d, cy, 1.6f * d, particlePaint)
+        }
+    }
+
+    // Extra info panel with the same text size as the Today header. Tap anywhere to close.
+    private fun drawExtrasPanel(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float, d: Float) {
+        extrasPanelRect.set(left, top, right, bottom)
+        badgePaint.color = Color.argb(235, 10, 14, 26)
+        canvas.drawRoundRect(extrasPanelRect, 14f * d, 14f * d, badgePaint)
+        secondaryTextPaint.textSize = 10.5f * d
+        secondaryTextPaint.textAlign = Paint.Align.LEFT
+        secondaryTextPaint.color = Color.parseColor("#E2E8F0")
+        val items = arrayOf(
+            "Moon age: ${snapshot.moonPhaseName}",
+            "Air quality (US AQI): ${snapshot.aqiUs}",
+            "UV index: ${snapshot.uvIndex.toInt()}",
+            "Feels like: ${formatTemp(snapshot.feelsLikeC)}",
+            "Dew point: ${formatTemp(snapshot.dewPointC)}",
+            "Visibility: ${String.format(Locale.US, "%.1f", snapshot.visibilityKm)} km"
+        )
+        val colW = (right - left - 28f * d) / 2f
+        for (i in items.indices) {
+            val x = left + 14f * d + (i % 2) * colW
+            val y = top + 20f * d + (i / 2) * 16f * d
+            canvas.drawText(items[i], x, y, secondaryTextPaint)
+        }
+        canvas.drawText("Tap anywhere to close", left + 14f * d, bottom - 8f * d, secondaryTextPaint)
+    }
+
     private fun drawTodayTab(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float, d: Float) {
         val condLabel = formatConditionTitle(weatherCondition)
         val mainTemp = formatTempWithUnit(snapshot.tempC)
@@ -1862,7 +1922,20 @@ class AnimatedNotchWeatherView(
         secondaryTextPaint.textAlign = Paint.Align.LEFT
         secondaryTextPaint.color = Color.parseColor("#E2E8F0")
         val hiLo = "H:${formatTemp(snapshot.highC)} L:${formatTemp(snapshot.lowC)} • Feels ${formatTemp(snapshot.feelsLikeC)}"
-        canvas.drawText(hiLo, left + tempW + 10f * d, top + 26f * d, secondaryTextPaint)
+        // Night moon age and air quality go on the same line in the same size, only when they fit.
+        val infoPrefs = context.getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+        val infoRoom = (right - (left + tempW + 10f * d)) - 30f * d
+        var infoLine = hiLo
+        if (isNightModeActive() && infoPrefs.getBoolean("show_moon_expanded", true)) {
+            val withMoon = "$infoLine • ${moonAgeShort()}"
+            if (secondaryTextPaint.measureText(withMoon) <= infoRoom) infoLine = withMoon
+        }
+        if (infoPrefs.getBoolean("show_aqi_expanded", true)) {
+            val withAqi = "$infoLine • AQI ${snapshot.aqiUs}"
+            if (secondaryTextPaint.measureText(withAqi) <= infoRoom) infoLine = withAqi
+        }
+        canvas.drawText(infoLine, left + tempW + 10f * d, top + 26f * d, secondaryTextPaint)
+        drawExtrasDots(canvas, right - 10f * d, top + 10f * d, d)
 
         val metricsTop = top + 34f * d
         val metricsH = 26f * d
