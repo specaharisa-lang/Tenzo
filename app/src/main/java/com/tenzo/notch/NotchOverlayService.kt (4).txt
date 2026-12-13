@@ -1,0 +1,1528 @@
+package com.tenzo.notch
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
+import android.location.Geocoder
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
+import android.os.BatteryManager
+import android.os.Build
+import android.os.Bundle
+import android.os.IBinder
+import android.os.Looper
+import android.os.SystemClock
+import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
+import android.telephony.PhoneStateListener
+import android.telephony.TelephonyCallback
+import android.telephony.TelephonyManager
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.coroutines.resume
+import kotlin.math.abs
+
+data class HourlySlot(
+    val hourLabel: String,
+    val tempC: Double,
+    val condition: String,
+    val precipProb: Int
+)
+
+data class MinuteRainPoint(
+    val minuteOffset: Int,
+    val precipMm: Double,
+    val precipProb: Int
+)
+
+data class DailyForecastSlot(
+    val dayLabel: String,
+    val condition: String,
+    val highC: Double,
+    val lowC: Double,
+    val precipProb: Int,
+    val precipSumMm: Double
+)
+
+data class QuickLocationItem(
+    val label: String,
+    val lat: Double,
+    val lon: Double,
+    val isCurrentGps: Boolean = false
+)
+
+data class WeatherAlertItem(
+    val code: String,
+    val title: String,
+    val detail: String,
+    val severityColor: Int
+)
+
+data class WeatherSnapshot(
+    val areaAndCity: String,
+    val condition: String,
+    val tempC: Double,
+    val feelsLikeC: Double,
+    val highC: Double,
+    val lowC: Double,
+    val humidity: Int,
+    val windKmh: Double,
+    val windGustKmh: Double,
+    val pressureHpa: Double,
+    val dewPointC: Double,
+    val visibilityKm: Double,
+    val uvIndex: Double,
+    val precipChance: Int,
+    val precipSumMm: Double,
+    val aqiUs: Int,
+    val isDay: Boolean,
+    val isGoldenHour: Boolean,
+    val lunarAgeDays: Double,
+    val moonPhaseName: String,
+    val nowcastSummary: String,
+    val alerts: List<WeatherAlertItem>,
+    val hourly: List<HourlySlot>,
+    val minutely: List<MinuteRainPoint>,
+    val dailyForecast: List<DailyForecastSlot>,
+    val isFromOfflineCache: Boolean = false
+)
+
+data class BatteryTelemetry(
+    val percentage: Int = 100,
+    val isCharging: Boolean = false
+)
+
+data class MediaState(
+    val active: Boolean = false,
+    val isPlaying: Boolean = false,
+    val title: String = "",
+    val artist: String = "",
+    val album: String = "",
+    val packageName: String = "",
+    val appLabel: String = "",
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val playbackSpeed: Float = 1.0f,
+    val syncedAtElapsedMs: Long = 0L,
+    val artwork: Bitmap? = null,
+    val appIcon: Bitmap? = null
+)
+
+data class PeekAlert(
+    val packageName: String,
+    val appLabel: String,
+    val title: String,
+    val text: String,
+    val signature: String,
+    val expiresAtMs: Long,
+    val warning: Boolean = false
+)
+
+class NotchOverlayService : Service() {
+
+    private var windowManager: WindowManager? = null
+    private var overlayView: AnimatedNotchWeatherView? = null
+    private var windowParams: WindowManager.LayoutParams? = null
+    private val scope = CoroutineScope(Dispatchers.Main + Job())
+    private var isReceiverRegistered = false
+    private var callStartTimeMs: Long? = null
+    private var activeCallState: Int = TelephonyManager.CALL_STATE_IDLE
+    private val appIconCache = HashMap<String, Bitmap?>()
+
+    private var lastBatteryPct: Int = -1
+    private var lastChargingState: Boolean = false
+    private var chargeSessionCounter: Long = 0L
+    private var chargeExpandShownForCurrentPlug: Boolean = false
+
+    @Suppress("DEPRECATION")
+    private val legacyPhoneListener = object : PhoneStateListener() {
+        override fun onCallStateChanged(state: Int, phoneNumber: String?) {
+            handleCallStateChange(state)
+        }
+    }
+
+    private fun triggerSinglePlugExpandIfNeeded(pct: Int) {
+        if (chargeExpandShownForCurrentPlug) return
+        chargeExpandShownForCurrentPlug = true
+        chargeSessionCounter++
+        val now = System.currentTimeMillis()
+        overlayView?.showPeekAlertOnce(
+            PeekAlert(
+                packageName = packageName,
+                appLabel = "Battery",
+                title = "Charging Connected",
+                text = "Charging started",
+                signature = "charge_plug_session|$chargeSessionCounter",
+                expiresAtMs = now + 4500L
+            )
+        )
+    }
+
+    // Battery percentages are not shown in the notch, including inside other apps' charging notices.
+    private fun scrubBatteryPercent(text: String, title: String): String {
+        val combined = title + " " + text
+        if (!combined.contains("batter", ignoreCase = true) && !combined.contains("charg", ignoreCase = true)) {
+            return text
+        }
+        return text.replace(Regex("\\d{1,3}\\s*%"), "").replace(Regex("\\s{2,}"), " ").trim()
+    }
+
+    private val receiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            try {
+                when (intent?.action) {
+                    Intent.ACTION_BATTERY_CHANGED -> {
+                        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+                        val pct = if (level >= 0 && scale > 0) {
+                            ((level * 100f) / scale).toInt().coerceIn(0, 100)
+                        } else {
+                            100
+                        }
+                        val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+                        val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
+                        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || plugged != 0
+
+                        val transitionedToCharging = charging && !lastChargingState
+                        if (!charging && lastChargingState) {
+                            chargeExpandShownForCurrentPlug = false
+                        }
+
+                        if (pct != lastBatteryPct || charging != lastChargingState) {
+                            lastBatteryPct = pct
+                            lastChargingState = charging
+                            overlayView?.applyBatteryTelemetry(
+                                BatteryTelemetry(percentage = pct, isCharging = charging)
+                            )
+                        }
+
+                        if (transitionedToCharging) {
+                            triggerSinglePlugExpandIfNeeded(pct)
+                        }
+                    }
+                    Intent.ACTION_POWER_CONNECTED -> {
+                        val currentPct = if (lastBatteryPct >= 0) lastBatteryPct else 0
+                        lastChargingState = true
+                        overlayView?.applyBatteryTelemetry(
+                            BatteryTelemetry(percentage = currentPct, isCharging = true)
+                        )
+                        triggerSinglePlugExpandIfNeeded(currentPct)
+                    }
+                    Intent.ACTION_POWER_DISCONNECTED -> {
+                        val currentPct = if (lastBatteryPct >= 0) lastBatteryPct else 0
+                        lastChargingState = false
+                        chargeExpandShownForCurrentPlug = false
+                        overlayView?.applyBatteryTelemetry(
+                            BatteryTelemetry(percentage = currentPct, isCharging = false)
+                        )
+                    }
+                    Intent.ACTION_SCREEN_OFF -> {
+                        val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+                        if (prefs.getBoolean("pause_when_screen_off", true)) {
+                            overlayView?.setScreenActive(false)
+                        }
+                    }
+                    Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                        overlayView?.setScreenActive(true)
+                        fetchWeatherForecast()
+                    }
+                    Intent.ACTION_CONFIGURATION_CHANGED -> {
+                        updateWindowVisibilityAndPosition()
+                    }
+                    "com.tenzo.notch.PEEK_NOTIFICATION" -> {
+                        val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+                        if (prefs.getBoolean("smart_peek_enabled", true)) {
+                            val pkg = intent.getStringExtra("pkg") ?: ""
+                            if (isPackageAllowedForPeek(pkg, prefs.getString("peek_allowed_apps", "") ?: "")) {
+                                val appLabel = intent.getStringExtra("app_label") ?: "Alert"
+                                val title = intent.getStringExtra("title") ?: ""
+                                val text = scrubBatteryPercent(intent.getStringExtra("text") ?: "", title)
+                                val sig = intent.getStringExtra("sig") ?: "$pkg|$title|$text"
+                                // Charging notices change with every percent. Show only one per plug-in.
+                                val isChargingNotice = lastChargingState &&
+                                    (title + " " + text).contains("charg", ignoreCase = true)
+                                val suppressed = isChargingNotice && chargeExpandShownForCurrentPlug
+                                if (isChargingNotice) chargeExpandShownForCurrentPlug = true
+                                if (!suppressed) {
+                                    overlayView?.showPeekAlertOnce(
+                                        PeekAlert(
+                                            packageName = pkg,
+                                            appLabel = appLabel,
+                                            title = title,
+                                            text = text,
+                                            signature = sig,
+                                            expiresAtMs = System.currentTimeMillis() + 4500L
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    "com.tenzo.notch.REFRESH_WEATHER" -> {
+                        updateWindowVisibilityAndPosition()
+                        overlayView?.loadPrefsAndUpdate()
+                        fetchWeatherForecast()
+                    }
+                    else -> {
+                        updateWindowVisibilityAndPosition()
+                        overlayView?.loadPrefsAndUpdate()
+                    }
+                }
+            } catch (ignored: Exception) {
+            }
+        }
+    }
+
+    private fun isPackageAllowedForPeek(pkg: String, rawFilter: String): Boolean {
+        val trimmed = rawFilter.trim()
+        if (trimmed.isEmpty()) return true
+        val tokens = trimmed.split(",").map { it.trim().lowercase(Locale.US) }.filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return true
+        val lowerPkg = pkg.lowercase(Locale.US)
+        return tokens.any { lowerPkg.contains(it) }
+    }
+
+    private fun handleCallStateChange(state: Int) {
+        activeCallState = state
+        when (state) {
+            TelephonyManager.CALL_STATE_OFFHOOK -> {
+                if (callStartTimeMs == null) callStartTimeMs = System.currentTimeMillis()
+            }
+            TelephonyManager.CALL_STATE_IDLE -> {
+                callStartTimeMs = null
+            }
+        }
+        overlayView?.updateCallState(activeCallState, callStartTimeMs)
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        try {
+            windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+            createForegroundNotification()
+
+            val filter = IntentFilter().apply {
+                addAction("com.tenzo.notch.UPDATE_CONFIG")
+                addAction("com.tenzo.notch.REFRESH_WEATHER")
+                addAction("com.tenzo.notch.PEEK_NOTIFICATION")
+                addAction(Intent.ACTION_BATTERY_CHANGED)
+                addAction(Intent.ACTION_POWER_CONNECTED)
+                addAction(Intent.ACTION_POWER_DISCONNECTED)
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+                addAction(Intent.ACTION_CONFIGURATION_CHANGED)
+            }
+            ContextCompat.registerReceiver(
+                this,
+                receiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            isReceiverRegistered = true
+
+            val view = AnimatedNotchWeatherView(this) {
+                fetchWeatherForecast()
+            }
+            overlayView = view
+
+            val cachedSnap = loadOfflineWeatherCache()
+            if (cachedSnap != null) {
+                view.applyWeatherSnapshot(cachedSnap.copy(isFromOfflineCache = true))
+            }
+
+            val initialBattery = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            if (initialBattery != null) {
+                val level = initialBattery.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                val scale = initialBattery.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+                val pct = if (level >= 0 && scale > 0) {
+                    ((level * 100f) / scale).toInt().coerceIn(0, 100)
+                } else {
+                    100
+                }
+                val status = initialBattery.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+                val plugged = initialBattery.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
+                val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || plugged != 0
+                lastBatteryPct = pct
+                lastChargingState = charging
+                chargeExpandShownForCurrentPlug = charging
+                view.applyBatteryTelemetry(BatteryTelemetry(percentage = pct, isCharging = charging))
+            }
+
+            registerPhoneCallTracker()
+
+            val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            } else {
+                @Suppress("DEPRECATION")
+                WindowManager.LayoutParams.TYPE_SYSTEM_ALERT
+            }
+
+            val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+            val density = resources.displayMetrics.density
+            val topMarginPx = (prefs.getInt("notch_top_margin", 8) * density).toInt()
+            val offsetXPx = (prefs.getInt("notch_offset_x", 0) * density).toInt()
+
+            val params = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                overlayType,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                x = offsetXPx
+                y = topMarginPx
+            }
+            windowParams = params
+
+            windowManager?.addView(view, params)
+            view.post { updateWindowVisibilityAndPosition() }
+            updateWindowVisibilityAndPosition()
+            startWeatherAndLiveLoops()
+        } catch (ignored: Exception) {
+            stopSelf()
+        }
+    }
+
+    private fun saveOfflineWeatherCache(snap: WeatherSnapshot) {
+        try {
+            val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+            val root = JSONObject().apply {
+                put("areaAndCity", snap.areaAndCity)
+                put("condition", snap.condition)
+                put("tempC", snap.tempC)
+                put("feelsLikeC", snap.feelsLikeC)
+                put("highC", snap.highC)
+                put("lowC", snap.lowC)
+                put("humidity", snap.humidity)
+                put("windKmh", snap.windKmh)
+                put("windGustKmh", snap.windGustKmh)
+                put("pressureHpa", snap.pressureHpa)
+                put("dewPointC", snap.dewPointC)
+                put("visibilityKm", snap.visibilityKm)
+                put("uvIndex", snap.uvIndex)
+                put("precipChance", snap.precipChance)
+                put("precipSumMm", snap.precipSumMm)
+                put("aqiUs", snap.aqiUs)
+                put("isDay", snap.isDay)
+                put("isGoldenHour", snap.isGoldenHour)
+                put("lunarAgeDays", snap.lunarAgeDays)
+                put("moonPhaseName", snap.moonPhaseName)
+                put("nowcastSummary", snap.nowcastSummary)
+                put("cachedAtMs", System.currentTimeMillis())
+
+                val hArr = JSONArray()
+                snap.hourly.forEach {
+                    hArr.put(
+                        JSONObject().apply {
+                            put("hourLabel", it.hourLabel)
+                            put("tempC", it.tempC)
+                            put("condition", it.condition)
+                            put("precipProb", it.precipProb)
+                        }
+                    )
+                }
+                put("hourly", hArr)
+
+                val dArr = JSONArray()
+                snap.dailyForecast.forEach {
+                    dArr.put(
+                        JSONObject().apply {
+                            put("dayLabel", it.dayLabel)
+                            put("condition", it.condition)
+                            put("highC", it.highC)
+                            put("lowC", it.lowC)
+                            put("precipProb", it.precipProb)
+                            put("precipSumMm", it.precipSumMm)
+                        }
+                    )
+                }
+                put("dailyForecast", dArr)
+            }
+            prefs.edit().putString("offline_weather_cache_json", root.toString()).apply()
+        } catch (ignored: Exception) {
+        }
+    }
+
+    private fun loadOfflineWeatherCache(): WeatherSnapshot? {
+        return try {
+            val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+            val raw = prefs.getString("offline_weather_cache_json", null) ?: return null
+            val obj = JSONObject(raw)
+            val hourlyList = ArrayList<HourlySlot>()
+            val hArr = obj.optJSONArray("hourly")
+            if (hArr != null) {
+                for (i in 0 until hArr.length()) {
+                    val item = hArr.getJSONObject(i)
+                    hourlyList.add(
+                        HourlySlot(
+                            hourLabel = item.optString("hourLabel", "+1h"),
+                            tempC = item.optDouble("tempC", 25.0),
+                            condition = item.optString("condition", "sunny"),
+                            precipProb = item.optInt("precipProb", 0)
+                        )
+                    )
+                }
+            }
+
+            val dailyList = ArrayList<DailyForecastSlot>()
+            val dArr = obj.optJSONArray("dailyForecast")
+            if (dArr != null) {
+                for (i in 0 until dArr.length()) {
+                    val item = dArr.getJSONObject(i)
+                    dailyList.add(
+                        DailyForecastSlot(
+                            dayLabel = item.optString("dayLabel", "Day"),
+                            condition = item.optString("condition", "sunny"),
+                            highC = item.optDouble("highC", 28.0),
+                            lowC = item.optDouble("lowC", 18.0),
+                            precipProb = item.optInt("precipProb", 0),
+                            precipSumMm = item.optDouble("precipSumMm", 0.0)
+                        )
+                    )
+                }
+            }
+
+            WeatherSnapshot(
+                areaAndCity = obj.optString("areaAndCity", "Saved Location"),
+                condition = obj.optString("condition", "sunny"),
+                tempC = obj.optDouble("tempC", 25.0),
+                feelsLikeC = obj.optDouble("feelsLikeC", 26.0),
+                highC = obj.optDouble("highC", 29.0),
+                lowC = obj.optDouble("lowC", 18.0),
+                humidity = obj.optInt("humidity", 55),
+                windKmh = obj.optDouble("windKmh", 12.0),
+                windGustKmh = obj.optDouble("windGustKmh", 20.0),
+                pressureHpa = obj.optDouble("pressureHpa", 1013.0),
+                dewPointC = obj.optDouble("dewPointC", 15.0),
+                visibilityKm = obj.optDouble("visibilityKm", 10.0),
+                uvIndex = obj.optDouble("uvIndex", 3.0),
+                precipChance = obj.optInt("precipChance", 10),
+                precipSumMm = obj.optDouble("precipSumMm", 0.0),
+                aqiUs = obj.optInt("aqiUs", 45),
+                isDay = obj.optBoolean("isDay", true),
+                isGoldenHour = obj.optBoolean("isGoldenHour", false),
+                lunarAgeDays = obj.optDouble("lunarAgeDays", 1.5),
+                moonPhaseName = obj.optString("moonPhaseName", "Day 2 • Waxing Crescent"),
+                nowcastSummary = obj.optString("nowcastSummary", "Offline snapshot • Next 60m dry"),
+                alerts = emptyList(),
+                hourly = hourlyList,
+                minutely = emptyList(),
+                dailyForecast = dailyList,
+                isFromOfflineCache = true
+            )
+        } catch (ignored: Exception) {
+            null
+        }
+    }
+
+    private fun registerPhoneCallTracker() {
+        try {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+                return
+            }
+            val tm = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                tm.registerTelephonyCallback(mainExecutor, object : TelephonyCallback(), TelephonyCallback.CallStateListener {
+                    override fun onCallStateChanged(state: Int) {
+                        handleCallStateChange(state)
+                    }
+                })
+            } else {
+                @Suppress("DEPRECATION")
+                tm.listen(legacyPhoneListener, PhoneStateListener.LISTEN_CALL_STATE)
+            }
+        } catch (ignored: Exception) {
+        }
+    }
+
+    // Centre of the camera hole in screen pixels, read from the phone's display cutout (Android 9+).
+    // Returns null when the phone does not report a cutout at the top of the screen.
+    private fun cameraHoleCenter(view: View): Pair<Int, Int>? {
+        val cutout = view.rootWindowInsets?.displayCutout ?: return null
+        val topLimit = resources.displayMetrics.heightPixels * 0.25f
+        val hole = cutout.boundingRects
+            .filter { it.width() > 0 && it.height() > 0 && it.top < topLimit }
+            .minByOrNull { it.top }
+            ?: return null
+        return Pair(hole.centerX(), hole.centerY())
+    }
+
+    private fun updateWindowVisibilityAndPosition() {
+        val wm = windowManager ?: return
+        val view = overlayView ?: return
+        val params = windowParams ?: return
+        try {
+            val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+            val density = resources.displayMetrics.density
+            val targetW = WindowManager.LayoutParams.WRAP_CONTENT
+            val targetH = WindowManager.LayoutParams.WRAP_CONTENT
+            var targetX = (prefs.getInt("notch_offset_x", 0) * density).toInt()
+            var targetY = (prefs.getInt("notch_top_margin", 8) * density).toInt()
+            // Auto-detect: centre the notch on the camera hole that the phone reports.
+            if (prefs.getBoolean("auto_cutout", true)) {
+                val hole = cameraHoleCenter(view)
+                if (hole != null) {
+                    val notchHeightPx = (prefs.getInt("notch_height", 44) * density).toInt()
+                    targetX = hole.first - resources.displayMetrics.widthPixels / 2
+                    targetY = (hole.second - notchHeightPx / 2).coerceAtLeast(0)
+                }
+            }
+
+            val hideLandscape = prefs.getBoolean("hide_in_landscape", true)
+            val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            val targetVis = if (hideLandscape && isLandscape) View.GONE else View.VISIBLE
+
+            val layoutChanged = params.width != targetW ||
+                params.height != targetH ||
+                params.x != targetX ||
+                params.y != targetY
+
+            params.width = targetW
+            params.height = targetH
+            params.x = targetX
+            params.y = targetY
+            if (view.visibility != targetVis) {
+                view.visibility = targetVis
+            }
+
+            if (layoutChanged && view.isAttachedToWindow) {
+                wm.updateViewLayout(view, params)
+            }
+        } catch (ignored: Exception) {
+        }
+    }
+
+    private fun createForegroundNotification() {
+        val channelId = "tenzo_notch_service"
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val channel = NotificationChannel(
+                    channelId,
+                    "LumaDynamicNotch Weather Island",
+                    NotificationManager.IMPORTANCE_LOW
+                )
+                val manager = getSystemService(NotificationManager::class.java)
+                manager?.createNotificationChannel(channel)
+            }
+            val notification: Notification = NotificationCompat.Builder(this, channelId)
+                .setContentTitle("LumaDynamicNotch • Pro Weather Island")
+                .setContentText("Single-Plug Charge Peek & Soft Expanded Blur")
+                .setSmallIcon(android.R.drawable.ic_menu_compass)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setOngoing(true)
+                .build()
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(7001, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(7001, notification)
+            }
+        } catch (ignored: Exception) {
+        }
+    }
+
+    private fun startWeatherAndLiveLoops() {
+        scope.launch {
+            while (isActive) {
+                fetchWeatherForecast()
+                delay(300_000)
+            }
+        }
+        scope.launch {
+            while (isActive) {
+                pollActiveMediaSession()
+                overlayView?.tickLiveActivity()
+                delay(650)
+            }
+        }
+    }
+
+    private fun resolveAppIconBitmap(pkg: String): Pair<String, Bitmap?> {
+        if (pkg.isBlank()) return Pair("Media", null)
+        val appLabel = try {
+            val info = packageManager.getApplicationInfo(pkg, 0)
+            packageManager.getApplicationLabel(info).toString()
+        } catch (ignored: Exception) {
+            pkg.substringAfterLast(".").replaceFirstChar { it.uppercase() }
+        }
+
+        if (appIconCache.containsKey(pkg)) {
+            return Pair(appLabel, appIconCache[pkg])
+        }
+
+        val bmp = try {
+            val drawable: Drawable = packageManager.getApplicationIcon(pkg)
+            if (drawable is BitmapDrawable && drawable.bitmap != null) {
+                Bitmap.createScaledBitmap(drawable.bitmap, 72, 72, true)
+            } else {
+                val b = Bitmap.createBitmap(72, 72, Bitmap.Config.ARGB_8888)
+                val c = Canvas(b)
+                drawable.setBounds(0, 0, 72, 72)
+                drawable.draw(c)
+                b
+            }
+        } catch (ignored: Exception) {
+            null
+        }
+        appIconCache[pkg] = bmp
+        return Pair(appLabel, bmp)
+    }
+
+    private fun resolvePlaybackPositionAndAnchor(pb: PlaybackState?, durationMs: Long): Pair<Long, Long> {
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (pb == null) return Pair(0L, nowElapsed)
+
+        val rawPos = pb.position.coerceAtLeast(0L)
+        val anchorElapsed = if (pb.lastPositionUpdateTime > 0L) {
+            val wallDiff = (System.currentTimeMillis() - pb.lastPositionUpdateTime).coerceAtLeast(0L)
+            (nowElapsed - wallDiff).coerceAtLeast(0L)
+        } else {
+            nowElapsed
+        }
+
+        val clampedPos = if (durationMs > 0L && rawPos > durationMs) 0L else rawPos
+        return Pair(clampedPos, anchorElapsed)
+    }
+
+    private fun pollActiveMediaSession() {
+        val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("media_pill_enabled", true)) {
+            overlayView?.applyMediaState(MediaState(active = false))
+            return
+        }
+        try {
+            val msm = getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: return
+            val comp = ComponentName(this, NotchNotificationListenerService::class.java)
+            val controllers: List<MediaController> = msm.getActiveSessions(comp)
+            val chosen = controllers.firstOrNull { ctrl ->
+                val state = ctrl.playbackState?.state
+                state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_PAUSED || state == PlaybackState.STATE_BUFFERING
+            } ?: controllers.firstOrNull()
+
+            if (chosen == null) {
+                overlayView?.applyMediaState(MediaState(active = false))
+                return
+            }
+
+            val meta = chosen.metadata
+            val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)
+                ?: meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
+                ?: chosen.packageName.substringAfterLast(".")
+            val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+                ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+                ?: ""
+            val album = meta?.getString(MediaMetadata.METADATA_KEY_ALBUM) ?: ""
+            val rawDuration = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
+            val durationMs = if (rawDuration > 0L) rawDuration else 0L
+
+            val pb = chosen.playbackState
+            val isPlaying = pb?.state == PlaybackState.STATE_PLAYING
+            val speed = if (isPlaying) {
+                val s = pb?.playbackSpeed ?: 1.0f
+                if (s > 0.05f) s else 1.0f
+            } else {
+                0.0f
+            }
+            val (anchorPosMs, anchorElapsedMs) = resolvePlaybackPositionAndAnchor(pb, durationMs)
+
+            val artBitmap = meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+                ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+                ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+
+            val (appLabel, appIcon) = resolveAppIconBitmap(chosen.packageName)
+
+            overlayView?.applyMediaState(
+                MediaState(
+                    active = true,
+                    isPlaying = isPlaying,
+                    title = title,
+                    artist = artist,
+                    album = album,
+                    packageName = chosen.packageName,
+                    appLabel = appLabel,
+                    positionMs = anchorPosMs,
+                    durationMs = durationMs,
+                    playbackSpeed = speed,
+                    syncedAtElapsedMs = anchorElapsedMs,
+                    artwork = artBitmap,
+                    appIcon = appIcon
+                ),
+                controller = chosen
+            )
+        } catch (ignored: SecurityException) {
+            overlayView?.applyMediaState(MediaState(active = false))
+        } catch (ignored: Exception) {
+        }
+    }
+
+    private fun computeLunarAgeAndPhase(nowMs: Long = System.currentTimeMillis()): Pair<Double, String> {
+        val synodicDays = 29.530588853
+        val refNewMoonMs = 947182440000L
+        val daysSinceRef = (nowMs - refNewMoonMs) / 86_400_000.0
+        val rawAge = ((daysSinceRef % synodicDays) + synodicDays) % synodicDays
+        val dayNum = (rawAge.toInt() + 1).coerceIn(1, 30)
+        val phaseLabel = when {
+            rawAge < 1.2 || rawAge > 28.4 -> "Day $dayNum • New Moon"
+            rawAge < 7.38 -> "Day $dayNum • Waxing Crescent"
+            rawAge < 8.88 -> "Day $dayNum • First Quarter"
+            rawAge < 14.76 -> "Day $dayNum • Waxing Gibbous"
+            rawAge < 16.26 -> "Day $dayNum • Full Moon"
+            rawAge < 22.15 -> "Day $dayNum • Waning Gibbous"
+            rawAge < 23.65 -> "Day $dayNum • Last Quarter"
+            else -> "Day $dayNum • Waning Crescent"
+        }
+        return Pair(rawAge, phaseLabel)
+    }
+
+    private fun isHighLandslideTerrain(locationLabel: String, lat: Double, lon: Double): Boolean {
+        val lower = locationLabel.lowercase(Locale.US)
+        val highlandKeywords = listOf(
+            "murree", "nathia", "gali", "muzaffarabad", "pir chanasi", "neelum",
+            "swat", "kalam", "malam jabba", "chitral", "dir", "kohistan", "shangla",
+            "buner", "mansehra", "abbottabad", "balakot", "naran", "kaghan", "gilgit",
+            "hunza", "skardu", "ghizer", "bagh", "rawalakot", "kashmir", "himalaya",
+            "karakoram", "hindu kush", "margalla", "quetta", "ziarat"
+        )
+        if (highlandKeywords.any { lower.contains(it) }) return true
+        return lat in 33.2..37.2 && lon in 71.0..77.8
+    }
+
+    private fun buildWeatherAlerts(
+        locationLabel: String,
+        lat: Double,
+        lon: Double,
+        tempC: Double,
+        feelsC: Double,
+        highC: Double,
+        windKmh: Double,
+        uvIndex: Double,
+        precipChance: Int,
+        precipSumMm: Double,
+        aqiUs: Int,
+        code: Int
+    ): List<WeatherAlertItem> {
+        val list = ArrayList<WeatherAlertItem>()
+        val isMountainZone = isHighLandslideTerrain(locationLabel, lat, lon)
+
+        if (code in listOf(95, 96, 99)) {
+            list.add(
+                WeatherAlertItem(
+                    code = "STORM",
+                    title = "Thunderstorm Warning",
+                    detail = "Lightning & gusty outflow risk nearby",
+                    severityColor = Color.parseColor("#FF453A")
+                )
+            )
+        }
+
+        val isSevereFlood = precipSumMm >= 45.0 || (code in listOf(65, 82, 96, 99) && precipSumMm >= 25.0)
+        val isModerateFloodRisk = precipSumMm >= 20.0 || (precipChance >= 85 && precipSumMm >= 12.0)
+        if (isSevereFlood) {
+            list.add(
+                WeatherAlertItem(
+                    code = "FLOOD",
+                    title = "Flood & Flash Flood Alert",
+                    detail = "Heavy rain ${String.format(Locale.US, "%.0f", precipSumMm)}mm • Avoid low-lying & nullah routes",
+                    severityColor = Color.parseColor("#FF2D55")
+                )
+            )
+        } else if (isModerateFloodRisk) {
+            list.add(
+                WeatherAlertItem(
+                    code = "FLOOD",
+                    title = "Urban / River Flood Watch",
+                    detail = "Rainfall ${String.format(Locale.US, "%.0f", precipSumMm)}mm • Waterlogging & drainage overflow risk",
+                    severityColor = Color.parseColor("#FF9F0A")
+                )
+            )
+        }
+
+        val landslideTriggered = (isMountainZone && (precipSumMm >= 12.0 || code in listOf(63, 65, 81, 82, 95, 96, 99))) ||
+            (precipSumMm >= 35.0 && windKmh >= 30.0)
+        if (landslideTriggered) {
+            list.add(
+                WeatherAlertItem(
+                    code = "SLIDE",
+                    title = "Landslide & Mudslide Alert",
+                    detail = if (isMountainZone) {
+                        "Hill slope & mountain road rockfall/slide risk"
+                    } else {
+                        "Heavy rain + wind slope instability risk"
+                    },
+                    severityColor = Color.parseColor("#FF6B00")
+                )
+            )
+        }
+
+        if (tempC >= 40.0 || feelsC >= 42.0 || highC >= 42.0) {
+            list.add(
+                WeatherAlertItem(
+                    code = "HEAT",
+                    title = "Extreme Heatwave Alert",
+                    detail = "Feels ${feelsC.toInt()}°C • High ${highC.toInt()}°C • Stay hydrated",
+                    severityColor = Color.parseColor("#FF6B00")
+                )
+            )
+        } else if (tempC >= 35.0 || feelsC >= 37.0) {
+            list.add(
+                WeatherAlertItem(
+                    code = "WARM",
+                    title = "Heat Advisory",
+                    detail = "Elevated heat stress • Feels ${feelsC.toInt()}°C",
+                    severityColor = Color.parseColor("#FF9F0A")
+                )
+            )
+        }
+
+        if (windKmh >= 45.0) {
+            list.add(
+                WeatherAlertItem(
+                    code = "WIND",
+                    title = "High Wind Warning",
+                    detail = "Strong gusts up to ${windKmh.toInt()} km/h",
+                    severityColor = Color.parseColor("#64D2FF")
+                )
+            )
+        }
+
+        if (uvIndex >= 8.0) {
+            list.add(
+                WeatherAlertItem(
+                    code = "UV",
+                    title = "High UV Radiation Alert",
+                    detail = "UV Index ${uvIndex.toInt()} • Sun protection advised",
+                    severityColor = Color.parseColor("#FFD60A")
+                )
+            )
+        }
+
+        if (aqiUs >= 150) {
+            list.add(
+                WeatherAlertItem(
+                    code = "AQI",
+                    title = "Unhealthy Air Quality",
+                    detail = "US AQI $aqiUs • Limit prolonged outdoor exertion",
+                    severityColor = Color.parseColor("#FF453A")
+                )
+            )
+        } else if (precipChance >= 75 && !isSevereFlood && !isModerateFloodRisk) {
+            list.add(
+                WeatherAlertItem(
+                    code = "RAIN",
+                    title = "Heavy Rain Advisory",
+                    detail = "Precipitation chance ${precipChance}% • ${String.format(Locale.US, "%.0f", precipSumMm)}mm",
+                    severityColor = Color.parseColor("#0A84FF")
+                )
+            )
+        }
+
+        return list
+    }
+
+    private fun parseLocalDayTimeMs(isoString: String): Long? {
+        return try {
+            val clean = if (isoString.length >= 16) isoString.substring(0, 16) else isoString
+            SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.getDefault()).parse(clean)?.time
+        } catch (ignored: Exception) {
+            null
+        }
+    }
+
+    private fun resolveSyncedDaylight(apiIsDay: Boolean, sunriseIso: String, sunsetIso: String): Boolean {
+        val nowMs = System.currentTimeMillis()
+        val srMs = parseLocalDayTimeMs(sunriseIso)
+        val ssMs = parseLocalDayTimeMs(sunsetIso)
+        return if (srMs != null && ssMs != null && ssMs > srMs) {
+            nowMs in srMs..ssMs
+        } else {
+            apiIsDay
+        }
+    }
+
+    private fun resolveSlotDaylight(timeStr: String, sunriseIso: String, sunsetIso: String, fallbackIsDay: Boolean): Boolean {
+        val slotMs = parseLocalDayTimeMs(timeStr)
+        val srMs = parseLocalDayTimeMs(sunriseIso)
+        val ssMs = parseLocalDayTimeMs(sunsetIso)
+        return if (slotMs != null && srMs != null && ssMs != null && ssMs > srMs) {
+            slotMs in srMs..ssMs
+        } else {
+            fallbackIsDay
+        }
+    }
+
+    private fun buildNowcastSummary(minutely: List<MinuteRainPoint>, precipChance: Int): String {
+        if (minutely.isEmpty()) {
+            return if (precipChance >= 60) "Rain likely soon (${precipChance}%)" else "Dry next 60m (${precipChance}%)"
+        }
+        val firstWet = minutely.firstOrNull { it.precipMm >= 0.15 || it.precipProb >= 65 }
+        val isRainingNow = (minutely.firstOrNull()?.precipMm ?: 0.0) >= 0.15
+        return when {
+            isRainingNow -> {
+                val firstDry = minutely.firstOrNull { it.precipMm < 0.15 && it.precipProb < 40 }
+                if (firstDry != null) "Raining now • eases in ~${firstDry.minuteOffset}m"
+                else "Active rain across next 60m"
+            }
+            firstWet != null -> "Rain possible in ~${firstWet.minuteOffset}m (${firstWet.precipProb}%)"
+            else -> "Clear / Dry for next 60m"
+        }
+    }
+
+    private fun fetchWeatherForecast() {
+        scope.launch(Dispatchers.IO) {
+            try {
+                val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+                val activeOverrideLat = if (prefs.contains("quick_loc_lat")) prefs.getFloat("quick_loc_lat", 0f).toDouble() else null
+                val activeOverrideLon = if (prefs.contains("quick_loc_lon")) prefs.getFloat("quick_loc_lon", 0f).toDouble() else null
+                val activeOverrideName = prefs.getString("quick_loc_name", null)
+
+                val useCustomCity = prefs.getBoolean("use_custom_city", false)
+                val customName = prefs.getString("custom_city_name", "") ?: ""
+                val customLat = prefs.getString("custom_city_lat", "")?.toDoubleOrNull()
+                val customLon = prefs.getString("custom_city_lon", "")?.toDoubleOrNull()
+
+                val targetCoords: Pair<Double, Double>?
+                val locationLabel: String
+
+                if (!activeOverrideName.isNullOrBlank() && activeOverrideLat != null && activeOverrideLon != null && (activeOverrideLat != 0.0 || activeOverrideLon != 0.0)) {
+                    targetCoords = Pair(activeOverrideLat, activeOverrideLon)
+                    locationLabel = activeOverrideName
+                } else if (useCustomCity && customLat != null && customLon != null && customName.isNotBlank()) {
+                    targetCoords = Pair(customLat, customLon)
+                    locationLabel = customName
+                } else {
+                    targetCoords = resolveFreshDeviceCoordinates()
+                    if (targetCoords == null) {
+                        val fallback = loadOfflineWeatherCache()
+                        withContext(Dispatchers.Main) {
+                            if (fallback != null) {
+                                overlayView?.applyWeatherSnapshot(fallback.copy(isFromOfflineCache = true))
+                            } else {
+                                overlayView?.setStatusNote("Location Off / Permission Needed")
+                            }
+                        }
+                        return@launch
+                    }
+                    locationLabel = resolveExactAreaAndCity(targetCoords.first, targetCoords.second)
+                    prefs.edit()
+                        .putString("detected_location_label", locationLabel)
+                        .putFloat("gps_cached_lat", targetCoords.first.toFloat())
+                        .putFloat("gps_cached_lon", targetCoords.second.toFloat())
+                        .apply()
+                }
+
+                val lat = targetCoords.first
+                val lon = targetCoords.second
+
+                val weatherUrl =
+                    "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon" +
+                        "&current=temperature_2m,relative_humidity_2m,apparent_temperature,dew_point_2m,surface_pressure,visibility,is_day,weather_code,wind_speed_10m,wind_gusts_10m,uv_index,cloud_cover" +
+                        "&minutely_15=precipitation,precipitation_probability" +
+                        "&hourly=temperature_2m,weather_code,precipitation_probability,cloud_cover" +
+                        "&daily=temperature_2m_max,temperature_2m_min,weather_code,sunrise,sunset,precipitation_probability_max,precipitation_sum" +
+                        "&timezone=auto&forecast_days=14"
+
+                val conn = (URL(weatherUrl).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 8500
+                    readTimeout = 8500
+                }
+                val root = JSONObject(conn.inputStream.bufferedReader().readText())
+                conn.disconnect()
+
+                var aqiUs = 42
+                try {
+                    val aqiUrl = "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=$lat&longitude=$lon&current=us_aqi"
+                    val aqiConn = (URL(aqiUrl).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 4000
+                        readTimeout = 4000
+                    }
+                    val aqiRoot = JSONObject(aqiConn.inputStream.bufferedReader().readText())
+                    aqiConn.disconnect()
+                    aqiUs = aqiRoot.getJSONObject("current").optInt("us_aqi", 42)
+                } catch (ignored: Exception) {
+                }
+
+                val current = root.getJSONObject("current")
+                val tempC = current.getDouble("temperature_2m")
+                val feelsC = current.getDouble("apparent_temperature")
+                val dewPointC = current.optDouble("dew_point_2m", tempC - ((100 - current.getInt("relative_humidity_2m")) / 5.0))
+                val pressureHpa = current.optDouble("surface_pressure", 1013.0)
+                val visibilityKm = (current.optDouble("visibility", 10000.0) / 1000.0).coerceIn(0.1, 50.0)
+                val humidity = current.getInt("relative_humidity_2m")
+                val windKmh = current.getDouble("wind_speed_10m")
+                val windGustKmh = current.optDouble("wind_gusts_10m", windKmh * 1.35)
+                val uvIndex = current.optDouble("uv_index", 3.0)
+                val cloudCover = current.optInt("cloud_cover", 25)
+                val apiIsDay = current.optInt("is_day", 1) == 1
+                val code = current.getInt("weather_code")
+
+                val daily = root.getJSONObject("daily")
+                val highC = daily.getJSONArray("temperature_2m_max").getDouble(0)
+                val lowC = daily.getJSONArray("temperature_2m_min").getDouble(0)
+                val sunriseIso = daily.getJSONArray("sunrise").getString(0)
+                val sunsetIso = daily.getJSONArray("sunset").getString(0)
+                val precipChance = daily.getJSONArray("precipitation_probability_max").optInt(0, 0)
+                val precipSumMm = daily.optJSONArray("precipitation_sum")?.optDouble(0, 0.0) ?: 0.0
+
+                val dailyCodesArr = daily.optJSONArray("weather_code")
+                val dailyMaxArr = daily.getJSONArray("temperature_2m_max")
+                val dailyMinArr = daily.getJSONArray("temperature_2m_min")
+                val dailyProbArr = daily.optJSONArray("precipitation_probability_max")
+                val dailySumArr = daily.optJSONArray("precipitation_sum")
+                val dailyTimeArr = daily.optJSONArray("time")
+
+                val dayFmtIn = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+                val dayFmtOut = SimpleDateFormat("EEE", Locale.US)
+                val dailyForecast = ArrayList<DailyForecastSlot>()
+                val dayCount = minOf(14, dailyMaxArr.length())
+                for (d in 0 until dayCount) {
+                    val dLabel = if (d == 0) {
+                        "Today"
+                    } else if (d == 1) {
+                        "Tom"
+                    } else {
+                        try {
+                            val parsed = dayFmtIn.parse(dailyTimeArr?.optString(d, "") ?: "")
+                            if (parsed != null) dayFmtOut.format(parsed) else "D${d + 1}"
+                        } catch (ignored: Exception) {
+                            "D${d + 1}"
+                        }
+                    }
+                    val dCode = dailyCodesArr?.optInt(d, code) ?: code
+                    dailyForecast.add(
+                        DailyForecastSlot(
+                            dayLabel = dLabel,
+                            condition = mapWmoCode(
+                                code = dCode,
+                                isDay = true,
+                                humidity = humidity,
+                                windKmh = windKmh,
+                                cloudCover = cloudCover,
+                                aqiUs = aqiUs
+                            ),
+                            highC = dailyMaxArr.getDouble(d),
+                            lowC = dailyMinArr.getDouble(d),
+                            precipProb = dailyProbArr?.optInt(d, 0) ?: 0,
+                            precipSumMm = dailySumArr?.optDouble(d, 0.0) ?: 0.0
+                        )
+                    )
+                }
+
+                val minutelyList = ArrayList<MinuteRainPoint>()
+                val m15Obj = root.optJSONObject("minutely_15")
+                if (m15Obj != null) {
+                    val mPrecip = m15Obj.optJSONArray("precipitation")
+                    val mProb = m15Obj.optJSONArray("precipitation_probability")
+                    val mLen = minOf(8, mPrecip?.length() ?: 0)
+                    for (i in 0 until mLen) {
+                        minutelyList.add(
+                            MinuteRainPoint(
+                                minuteOffset = (i + 1) * 15,
+                                precipMm = mPrecip?.optDouble(i, 0.0) ?: 0.0,
+                                precipProb = mProb?.optInt(i, precipChance) ?: precipChance
+                            )
+                        )
+                    }
+                }
+                val nowcastText = buildNowcastSummary(minutelyList, precipChance)
+
+                val isDay = resolveSyncedDaylight(apiIsDay, sunriseIso, sunsetIso)
+                val golden = checkIsGoldenHour(sunriseIso, sunsetIso)
+
+                val hourlyObj = root.getJSONObject("hourly")
+                val timesArr = hourlyObj.getJSONArray("time")
+                val tempsArr = hourlyObj.getJSONArray("temperature_2m")
+                val codesArr = hourlyObj.getJSONArray("weather_code")
+                val probArr = hourlyObj.optJSONArray("precipitation_probability")
+                val slotCloudsArr = hourlyObj.optJSONArray("cloud_cover")
+
+                val currentHourPrefix = SimpleDateFormat("yyyy-MM-dd'T'HH", Locale.getDefault()).format(Date())
+                var startIdx = 0
+                for (i in 0 until timesArr.length()) {
+                    if (timesArr.getString(i).startsWith(currentHourPrefix)) {
+                        startIdx = i
+                        break
+                    }
+                }
+
+                val slots = ArrayList<HourlySlot>()
+                for (offset in 0 until 6) {
+                    val idx = (startIdx + offset).coerceAtMost(timesArr.length() - 1)
+                    val timeStr = timesArr.getString(idx)
+                    val hrLabel = if (offset == 0) "Now" else timeStr.substringAfter("T").take(5)
+                    val slotDay = resolveSlotDaylight(timeStr, sunriseIso, sunsetIso, isDay)
+                    val slotCloud = slotCloudsArr?.optInt(idx, cloudCover) ?: cloudCover
+                    slots.add(
+                        HourlySlot(
+                            hourLabel = hrLabel,
+                            tempC = tempsArr.getDouble(idx),
+                            condition = mapWmoCode(
+                                code = codesArr.getInt(idx),
+                                isDay = slotDay,
+                                humidity = humidity,
+                                windKmh = windKmh,
+                                cloudCover = slotCloud,
+                                aqiUs = aqiUs
+                            ),
+                            precipProb = probArr?.optInt(idx, 0) ?: 0
+                        )
+                    )
+                }
+
+                val (lunarAge, moonPhaseName) = computeLunarAgeAndPhase()
+                val alerts = buildWeatherAlerts(
+                    locationLabel = locationLabel,
+                    lat = lat,
+                    lon = lon,
+                    tempC = tempC,
+                    feelsC = feelsC,
+                    highC = highC,
+                    windKmh = windKmh,
+                    uvIndex = uvIndex,
+                    precipChance = precipChance,
+                    precipSumMm = precipSumMm,
+                    aqiUs = aqiUs,
+                    code = code
+                )
+
+                val syncedCondition = mapWmoCode(
+                    code = code,
+                    isDay = isDay,
+                    humidity = humidity,
+                    windKmh = windKmh,
+                    cloudCover = cloudCover,
+                    aqiUs = aqiUs
+                )
+
+                val snapshot = WeatherSnapshot(
+                    areaAndCity = locationLabel,
+                    condition = syncedCondition,
+                    tempC = tempC,
+                    feelsLikeC = feelsC,
+                    highC = highC,
+                    lowC = lowC,
+                    humidity = humidity,
+                    windKmh = windKmh,
+                    windGustKmh = windGustKmh,
+                    pressureHpa = pressureHpa,
+                    dewPointC = dewPointC,
+                    visibilityKm = visibilityKm,
+                    uvIndex = uvIndex,
+                    precipChance = precipChance,
+                    precipSumMm = precipSumMm,
+                    aqiUs = aqiUs,
+                    isDay = isDay,
+                    isGoldenHour = golden,
+                    lunarAgeDays = lunarAge,
+                    moonPhaseName = moonPhaseName,
+                    nowcastSummary = nowcastText,
+                    alerts = alerts,
+                    hourly = slots,
+                    minutely = minutelyList,
+                    dailyForecast = dailyForecast,
+                    isFromOfflineCache = false
+                )
+
+                saveOfflineWeatherCache(snapshot)
+
+                withContext(Dispatchers.Main) {
+                    overlayView?.applyWeatherSnapshot(snapshot)
+                }
+            } catch (ignored: Exception) {
+                val cached = loadOfflineWeatherCache()
+                withContext(Dispatchers.Main) {
+                    if (cached != null) {
+                        overlayView?.applyWeatherSnapshot(cached.copy(isFromOfflineCache = true))
+                    } else {
+                        overlayView?.setStatusNote("Sync Retry Pending")
+                    }
+                }
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun resolveFreshDeviceCoordinates(): Pair<Double, Double>? {
+        val hasFine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!hasFine && !hasCoarse) return null
+
+        val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
+        val providers = listOf(
+            LocationManager.GPS_PROVIDER,
+            LocationManager.NETWORK_PROVIDER,
+            LocationManager.PASSIVE_PROVIDER
+        )
+
+        var bestLast: Location? = null
+        for (p in providers) {
+            val loc = try {
+                lm.getLastKnownLocation(p)
+            } catch (ignored: Exception) {
+                null
+            }
+            if (loc != null && (bestLast == null || loc.time > bestLast.time)) {
+                bestLast = loc
+            }
+        }
+
+        val isStale = bestLast == null || (System.currentTimeMillis() - bestLast.time) > 300_000L
+        if (isStale) {
+            val fresh = withContext(Dispatchers.Main) {
+                withTimeoutOrNull(6000L) {
+                    suspendCancellableCoroutine<Location?> { cont ->
+                        val activeProvider = when {
+                            lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
+                            lm.isProviderEnabled(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
+                            else -> null
+                        }
+                        if (activeProvider == null) {
+                            cont.resume(null)
+                            return@suspendCancellableCoroutine
+                        }
+                        val listener = object : LocationListener {
+                            override fun onLocationChanged(location: Location) {
+                                try {
+                                    lm.removeUpdates(this)
+                                } catch (ignored: Exception) {
+                                }
+                                if (cont.isActive) cont.resume(location)
+                            }
+                            @Deprecated("Deprecated in Java")
+                            override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+                            override fun onProviderEnabled(provider: String) {}
+                            override fun onProviderDisabled(provider: String) {}
+                        }
+                        try {
+                            lm.requestLocationUpdates(activeProvider, 0L, 0f, listener, Looper.getMainLooper())
+                            cont.invokeOnCancellation {
+                                try {
+                                    lm.removeUpdates(listener)
+                                } catch (ignored: Exception) {
+                                }
+                            }
+                        } catch (ignored: Exception) {
+                            if (cont.isActive) cont.resume(null)
+                        }
+                    }
+                }
+            }
+            if (fresh != null) {
+                return Pair(fresh.latitude, fresh.longitude)
+            }
+        }
+
+        return bestLast?.let { Pair(it.latitude, it.longitude) }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun resolveExactAreaAndCity(lat: Double, lon: Double): String {
+        return try {
+            val geocoder = Geocoder(this, Locale.getDefault())
+            val list = geocoder.getFromLocation(lat, lon, 1)
+            if (!list.isNullOrEmpty()) {
+                val addr = list[0]
+                val area = addr.subLocality ?: addr.thoroughfare ?: addr.subAdminArea
+                val city = addr.locality ?: addr.adminArea ?: addr.countryName
+                when {
+                    !area.isNullOrBlank() && !city.isNullOrBlank() && !area.equals(city, ignoreCase = true) -> "$area, $city"
+                    !city.isNullOrBlank() -> city
+                    !area.isNullOrBlank() -> area
+                    else -> String.format(Locale.US, "%.2f°, %.2f°", lat, lon)
+                }
+            } else {
+                String.format(Locale.US, "%.2f°, %.2f°", lat, lon)
+            }
+        } catch (ignored: Exception) {
+            String.format(Locale.US, "%.2f°, %.2f°", lat, lon)
+        }
+    }
+
+    private fun checkIsGoldenHour(sunriseIso: String, sunsetIso: String): Boolean {
+        return try {
+            val now = System.currentTimeMillis()
+            val sr = parseLocalDayTimeMs(sunriseIso) ?: return false
+            val ss = parseLocalDayTimeMs(sunsetIso) ?: return false
+            val windowMs = 45 * 60 * 1000L
+            abs(now - sr) <= windowMs || abs(now - ss) <= windowMs
+        } catch (ignored: Exception) {
+            false
+        }
+    }
+
+    private fun mapWmoCode(
+        code: Int,
+        isDay: Boolean,
+        humidity: Int = 55,
+        windKmh: Double = 10.0,
+        cloudCover: Int = 25,
+        aqiUs: Int = 42
+    ): String {
+        return when (code) {
+            0 -> if (windKmh >= 34.0) "windy" else if (isDay) "sunny" else "night_clear"
+            1 -> if (windKmh >= 34.0) {
+                "windy"
+            } else if (cloudCover >= 55) {
+                "clouds"
+            } else if (isDay) {
+                "partly_cloudy"
+            } else {
+                "night_clear"
+            }
+            2 -> if (windKmh >= 36.0) {
+                "windy"
+            } else if (cloudCover >= 75) {
+                "clouds"
+            } else {
+                "partly_cloudy"
+            }
+            3 -> if (windKmh >= 38.0) "windy" else "grey_sky"
+            45 -> if (humidity >= 88) "mist" else "fog"
+            48 -> "fog"
+            51, 53, 55, 56, 57 -> "drizzle"
+            61, 63, 65, 66, 67, 80, 81, 82 -> "rain"
+            71, 73, 75, 77, 85, 86 -> "snow"
+            95, 96, 99 -> "thunder"
+            else -> if (windKmh >= 36.0) "windy" else if (aqiUs >= 180 && humidity < 65) "haze" else "grey_sky"
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (isReceiverRegistered) {
+            try {
+                unregisterReceiver(receiver)
+            } catch (ignored: Exception) {
+            }
+            isReceiverRegistered = false
+        }
+        try {
+            val tm = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+            @Suppress("DEPRECATION")
+            tm?.listen(legacyPhoneListener, PhoneStateListener.LISTEN_NONE)
+        } catch (ignored: Exception) {
+        }
+        scope.cancel()
+        overlayView?.stopAnimator()
+        overlayView?.let { v ->
+            try {
+                if (v.isAttachedToWindow) {
+                    windowManager?.removeView(v)
+                }
+            } catch (ignored: Exception) {
+            }
+        }
+        overlayView = null
+    }
+}
+
+class NotchNotificationListenerService : NotificationListenerService() {
+    private val lastSeenBySig = HashMap<String, Long>()
+
+    override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        try {
+            val item = sbn ?: return
+            if (item.packageName == packageName) return
+            val extras = item.notification?.extras ?: return
+            val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim() ?: ""
+            val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim() ?: ""
+            if (title.isEmpty() && text.isEmpty()) return
+
+            val sig = "${item.packageName}|${title.lowercase(Locale.US)}|${text.lowercase(Locale.US)}"
+            val now = System.currentTimeMillis()
+            val prevAt = lastSeenBySig[sig] ?: 0L
+            if (now - prevAt < 180_000L) {
+                return
+            }
+            lastSeenBySig[sig] = now
+            if (lastSeenBySig.size > 120) {
+                val cutoff = now - 600_000L
+                lastSeenBySig.entries.removeAll { it.value < cutoff }
+            }
+
+            val appLabel = try {
+                val info = packageManager.getApplicationInfo(item.packageName, 0)
+                packageManager.getApplicationLabel(info).toString()
+            } catch (ignored: Exception) {
+                item.packageName.substringAfterLast(".")
+            }
+
+            sendBroadcast(
+                Intent("com.tenzo.notch.PEEK_NOTIFICATION")
+                    .setPackage(packageName)
+                    .putExtra("pkg", item.packageName)
+                    .putExtra("app_label", appLabel)
+                    .putExtra("title", title)
+                    .putExtra("text", text)
+                    .putExtra("sig", sig)
+            )
+        } catch (ignored: Exception) {
+        }
+    }
+}
+
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context?, intent: Intent?) {
+        try {
+            if (context != null && intent?.action == Intent.ACTION_BOOT_COMPLETED) {
+                val prefs = context.getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+                if (prefs.getBoolean("overlay_enabled", false)) {
+                    val serviceIntent = Intent(context, NotchOverlayService::class.java)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        context.startForegroundService(serviceIntent)
+                    } else {
+                        context.startService(serviceIntent)
+                    }
+                }
+            }
+        } catch (ignored: Exception) {
+        }
+    }
+}
