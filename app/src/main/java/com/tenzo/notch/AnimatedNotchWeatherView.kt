@@ -62,6 +62,7 @@ class AnimatedNotchWeatherView(
     private var activePeek: PeekAlert? = null
     private var peekAutoExpanded = false
     private val displayedPeekSignatures = LinkedHashSet<String>()
+    private val dismissedWarningSigs = HashSet<String>()
 
     private var mediaState = MediaState()
     private var activeMediaController: MediaController? = null
@@ -251,6 +252,7 @@ class AnimatedNotchWeatherView(
         } else if (callState == TelephonyManager.CALL_STATE_OFFHOOK || (mediaState.active && mediaState.isPlaying)) {
             invalidate()
         }
+        refreshWeatherWarnings()
     }
 
     fun showPeekAlertOnce(peek: PeekAlert) {
@@ -310,6 +312,7 @@ class AnimatedNotchWeatherView(
             }
         }
         rebuildQuickPlacesList()
+        refreshWeatherWarnings()
         invalidate()
     }
 
@@ -710,13 +713,16 @@ class AnimatedNotchWeatherView(
 
     @SuppressLint("ClickableViewAccessibility")
     private fun dismissActivePeek() {
+        val gone = activePeek
         activePeek = null
-        if (peekAutoExpanded && isExpanded) {
+        if (gone != null && gone.warning) dismissedWarningSigs.add(gone.signature)
+        // Shows the next weather warning, or collapses the notch when none is left.
+        refreshWeatherWarnings()
+        if (activePeek == null && peekAutoExpanded && isExpanded) {
             peekAutoExpanded = false
             setExpandedState(false)
-        } else {
-            invalidate()
         }
+        invalidate()
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -797,6 +803,10 @@ class AnimatedNotchWeatherView(
                 if (isExpanded && expandProgress > 0.85f) {
                     val peek = activePeek
                     if (peek != null && System.currentTimeMillis() < peek.expiresAtMs) {
+                        if (peek.warning) {
+                            dismissActivePeek()
+                            return true
+                        }
                         if (openAppBtnRect.contains(tx, ty)) {
                             launchAppByPackage(peek.packageName)
                             activePeek = null
@@ -1804,6 +1814,91 @@ class AnimatedNotchWeatherView(
         }
     }
 
+    // Weather warnings from the alert list. They show in the notch as red popups until swiped away.
+    private fun currentWarningPeeks(): List<PeekAlert> {
+        return snapshot.alerts.map { alert ->
+            PeekAlert(
+                packageName = "weather.warning",
+                appLabel = "WEATHER WARNING",
+                title = alert.title,
+                text = alert.detail,
+                signature = "wx|" + alert.code,
+                expiresAtMs = Long.MAX_VALUE,
+                warning = true
+            )
+        }
+    }
+
+    // Shows the next weather warning the user has not dismissed. Notification peeks always go first.
+    private fun refreshWeatherWarnings() {
+        val warnings = currentWarningPeeks()
+        val liveSigs = warnings.map { it.signature }.toSet()
+        dismissedWarningSigs.retainAll(liveSigs)
+        val current = activePeek
+        if (current != null) {
+            if (!current.warning) return
+            if (current.signature in liveSigs) return
+            activePeek = null
+        }
+        val next = warnings.firstOrNull { it.signature !in dismissedWarningSigs }
+        if (next == null) {
+            if (peekAutoExpanded && isExpanded) {
+                peekAutoExpanded = false
+                setExpandedState(false)
+            }
+            return
+        }
+        activePeek = next
+        if (!isExpanded) {
+            peekAutoExpanded = true
+            setExpandedState(true)
+        } else {
+            peekAutoExpanded = false
+            invalidate()
+        }
+    }
+
+    private fun drawWarningPeekCard(canvas: Canvas, w: Float, h: Float, d: Float, pad: Float, peek: PeekAlert) {
+        badgePaint.color = Color.argb(70, 255, 69, 58)
+        canvas.drawRoundRect(pad, pad, pad + 130f * d, pad + 22f * d, 11f * d, 11f * d, badgePaint)
+        primaryTextPaint.textSize = 10f * d
+        primaryTextPaint.textAlign = Paint.Align.CENTER
+        primaryTextPaint.color = Color.parseColor("#FF453A")
+        canvas.drawText("WEATHER WARNING", pad + 65f * d, pad + 14.5f * d, primaryTextPaint)
+
+        primaryTextPaint.textAlign = Paint.Align.RIGHT
+        primaryTextPaint.color = Color.parseColor("#E5E5EA")
+        canvas.drawText("Swipe to dismiss", w - pad, pad + 14.5f * d, primaryTextPaint)
+
+        cardRect.set(pad, pad + 30f * d, w - pad, h - pad - 18f * d)
+        badgePaint.color = Color.argb(60, 255, 69, 58)
+        canvas.drawRoundRect(cardRect, 16f * d, 16f * d, badgePaint)
+
+        primaryTextPaint.textSize = 14f * d
+        primaryTextPaint.textAlign = Paint.Align.LEFT
+        primaryTextPaint.color = Color.parseColor("#FF453A")
+        canvas.drawText(
+            ellipsizeText(peek.title, primaryTextPaint, cardRect.width() - 24f * d),
+            cardRect.left + 12f * d,
+            cardRect.top + 22f * d,
+            primaryTextPaint
+        )
+
+        secondaryTextPaint.textSize = 12f * d
+        secondaryTextPaint.textAlign = Paint.Align.LEFT
+        secondaryTextPaint.color = Color.WHITE
+        canvas.drawText(
+            ellipsizeText(peek.text, secondaryTextPaint, cardRect.width() - 24f * d),
+            cardRect.left + 12f * d,
+            cardRect.top + 42f * d,
+            secondaryTextPaint
+        )
+
+        val barTop = h - pad - 10f * d
+        badgePaint.color = Color.parseColor("#FF453A")
+        canvas.drawRoundRect(pad, barTop, w - pad, barTop + 4f * d, 2f * d, 2f * d, badgePaint)
+    }
+
     private fun drawSingleExpandPeekCard(
         canvas: Canvas,
         w: Float,
@@ -1812,6 +1907,10 @@ class AnimatedNotchWeatherView(
         pad: Float,
         peek: PeekAlert
     ) {
+        if (peek.warning) {
+            drawWarningPeekCard(canvas, w, h, d, pad, peek)
+            return
+        }
         val remainMs = (peek.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L)
         val progressRatio = (remainMs / 4500f).coerceIn(0f, 1f)
 
@@ -1872,9 +1971,14 @@ class AnimatedNotchWeatherView(
     }
 
     // Three dots in the top right of the Today tab. Tapping them opens the extra info panel.
+    // Three dots in the top right of the Today tab. They turn red while a weather warning is active.
     private fun drawExtrasDots(canvas: Canvas, cx: Float, cy: Float, d: Float) {
         extrasDotsRect.set(cx - 10f * d, cy - 10f * d, cx + 10f * d, cy + 10f * d)
-        particlePaint.color = if (extrasOpen) Color.WHITE else Color.argb(190, 255, 255, 255)
+        particlePaint.color = when {
+            snapshot.alerts.isNotEmpty() -> Color.parseColor("#FF453A")
+            extrasOpen -> Color.WHITE
+            else -> Color.argb(190, 255, 255, 255)
+        }
         for (i in -1..1) {
             canvas.drawCircle(cx + i * 4.5f * d, cy, 1.6f * d, particlePaint)
         }
@@ -1887,6 +1991,24 @@ class AnimatedNotchWeatherView(
         canvas.drawRoundRect(extrasPanelRect, 14f * d, 14f * d, badgePaint)
         secondaryTextPaint.textSize = 10.5f * d
         secondaryTextPaint.textAlign = Paint.Align.LEFT
+        var rowTop = top + 20f * d
+        val warnings = currentWarningPeeks()
+        if (warnings.isEmpty()) {
+            secondaryTextPaint.color = Color.parseColor("#8E8E93")
+            canvas.drawText("No active weather warnings", left + 14f * d, rowTop, secondaryTextPaint)
+        } else {
+            secondaryTextPaint.color = Color.parseColor("#FF453A")
+            for (warning in warnings.take(2)) {
+                canvas.drawText(
+                    ellipsizeText("WARNING: ${warning.title}", secondaryTextPaint, right - left - 28f * d),
+                    left + 14f * d,
+                    rowTop,
+                    secondaryTextPaint
+                )
+                rowTop += 15f * d
+            }
+        }
+        rowTop += 6f * d
         secondaryTextPaint.color = Color.parseColor("#E2E8F0")
         val items = arrayOf(
             "Moon age: ${snapshot.moonPhaseName}",
@@ -1899,7 +2021,7 @@ class AnimatedNotchWeatherView(
         val colW = (right - left - 28f * d) / 2f
         for (i in items.indices) {
             val x = left + 14f * d + (i % 2) * colW
-            val y = top + 20f * d + (i / 2) * 16f * d
+            val y = rowTop + (i / 2) * 16f * d
             canvas.drawText(items[i], x, y, secondaryTextPaint)
         }
         canvas.drawText("Tap anywhere to close", left + 14f * d, bottom - 8f * d, secondaryTextPaint)
@@ -2245,92 +2367,4 @@ class AnimatedNotchWeatherView(
             canvas.drawRoundRect(
                 progressBarRect.left,
                 progressBarRect.top,
-                progressBarRect.left + progressBarRect.width() * ratio,
-                progressBarRect.bottom,
-                1.5f * d,
-                1.5f * d,
-                badgePaint
-            )
-            // Grab handle: a dot on the bar that grows while the user drags it.
-            val knobR = (if (scrubbing) 4.5f else 3.2f) * d
-            badgePaint.color = Color.WHITE
-            canvas.drawCircle(progressBarRect.left + progressBarRect.width() * ratio, progressBarRect.centerY(), knobR, badgePaint)
-        }
-    }
-
-    private fun drawOutlineAndBatteryGlow(
-        canvas: Canvas,
-        w: Float,
-        h: Float,
-        d: Float,
-        radius: Float,
-        isAppleNotch: Boolean
-    ) {
-        val topAlert = snapshot.alerts.firstOrNull()
-        val showBatteryGlow = batteryEdgeGlowEnabled && (batteryInfo.isCharging || batteryInfo.percentage <= 20)
-
-        if (showBatteryGlow) {
-            val pulse = 0.60f + 0.40f * sin(phase * 1.8f)
-            val glowColor = if (batteryInfo.isCharging) {
-                Color.argb((195 * pulse).toInt(), 48, 209, 88)
-            } else {
-                Color.argb((210 * pulse).toInt(), 255, 69, 58)
-            }
-            glowPaint.color = glowColor
-            glowPaint.strokeWidth = 2.6f * d
-            if (isAppleNotch) {
-                canvas.drawPath(clipPath, glowPaint)
-            } else {
-                canvas.drawRoundRect(islandRect, radius, radius, glowPaint)
-            }
-        } else if (topAlert != null) {
-            borderPaint.color = topAlert.severityColor
-            borderPaint.strokeWidth = 1.8f * d
-            if (isAppleNotch) {
-                canvas.drawPath(clipPath, borderPaint)
-            } else {
-                canvas.drawRoundRect(islandRect, radius, radius, borderPaint)
-            }
-        } else {
-            borderPaint.color = Color.argb(68, 255, 255, 255)
-            borderPaint.strokeWidth = 1.2f * d
-            if (isAppleNotch) {
-                canvas.drawPath(clipPath, borderPaint)
-            } else {
-                canvas.drawRoundRect(islandRect, radius, radius, borderPaint)
-            }
-        }
-    }
-
-    private fun formatConditionTitle(cond: String): String {
-        return when (cond) {
-            "sunny" -> "Sunny"
-            "partly_cloudy" -> "Partly Cloudy"
-            "golden_hour" -> "Golden Hour"
-            "night_clear" -> "Clear Night"
-            "clouds" -> "Cloudy"
-            "grey_sky" -> "Overcast"
-            "rain" -> "Rain"
-            "drizzle" -> "Drizzle"
-            "thunder" -> "Thunderstorm"
-            "snow" -> "Snow"
-            "hail" -> "Hail"
-            "mist" -> "Mist"
-            "fog" -> "Dense Fog"
-            "windy" -> "Windy"
-            "dust" -> "Dusty"
-            "haze" -> "Haze"
-            else -> cond.replaceFirstChar { it.uppercase() }
-        }
-    }
-
-    private fun ellipsizeText(text: String, paint: Paint, maxWidth: Float): String {
-        if (maxWidth <= 8f) return ""
-        if (paint.measureText(text) <= maxWidth) return text
-        var end = text.length
-        while (end > 1 && paint.measureText(text.substring(0, end) + "…") > maxWidth) {
-            end--
-        }
-        return text.substring(0, end) + "…"
-    }
-}
+                progressBarRect.left + progressBarRect.width() * ra
