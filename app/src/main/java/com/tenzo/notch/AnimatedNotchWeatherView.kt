@@ -150,6 +150,7 @@ class AnimatedNotchWeatherView(
   private val progressBarRect = RectF()
   private val openAppBtnRect = RectF()
   private val refreshBtnRect = RectF()
+  private val settingsBtnRect = RectF()
 
   private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
   private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -899,6 +900,12 @@ class AnimatedNotchWeatherView(
               return true
             }
             activePeek = null
+            setExpandedState(false)
+            return true
+          }
+
+          if (settingsBtnRect.contains(tx, ty)) {
+            launchAppByPackage(context.packageName)
             setExpandedState(false)
             return true
           }
@@ -2197,7 +2204,7 @@ class AnimatedNotchWeatherView(
     primaryTextPaint.textSize = 14.5f * d
     primaryTextPaint.textAlign = Paint.Align.LEFT
     primaryTextPaint.color = Color.WHITE
-    val titleAvailW = w - pad * 2f - 122f * d
+    val titleAvailW = w - pad * 2f - 144f * d
     val locTitle = ellipsizeText(snapshot.areaAndCity, primaryTextPaint, titleAvailW)
     canvas.drawText(locTitle, pad, pad + 14f * d, primaryTextPaint)
 
@@ -2206,26 +2213,37 @@ class AnimatedNotchWeatherView(
     secondaryTextPaint.textAlign = Paint.Align.LEFT
     secondaryTextPaint.color = Color.parseColor("#CBD5E1")
     val subLine = if (statusNote.isNotBlank()) "${dateFmt.format(Date())} • $statusNote" else dateFmt.format(Date())
-    canvas.drawText(ellipsizeText(subLine, secondaryTextPaint, titleAvailW + 20f * d), pad, pad + 28f * d, secondaryTextPaint)
+    canvas.drawText(ellipsizeText(subLine, secondaryTextPaint, titleAvailW + 12f * d), pad, pad + 28f * d, secondaryTextPaint)
 
-    refreshBtnRect.set(w - pad - 110f * d, pad + 1f * d, w - pad - 72f * d, pad + 23f * d)
+    val batRect = RectF(w - pad - 54f * d, pad + 1f * d, w - pad, pad + 23f * d)
+    settingsBtnRect.set(batRect.left - 24f * d, pad + 1f * d, batRect.left - 4f * d, pad + 23f * d)
+    refreshBtnRect.set(settingsBtnRect.left - 42f * d, pad + 1f * d, settingsBtnRect.left - 4f * d, pad + 23f * d)
+
     badgePaint.color = Color.argb(65, 255, 255, 255)
     canvas.drawRoundRect(refreshBtnRect, 11f * d, 11f * d, badgePaint)
-    primaryTextPaint.textSize = 9.5f * d
+    primaryTextPaint.textSize = 9.2f * d
     primaryTextPaint.textAlign = Paint.Align.CENTER
-    canvas.drawText("↻ Sync", refreshBtnRect.centerX(), refreshBtnRect.centerY() + 3.5f * d, primaryTextPaint)
+    primaryTextPaint.color = Color.WHITE
+    canvas.drawText("↻ Sync", refreshBtnRect.centerX(), refreshBtnRect.centerY() + 3.2f * d, primaryTextPaint)
 
-    val batRect = RectF(w - pad - 66f * d, pad + 1f * d, w - pad, pad + 23f * d)
+    badgePaint.color = Color.argb(72, 10, 132, 255)
+    canvas.drawRoundRect(settingsBtnRect, 10f * d, 10f * d, badgePaint)
+    primaryTextPaint.textSize = 11.5f * d
+    primaryTextPaint.textAlign = Paint.Align.CENTER
+    primaryTextPaint.color = Color.parseColor("#93C5FD")
+    canvas.drawText("⚙", settingsBtnRect.centerX(), settingsBtnRect.centerY() + 4f * d, primaryTextPaint)
+
     badgePaint.color = when {
       batteryInfo.isCharging -> Color.argb(75, 48, 209, 88)
       batteryInfo.percentage <= 20 -> Color.argb(85, 255, 69, 58)
       else -> Color.argb(55, 255, 255, 255)
     }
     canvas.drawRoundRect(batRect, 11f * d, 11f * d, badgePaint)
-    primaryTextPaint.textSize = 10f * d
+    primaryTextPaint.textSize = 9.5f * d
     primaryTextPaint.textAlign = Paint.Align.CENTER
+    primaryTextPaint.color = Color.WHITE
     val batText = if (batteryInfo.isCharging) "⚡${batteryInfo.percentage}%" else "${batteryInfo.percentage}%"
-    canvas.drawText(batText, batRect.centerX(), batRect.centerY() + 3.5f * d, primaryTextPaint)
+    canvas.drawText(batText, batRect.centerX(), batRect.centerY() + 3.4f * d, primaryTextPaint)
 
     val showSportsTab = sports.isEnabled()
     val tabTop = pad + 35f * d
