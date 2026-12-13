@@ -94,6 +94,7 @@ class MainActivity : AppCompatActivity() {
     private val styleButtons = ArrayList<TextView>()
     private val presetButtons = ArrayList<TextView>()
     private var batteryStatusView: TextView? = null
+    private var cutoutStatusView: TextView? = null
     private val chargeModeButtons = ArrayList<TextView>()
 
     private val searchExecutor = Executors.newSingleThreadExecutor()
@@ -802,36 +803,15 @@ class MainActivity : AppCompatActivity() {
 
             mainLayout.addView(createSectionHeader("CAMERA CUTOUT"))
             val cutoutCard = createIosCard()
-            val cutoutRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
+            val cutoutStatus = TextView(this).apply {
+                textSize = 13f
+                setTextColor(Color.parseColor("#E5E5EA"))
             }
-            val cutoutCol = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
-            }
-            cutoutCol.addView(TextView(this).apply {
-                text = "Auto-detect camera cutout"
-                textSize = 15f
-                setTextColor(Color.WHITE)
-                paint.isFakeBoldText = true
-            })
-            cutoutCol.addView(TextView(this).apply {
-                text = "Places the notch over the camera hole on Android 9 and newer. Turn off to use the presets and sliders below."
-                textSize = 11.5f
-                setTextColor(Color.parseColor("#8E8E93"))
-            })
-            val cutoutSwitch = IosToggleSwitch(this).apply {
-                isChecked = prefs.getBoolean("auto_cutout", true)
-                setOnCheckedChangeListener { enabled ->
-                    prefs.edit().putBoolean("auto_cutout", enabled).apply()
-                    broadcastUpdate()
-                }
-            }
-            cutoutRow.addView(cutoutCol)
-            cutoutRow.addView(cutoutSwitch)
-            cutoutCard.addView(cutoutRow)
+            cutoutStatusView = cutoutStatus
+            cutoutCard.addView(cutoutStatus)
+            cutoutCard.addView(createSetupButton("Detect camera position now") { detectCameraPosition(true) })
             mainLayout.addView(cutoutCard)
+            updateCutoutStatus()
             mainLayout.addView(createSectionHeader("PHONE CUTOUT PRESETS"))
             val presetCard = createIosCard()
             val presetGrid = GridLayout(this).apply { columnCount = 2 }
@@ -1427,6 +1407,11 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         refreshBatteryStatus()
+        updateCutoutStatus()
+        window.decorView.post {
+            val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+            if (!prefs.getBoolean("camera_detected", false)) detectCameraPosition(false)
+        }
         super.onResume()
         try {
             val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
@@ -1538,6 +1523,65 @@ class MainActivity : AppCompatActivity() {
                 setMargins(0, 18, 0, 4)
             }
             setBackgroundColor(Color.parseColor("#2C2C2E"))
+        }
+    }
+
+    // Shows whether the camera position has been detected yet.
+    private fun updateCutoutStatus() {
+        val statusView = cutoutStatusView ?: return
+        val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+        statusView.text = if (prefs.getBoolean("camera_detected", false)) {
+            "Camera position is set. Use the sliders below to change the width, height or position."
+        } else {
+            "Camera position not detected yet. Tap the button below."
+        }
+    }
+
+    // Reads the camera hole once, stores the notch position and updates the sliders.
+    // The user can change everything afterwards with the sliders.
+    private fun detectCameraPosition(showMessage: Boolean) {
+        val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+        val hole = findCameraHoleCenter()
+        if (hole == null) {
+            cutoutStatusView?.text = "No camera cutout found on this phone. Use the sliders below to place the notch."
+            return
+        }
+        val density = resources.displayMetrics.density
+        val notchHeightDp = prefs.getInt("notch_height", 44)
+        val topDp = (hole.second / density - notchHeightDp / 2f).toInt().coerceIn(0, 50)
+        val offsetDp = ((hole.first - resources.displayMetrics.widthPixels / 2f) / density).toInt().coerceIn(-60, 60)
+        prefs.edit()
+            .putInt("notch_top_margin", topDp)
+            .putInt("notch_offset_x", offsetDp)
+            .putBoolean("camera_detected", true)
+            .apply()
+        topMarginSeek?.progress = topDp
+        topMarginValText?.text = "$topDp dp"
+        offsetXSeek?.progress = offsetDp + 60
+        offsetXValText?.text = "$offsetDp dp"
+        broadcastUpdate()
+        updateCutoutStatus()
+        if (showMessage) {
+            Toast.makeText(this, "Camera position set", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // Centre of the camera hole in screen pixels, or null when the phone reports no cutout.
+    @Suppress("DEPRECATION")
+    private fun findCameraHoleCenter(): Pair<Int, Int>? {
+        return try {
+            val cutout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                windowManager.currentWindowMetrics.windowInsets.displayCutout
+            } else {
+                window.decorView.rootWindowInsets?.displayCutout
+            }
+            val screenHeight = resources.displayMetrics.heightPixels
+            val hole = cutout?.boundingRects
+                ?.filter { it.width() > 0 && it.height() > 0 && it.top < screenHeight * 0.25f }
+                ?.minByOrNull { it.top }
+            if (hole == null) null else Pair(hole.centerX(), hole.centerY())
+        } catch (ignored: Exception) {
+            null
         }
     }
 
