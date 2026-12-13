@@ -623,14 +623,14 @@ class NotchOverlayService : Service() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val channel = NotificationChannel(
                     channelId,
-                    "Tenzo Weather Island",
+                    "LumaDynamicNotch Weather Island",
                     NotificationManager.IMPORTANCE_LOW
                 )
                 val manager = getSystemService(NotificationManager::class.java)
                 manager?.createNotificationChannel(channel)
             }
             val notification: Notification = NotificationCompat.Builder(this, channelId)
-                .setContentTitle("Tenzo OS • Pro Weather Island")
+                .setContentTitle("LumaDynamicNotch • Pro Weather Island")
                 .setContentText("Single-Plug Charge Peek & Soft Expanded Blur")
                 .setSmallIcon(android.R.drawable.ic_menu_compass)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
