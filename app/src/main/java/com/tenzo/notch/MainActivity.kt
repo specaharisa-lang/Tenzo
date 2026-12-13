@@ -1071,24 +1071,28 @@ class MainActivity : AppCompatActivity() {
             }
             val weathers = arrayOf(
                 "Live GPS", "Sunny", "Partly Cloudy",
-                "Golden Hour", "Night Clear", "Clouds",
-                "Rain", "Thunder", "Snow",
-                "Drizzle", "Hail", "Fog",
-                "Mist", "Windy", "Dust"
+                "Golden Hour", "Night Clear", "Stargazing",
+                "Clouds", "Rain", "Thunder",
+                "Snow", "Drizzle", "Hail",
+                "Fog", "Mist", "Windy",
+                "Dust"
             )
             weathers.forEach { weatherType ->
                 val isLiveBtn = weatherType == "Live GPS"
                 val isGoldenBtn = weatherType == "Golden Hour"
                 val isSunnyBtn = weatherType == "Sunny"
+                val isStargazingBtn = weatherType == "Stargazing"
                 val bgHex = when {
                     isLiveBtn -> "#0A84FF"
                     isGoldenBtn -> "#5C3D06"
                     isSunnyBtn -> "#4D3B00"
+                    isStargazingBtn -> "#142B3C"
                     else -> "#2C2C2E"
                 }
                 val txtColor = when {
                     isLiveBtn -> Color.WHITE
                     isGoldenBtn || isSunnyBtn -> Color.parseColor("#FFD60A")
+                    isStargazingBtn -> Color.parseColor("#7CE0FF")
                     else -> Color.parseColor("#E5E5EA")
                 }
                 val btn = Button(this).apply {
@@ -1112,6 +1116,7 @@ class MainActivity : AppCompatActivity() {
                                 "Golden Hour" -> "golden_hour"
                                 "Partly Cloudy" -> "partly_cloudy"
                                 "Night Clear" -> "night_clear"
+                                "Stargazing" -> "stargazing"
                                 else -> weatherType.lowercase(Locale.US)
                             }
                             prefs.edit().putString("forced_weather", key).apply()
@@ -1575,7 +1580,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // Shows whether the camera position has been detected yet.
     private fun updateCutoutStatus() {
         val statusView = cutoutStatusView ?: return
         val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
@@ -1586,8 +1590,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // Reads the camera hole once, stores the notch position and updates the sliders.
-    // The user can change everything afterwards with the sliders.
     private fun detectCameraPosition(showMessage: Boolean) {
         val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
         val hole = findCameraHoleCenter()
@@ -1615,7 +1617,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // Centre of the camera hole in screen pixels, or null when the phone reports no cutout.
     @Suppress("DEPRECATION")
     private fun findCameraHoleCenter(): Pair<Int, Int>? {
         return try {
@@ -1659,7 +1660,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // Shows whether Android is allowed to keep this app running in the background.
     private fun refreshBatteryStatus() {
         val view = batteryStatusView ?: return
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -1684,8 +1684,6 @@ class MainActivity : AppCompatActivity() {
         openSettingsSafely(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
     }
 
-    // Tries the autostart screen of the phone brand. Brand menus differ between versions,
-    // so if none of them opens, the app settings page opens instead.
     private fun openAutostartSettings() {
         val brand = Build.MANUFACTURER.lowercase(Locale.US)
         val candidates = when {
@@ -1711,7 +1709,6 @@ class MainActivity : AppCompatActivity() {
                 startActivity(Intent().setComponent(component))
                 return
             } catch (ignored: Exception) {
-                // This phone does not have that screen, so try the next one.
             }
         }
         openAppDetailsSettings()
@@ -1725,7 +1722,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // Short English steps for the phone brand that is running the app.
     private fun brandSetupSteps(): String {
         val brand = Build.MANUFACTURER.lowercase(Locale.US)
         return when {
