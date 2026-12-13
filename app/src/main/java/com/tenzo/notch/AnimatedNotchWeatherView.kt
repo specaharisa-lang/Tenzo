@@ -60,6 +60,9 @@ class AnimatedNotchWeatherView(
   private var activeTab = 0 // 0=Today, 1=14-Day, 2=Radar/Alerts, 3=Places, 4=Match
   private var screenActive = true
 
+  // 0 = Weather (Default), 1 = Football, 2 = Cricket
+  private var activeSwipeMode = 0
+
   private var activePeek: PeekAlert? = null
   private var peekAutoExpanded = false
   private val displayedPeekSignatures = LinkedHashSet<String>()
@@ -114,16 +117,25 @@ class AnimatedNotchWeatherView(
     context,
     onChange = { invalidate() },
     onFocusSports = {
+      activeSwipeMode = 1
       if (isExpanded) {
         activeTab = 4
-      } else {
-        compactPage = 1
       }
       invalidate()
     },
     isScreenActive = { screenActive }
   )
-  private var compactPage = 0
+
+  private val cricket = CricketLive(
+    context,
+    onChange = { invalidate() },
+    onFocusCricket = {
+      activeSwipeMode = 2
+      invalidate()
+    },
+    isScreenActive = { screenActive }
+  )
+
   private var lastGoalTestMs = 0L
   private var touchStartX = 0f
   private var touchStartY = 0f
@@ -134,7 +146,6 @@ class AnimatedNotchWeatherView(
   private val extrasPanelRect = RectF()
   private var extrasOpen = false
 
-  // Interactive Doppler radar pan/zoom + Map Tiles vs Synthetic toggle
   private val radarBoxRect = RectF()
   private val radarModeBtnRect = RectF()
   private var useMapTilesMode = true
@@ -435,6 +446,7 @@ class AnimatedNotchWeatherView(
         sports.testGoal()
       }
       sports.refresh()
+      cricket.refresh()
       rebuildQuickPlacesList()
       requestLayout()
       invalidate()
@@ -464,6 +476,7 @@ class AnimatedNotchWeatherView(
     animator?.cancel()
     animator = null
     sports.shutdown()
+    cricket.shutdown()
   }
 
   private fun setExpandedState(expand: Boolean) {
@@ -490,6 +503,13 @@ class AnimatedNotchWeatherView(
 
   private fun toggleExpand() {
     setExpandedState(!isExpanded)
+  }
+
+  private fun cycleSwipeMode(step: Int = 1) {
+    activeSwipeMode = ((activeSwipeMode + step) % 3 + 3) % 3
+    extrasOpen = false
+    requestLayout()
+    invalidate()
   }
 
   private fun isClearNightSky(): Boolean {
@@ -762,7 +782,7 @@ class AnimatedNotchWeatherView(
     val currentPeek = activePeek
     val expandedH = if (currentPeek != null && System.currentTimeMillis() < currentPeek.expiresAtMs) {
       (188 * d).toInt()
-    } else if (activeTab == 2) {
+    } else if (activeSwipeMode == 0 && activeTab == 2) {
       (254 * d).toInt()
     } else {
       (242 * d).toInt()
@@ -805,7 +825,7 @@ class AnimatedNotchWeatherView(
           invalidate()
           return true
         }
-        if (isExpanded && expandProgress > 0.85f && activeTab == 2 &&
+        if (isExpanded && expandProgress > 0.85f && activeSwipeMode == 0 && activeTab == 2 &&
           !radarModeBtnRect.contains(tx, ty) && radarBoxRect.contains(tx, ty)
         ) {
           radarDragging = true
@@ -866,7 +886,7 @@ class AnimatedNotchWeatherView(
           invalidate()
           return true
         }
-        if (activeTab == 0 && isExpanded && expandProgress > 0.85f && extrasDotsRect.contains(tx, ty)) {
+        if (activeSwipeMode == 0 && activeTab == 0 && isExpanded && expandProgress > 0.85f && extrasDotsRect.contains(tx, ty)) {
           extrasOpen = true
           invalidate()
           return true
@@ -879,9 +899,9 @@ class AnimatedNotchWeatherView(
           dismissActivePeek()
           return true
         }
-        if (!isExpanded && isSportsVisible() && abs(dx) > 40f && abs(dx) > abs(ty - touchStartY)) {
-          compactPage = if (compactPage == 0) 1 else 0
-          invalidate()
+        if (abs(dx) > 40f && abs(dx) > abs(ty - touchStartY)) {
+          val dir = if (dx < 0f) 1 else -1
+          cycleSwipeMode(dir)
           return true
         }
         if (touchMoved) return true
@@ -918,37 +938,39 @@ class AnimatedNotchWeatherView(
             return true
           }
 
-          if (activeTab == 2 && radarModeBtnRect.contains(tx, ty)) {
+          if (activeSwipeMode == 0 && activeTab == 2 && radarModeBtnRect.contains(tx, ty)) {
             useMapTilesMode = !useMapTilesMode
             invalidate()
             return true
           }
 
-          for (i in tabRects.indices) {
-            if (tabRects[i].contains(tx, ty)) {
-              activeTab = i
-              extrasOpen = false
-              requestLayout()
-              invalidate()
-              return true
-            }
-          }
-
-          if (activeTab == 3) {
-            if (addPlaceBtnRect.contains(tx, ty)) {
-              addQuickPlaceFromPool()
-              return true
-            }
-            for ((idx, rect) in placeDeleteRects) {
-              if (rect.contains(tx, ty) && idx in quickPlaces.indices) {
-                removeQuickPlace(idx)
+          if (activeSwipeMode == 0) {
+            for (i in tabRects.indices) {
+              if (tabRects[i].contains(tx, ty)) {
+                activeTab = i
+                extrasOpen = false
+                requestLayout()
+                invalidate()
                 return true
               }
             }
-            for ((idx, rect) in placeSelectRects) {
-              if (rect.contains(tx, ty) && idx in quickPlaces.indices) {
-                selectQuickPlace(idx)
+
+            if (activeTab == 3) {
+              if (addPlaceBtnRect.contains(tx, ty)) {
+                addQuickPlaceFromPool()
                 return true
+              }
+              for ((idx, rect) in placeDeleteRects) {
+                if (rect.contains(tx, ty) && idx in quickPlaces.indices) {
+                  removeQuickPlace(idx)
+                  return true
+                }
+              }
+              for ((idx, rect) in placeSelectRects) {
+                if (rect.contains(tx, ty) && idx in quickPlaces.indices) {
+                  selectQuickPlace(idx)
+                  return true
+                }
               }
             }
           }
@@ -2034,8 +2056,14 @@ class AnimatedNotchWeatherView(
       sports.drawBanner(canvas, RectF(0f, 0f, w, h))
       return
     }
-    if (isSportsVisible() && compactPage == 1) {
+
+    if (activeSwipeMode == 1 && isSportsVisible()) {
       sports.drawScorecard(canvas, RectF(0f, 0f, w, h))
+      return
+    }
+
+    if (activeSwipeMode == 2 && cricket.isEnabled()) {
+      cricket.drawCompact(canvas, RectF(0f, 0f, w, h), d)
       return
     }
 
@@ -2057,7 +2085,7 @@ class AnimatedNotchWeatherView(
       return
     }
 
-    if (isSportsVisible() && mediaPillEnabled && mediaState.active) {
+    if (activeSwipeMode == 1 && mediaPillEnabled && mediaState.active) {
       sports.drawCompactText(canvas, RectF(0f, 0f, w, h), padX)
       drawMiniEqualizer(canvas, w - padX - 14f * d, centerY, d, mediaState.isPlaying)
       return
@@ -2205,15 +2233,23 @@ class AnimatedNotchWeatherView(
     primaryTextPaint.textAlign = Paint.Align.LEFT
     primaryTextPaint.color = Color.WHITE
     val titleAvailW = w - pad * 2f - 144f * d
-    val locTitle = ellipsizeText(snapshot.areaAndCity, primaryTextPaint, titleAvailW)
-    canvas.drawText(locTitle, pad, pad + 14f * d, primaryTextPaint)
+    val headerTitle = when (activeSwipeMode) {
+      1 -> "Football Live"
+      2 -> "Cricket Live"
+      else -> snapshot.areaAndCity
+    }
+    canvas.drawText(ellipsizeText(headerTitle, primaryTextPaint, titleAvailW), pad, pad + 14f * d, primaryTextPaint)
 
     val dateFmt = SimpleDateFormat("EEE, d MMM • h:mm a", Locale.getDefault())
     secondaryTextPaint.textSize = 10.5f * d
     secondaryTextPaint.textAlign = Paint.Align.LEFT
     secondaryTextPaint.color = Color.parseColor("#CBD5E1")
-    val subLine = if (statusNote.isNotBlank()) "${dateFmt.format(Date())} • $statusNote" else dateFmt.format(Date())
-    canvas.drawText(ellipsizeText(subLine, secondaryTextPaint, titleAvailW + 12f * d), pad, pad + 28f * d, secondaryTextPaint)
+    val modeHint = when (activeSwipeMode) {
+      1 -> "Swipe for Cricket • Weather"
+      2 -> "Swipe for Weather • Football"
+      else -> if (statusNote.isNotBlank()) "${dateFmt.format(Date())} • $statusNote" else dateFmt.format(Date())
+    }
+    canvas.drawText(ellipsizeText(modeHint, secondaryTextPaint, titleAvailW + 12f * d), pad, pad + 28f * d, secondaryTextPaint)
 
     val batRect = RectF(w - pad - 54f * d, pad + 1f * d, w - pad, pad + 23f * d)
     settingsBtnRect.set(batRect.left - 24f * d, pad + 1f * d, batRect.left - 4f * d, pad + 23f * d)
@@ -2245,51 +2281,65 @@ class AnimatedNotchWeatherView(
     val batText = if (batteryInfo.isCharging) "⚡${batteryInfo.percentage}%" else "${batteryInfo.percentage}%"
     canvas.drawText(batText, batRect.centerX(), batRect.centerY() + 3.4f * d, primaryTextPaint)
 
-    val showSportsTab = sports.isEnabled()
-    val tabTop = pad + 35f * d
-    val tabH = 22f * d
-    val tabLabels = if (showSportsTab) {
-      arrayOf("Today", "14-Day", "Radar & Alerts", "Places", "Match")
-    } else {
-      arrayOf("Today", "14-Day", "Radar & Alerts", "Places")
-    }
-    val tabGap = 5f * d
-    val tabW = (w - pad * 2f - tabGap * (tabLabels.size - 1)) / tabLabels.size
-    for (i in tabRects.indices) {
-      if (i < tabLabels.size) {
-        val left = pad + i * (tabW + tabGap)
-        tabRects[i].set(left, tabTop, left + tabW, tabTop + tabH)
-        val selected = activeTab == i
-        badgePaint.color = if (selected) Color.parseColor("#0A84FF") else Color.argb(42, 255, 255, 255)
-        canvas.drawRoundRect(tabRects[i], 11f * d, 11f * d, badgePaint)
-
-        primaryTextPaint.textSize = 9.5f * d
-        primaryTextPaint.textAlign = Paint.Align.CENTER
-        primaryTextPaint.color = if (selected) Color.WHITE else Color.parseColor("#D1D1D6")
-        val label = if (i == 2 && snapshot.alerts.isNotEmpty()) "Alerts (${snapshot.alerts.size})" else tabLabels[i]
-        canvas.drawText(label, tabRects[i].centerX(), tabRects[i].centerY() + 3.5f * d, primaryTextPaint)
-      } else {
-        tabRects[i].setEmpty()
-      }
-    }
-    if (!showSportsTab && activeTab == 4) {
-      activeTab = 0
-    }
-
-    val contentTop = tabTop + tabH + 8f * d
     val hasMedia = mediaPillEnabled && mediaState.active
-    val hasSportsStrip = isSportsVisible() && activeTab != 4
+    val hasSportsStrip = activeSwipeMode == 0 && isSportsVisible() && activeTab != 4
     val stripReserve = (if (hasMedia) 36f * d else 0f) + (if (hasSportsStrip) 32f * d else 0f)
     val contentBottom = h - pad - stripReserve
 
-    when (activeTab) {
-      0 -> drawTodayTab(canvas, pad, contentTop, w - pad, contentBottom, d)
-      1 -> drawFourteenDayTab(canvas, pad, contentTop, w - pad, contentBottom, d)
-      2 -> drawRadarAndAlertsTab(canvas, pad, contentTop, w - pad, contentBottom, d)
-      3 -> drawPlacesTab(canvas, pad, contentTop, w - pad, contentBottom, d)
-      4 -> sports.drawExpanded(canvas, RectF(pad, contentTop, w - pad, contentBottom))
+    when (activeSwipeMode) {
+      1 -> {
+        val fTop = pad + 35f * d
+        sports.drawExpanded(canvas, RectF(pad, fTop, w - pad, contentBottom))
+      }
+      2 -> {
+        val cTop = pad + 35f * d
+        cricket.drawExpanded(canvas, pad, cTop, w - pad, contentBottom, d)
+      }
+      else -> {
+        val showSportsTab = sports.isEnabled()
+        val tabTop = pad + 35f * d
+        val tabH = 22f * d
+        val tabLabels = if (showSportsTab) {
+          arrayOf("Today", "14-Day", "Radar & Alerts", "Places", "Match")
+        } else {
+          arrayOf("Today", "14-Day", "Radar & Alerts", "Places")
+        }
+        val tabGap = 5f * d
+        val tabW = (w - pad * 2f - tabGap * (tabLabels.size - 1)) / tabLabels.size
+        for (i in tabRects.indices) {
+          if (i < tabLabels.size) {
+            val left = pad + i * (tabW + tabGap)
+            tabRects[i].set(left, tabTop, left + tabW, tabTop + tabH)
+            val selected = activeTab == i
+            badgePaint.color = if (selected) Color.parseColor("#0A84FF") else Color.argb(42, 255, 255, 255)
+            canvas.drawRoundRect(tabRects[i], 11f * d, 11f * d, badgePaint)
+
+            primaryTextPaint.textSize = 9.5f * d
+            primaryTextPaint.textAlign = Paint.Align.CENTER
+            primaryTextPaint.color = if (selected) Color.WHITE else Color.parseColor("#D1D1D6")
+            val label = if (i == 2 && snapshot.alerts.isNotEmpty()) "Alerts (${snapshot.alerts.size})" else tabLabels[i]
+            canvas.drawText(label, tabRects[i].centerX(), tabRects[i].centerY() + 3.5f * d, primaryTextPaint)
+          } else {
+            tabRects[i].setEmpty()
+          }
+        }
+        if (!showSportsTab && activeTab == 4) {
+          activeTab = 0
+        }
+
+        val contentTop = tabTop + tabH + 8f * d
+        when (activeTab) {
+          0 -> drawTodayTab(canvas, pad, contentTop, w - pad, contentBottom, d)
+          1 -> drawFourteenDayTab(canvas, pad, contentTop, w - pad, contentBottom, d)
+          2 -> drawRadarAndAlertsTab(canvas, pad, contentTop, w - pad, contentBottom, d)
+          3 -> drawPlacesTab(canvas, pad, contentTop, w - pad, contentBottom, d)
+          4 -> sports.drawExpanded(canvas, RectF(pad, contentTop, w - pad, contentBottom))
+        }
+        if (extrasOpen && activeTab == 0) {
+          drawExtrasPanel(canvas, pad, contentTop, w - pad, contentBottom, d)
+        }
+      }
     }
-    if (extrasOpen && activeTab == 0) drawExtrasPanel(canvas, pad, contentTop, w - pad, contentBottom, d)
 
     var bottomY = h - pad
     if (hasSportsStrip) {
