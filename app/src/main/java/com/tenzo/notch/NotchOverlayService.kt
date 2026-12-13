@@ -170,12 +170,10 @@ class NotchOverlayService : Service() {
     private var activeCallState: Int = TelephonyManager.CALL_STATE_IDLE
     private val appIconCache = HashMap<String, Bitmap?>()
 
-    // Service-level battery debounce guard
-    private var lastReportedCharging: Boolean? = null
-    private var lastReportedPct: Int = -1
-    private var lastChargingEventMs: Long = 0L
-
-    private var modernTelephonyCallback: TelephonyCallback? = null
+    private var lastBatteryPct: Int = -1
+    private var lastChargingState: Boolean = false
+    private var chargeSessionCounter: Long = 0L
+    private var lastPlugPopupAtMs: Long = 0L
 
     @Suppress("DEPRECATION")
     private val legacyPhoneListener = object : PhoneStateListener() {
@@ -200,25 +198,41 @@ class NotchOverlayService : Service() {
                         val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
                         val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || plugged != 0
 
-                        val now = System.currentTimeMillis()
-                        val prevCharging = lastReportedCharging
-                        val chargingStateChanged = prevCharging == null || prevCharging != charging
-                        val pctChanged = lastReportedPct == -1 || abs(pct - lastReportedPct) >= 1
-
-                        if (!chargingStateChanged && !pctChanged && (now - lastChargingEventMs) < 15000L) {
-                            return
+                        if (pct != lastBatteryPct || charging != lastChargingState) {
+                            lastBatteryPct = pct
+                            lastChargingState = charging
+                            overlayView?.applyBatteryTelemetry(
+                                BatteryTelemetry(percentage = pct, isCharging = charging)
+                            )
                         }
-                        if (chargingStateChanged && (now - lastChargingEventMs) < 3500L) {
-                            return
-                        }
-                        if (chargingStateChanged) {
-                            lastChargingEventMs = now
-                        }
-                        lastReportedCharging = charging
-                        lastReportedPct = pct
-
+                    }
+                    Intent.ACTION_POWER_CONNECTED -> {
+                        val currentPct = if (lastBatteryPct >= 0) lastBatteryPct else 0
+                        lastChargingState = true
                         overlayView?.applyBatteryTelemetry(
-                            BatteryTelemetry(percentage = pct, isCharging = charging)
+                            BatteryTelemetry(percentage = currentPct, isCharging = true)
+                        )
+                        val now = System.currentTimeMillis()
+                        if (now - lastPlugPopupAtMs > 4000L) {
+                            lastPlugPopupAtMs = now
+                            chargeSessionCounter++
+                            overlayView?.showPeekAlertOnce(
+                                PeekAlert(
+                                    packageName = packageName,
+                                    appLabel = "Battery",
+                                    title = "Charging Connected",
+                                    text = "Battery $currentPct%",
+                                    signature = "charge_connect|$chargeSessionCounter",
+                                    expiresAtMs = now + 4500L
+                                )
+                            )
+                        }
+                    }
+                    Intent.ACTION_POWER_DISCONNECTED -> {
+                        val currentPct = if (lastBatteryPct >= 0) lastBatteryPct else 0
+                        lastChargingState = false
+                        overlayView?.applyBatteryTelemetry(
+                            BatteryTelemetry(percentage = currentPct, isCharging = false)
                         )
                     }
                     Intent.ACTION_SCREEN_OFF -> {
@@ -250,7 +264,7 @@ class NotchOverlayService : Service() {
                                         title = title,
                                         text = text,
                                         signature = sig,
-                                        expiresAtMs = System.currentTimeMillis() + 5500L
+                                        expiresAtMs = System.currentTimeMillis() + 4500L
                                     )
                                 )
                             }
@@ -306,6 +320,8 @@ class NotchOverlayService : Service() {
                 addAction("com.tenzo.notch.REFRESH_WEATHER")
                 addAction("com.tenzo.notch.PEEK_NOTIFICATION")
                 addAction(Intent.ACTION_BATTERY_CHANGED)
+                addAction(Intent.ACTION_POWER_CONNECTED)
+                addAction(Intent.ACTION_POWER_DISCONNECTED)
                 addAction(Intent.ACTION_SCREEN_OFF)
                 addAction(Intent.ACTION_SCREEN_ON)
                 addAction(Intent.ACTION_USER_PRESENT)
@@ -331,7 +347,19 @@ class NotchOverlayService : Service() {
 
             val initialBattery = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
             if (initialBattery != null) {
-                receiver.onReceive(this, initialBattery)
+                val level = initialBattery.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                val scale = initialBattery.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+                val pct = if (level >= 0 && scale > 0) {
+                    ((level * 100f) / scale).toInt().coerceIn(0, 100)
+                } else {
+                    100
+                }
+                val status = initialBattery.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+                val plugged = initialBattery.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
+                val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || plugged != 0
+                lastBatteryPct = pct
+                lastChargingState = charging
+                view.applyBatteryTelemetry(BatteryTelemetry(percentage = pct, isCharging = charging))
             }
 
             registerPhoneCallTracker()
@@ -510,13 +538,11 @@ class NotchOverlayService : Service() {
             }
             val tm = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager ?: return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val cb = object : TelephonyCallback(), TelephonyCallback.CallStateListener {
+                tm.registerTelephonyCallback(mainExecutor, object : TelephonyCallback(), TelephonyCallback.CallStateListener {
                     override fun onCallStateChanged(state: Int) {
                         handleCallStateChange(state)
                     }
-                }
-                modernTelephonyCallback = cb
-                tm.registerTelephonyCallback(mainExecutor, cb)
+                })
             } else {
                 @Suppress("DEPRECATION")
                 tm.listen(legacyPhoneListener, PhoneStateListener.LISTEN_CALL_STATE)
@@ -1366,13 +1392,8 @@ class NotchOverlayService : Service() {
         }
         try {
             val tm = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                modernTelephonyCallback?.let { tm?.unregisterTelephonyCallback(it) }
-                modernTelephonyCallback = null
-            } else {
-                @Suppress("DEPRECATION")
-                tm?.listen(legacyPhoneListener, PhoneStateListener.LISTEN_NONE)
-            }
+            @Suppress("DEPRECATION")
+            tm?.listen(legacyPhoneListener, PhoneStateListener.LISTEN_NONE)
         } catch (ignored: Exception) {
         }
         scope.cancel()
