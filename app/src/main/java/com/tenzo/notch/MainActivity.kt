@@ -491,53 +491,59 @@ class MainActivity : AppCompatActivity() {
             peekRow.addView(peekRightCol)
             liveCard.addView(peekRow)
 
-            val filterLabel = TextView(this).apply {
-                text = "Allowed Peek Apps (package keywords, comma-separated; blank = all)"
+            val accessHint = TextView(this).apply {
+                text = "Choose which app notifications the notch can show, in the phone's notification access page."
                 textSize = 12f
                 setTextColor(Color.parseColor("#8E8E93"))
                 setPadding(0, 14, 0, 6)
             }
-            liveCard.addView(filterLabel)
+            liveCard.addView(accessHint)
 
-            val filterInput = EditText(this).apply {
-                setText(prefs.getString("peek_allowed_apps", "") ?: "")
-                hint = "e.g. whatsapp, gmail, messages"
-                setTextColor(Color.WHITE)
-                setHintTextColor(Color.parseColor("#636366"))
-                textSize = 13f
-                background = createPillDrawable("#2C2C2E", 16f)
-                setPadding(20, 14, 20, 14)
-            }
-            liveCard.addView(filterInput)
-
-            val saveFilterBtn = TextView(this).apply {
-                text = "Save Peek App Filter"
+            val accessBtn = TextView(this).apply {
+                text = "Open notification access"
                 textSize = 12.5f
                 setTextColor(Color.WHITE)
                 gravity = Gravity.CENTER
-                background = createPillDrawable("#2C2C2E", 16f)
-                setPadding(18, 14, 18, 14)
+                background = createPillDrawable("#0A84FF", 16f)
+                setPadding(18, 16, 18, 16)
                 paint.isFakeBoldText = true
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    topMargin = 10
-                }
-                setOnClickListener {
-                    val cleaned = filterInput.text.toString().trim()
-                    prefs.edit().putString("peek_allowed_apps", cleaned).apply()
-                    broadcastUpdate()
-                    Toast.makeText(
-                        this@MainActivity,
-                        if (cleaned.isEmpty()) "Peek enabled for all apps" else "Saved peek filter: $cleaned",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
+                ).apply { topMargin = 10 }
+                setOnClickListener { openNotificationAccessSettings() }
             }
-            liveCard.addView(saveFilterBtn)
+            liveCard.addView(accessBtn)
 
             mainLayout.addView(liveCard)
+            mainLayout.addView(createSectionHeader("FAVORITE PLACES (NOTCH)"))
+            val placesCard = createIosCard()
+            for (placeLabel in listOf("Islamabad, PK", "Karachi, PK", "Murree Hills, PK", "London, UK")) {
+                val placeRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val placeName = TextView(this).apply {
+                    text = placeLabel
+                    textSize = 15f
+                    setTextColor(Color.WHITE)
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
+                }
+                val placeSwitch = IosToggleSwitch(this).apply {
+                    val hiddenNow = (prefs.getString("hidden_places", "") ?: "").split("|").filter { it.isNotBlank() }
+                    isChecked = !hiddenNow.contains(placeLabel)
+                    setOnCheckedChangeListener { enabled ->
+                        val current = (prefs.getString("hidden_places", "") ?: "").split("|").filter { it.isNotBlank() }.toMutableSet()
+                        if (enabled) current.remove(placeLabel) else current.add(placeLabel)
+                        prefs.edit().putString("hidden_places", current.joinToString("|")).apply()
+                        broadcastUpdate()
+                    }
+                }
+                placeRow.addView(placeName)
+                placeRow.addView(placeSwitch)
+                placesCard.addView(placeRow)
+            }
+            mainLayout.addView(placesCard)
 
             mainLayout.addView(createSectionHeader("SCREEN COMPATIBILITY & BATTERY GUARD"))
             val guardCard = createIosCard()
@@ -1582,6 +1588,14 @@ class MainActivity : AppCompatActivity() {
             if (hole == null) null else Pair(hole.centerX(), hole.centerY())
         } catch (ignored: Exception) {
             null
+        }
+    }
+
+    private fun openNotificationAccessSettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        } catch (ignored: Exception) {
+            startActivity(Intent(Settings.ACTION_SETTINGS))
         }
     }
 
