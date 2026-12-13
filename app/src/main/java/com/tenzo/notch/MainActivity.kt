@@ -1,4 +1,4 @@
-package com.tenzo.notch
+lpackage com.tenzo.notch
 
 import android.Manifest
 import android.animation.ValueAnimator
@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -1007,7 +1008,6 @@ class MainActivity : AppCompatActivity() {
             sportsCard.addView(moreRow)
             mainLayout.addView(sportsCard)
 
-            // Cricket Sports Mode directly below Football Sports Mode
             mainLayout.addView(createSectionHeader("LIVE SPORTS (CRICKET SCORES)"))
             val cricketCard = createIosCard()
             val cricketRow = LinearLayout(this).apply {
