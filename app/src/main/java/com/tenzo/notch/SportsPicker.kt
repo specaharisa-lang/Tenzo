@@ -23,7 +23,7 @@ object SportsPicker {
     private val catalogLeagues = listOf(
         "fifa.world", "uefa.nations", "uefa.euro", "conmebol.america", "concacaf.gold",
         "afc.asian.cup", "fifa.worldq.afc", "fifa.friendly",
-        "uefa.champions", "uefa.europa", "eng.1", "esp.1", "ita.1", "ger.1", "fra.1", "usa.1"
+        "uefa.champions", "uefa.europa", "eng.1", "esp.1", "ita.1", "ger.1", "fra.1", "usa.1", "ksa.1"
     )
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
