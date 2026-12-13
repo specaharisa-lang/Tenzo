@@ -1,4 +1,4 @@
-lpackage com.tenzo.notch
+package com.tenzo.notch
 
 import android.Manifest
 import android.animation.ValueAnimator
