@@ -4,14 +4,15 @@ import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PorterDuff
 import android.graphics.RadialGradient
 import android.graphics.RectF
-import android.graphics.RenderEffect
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.media.session.MediaController
@@ -27,6 +28,7 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
 import kotlin.random.Random
@@ -180,7 +182,27 @@ class AnimatedNotchWeatherView(
     private var lightningAlpha = 0f
     private val lightningBolt = Path()
     private var animator: ValueAnimator? = null
-    private var lastAppliedBlurRadius = -1f
+    private data class ShootingStar(
+        var x: Float,
+        var y: Float,
+        val dirX: Float,
+        val dirY: Float,
+        val speed: Float,
+        val length: Float,
+        val totalFrames: Int,
+        var frame: Int
+    )
+
+    private val shootingStars = ArrayList<ShootingStar>()
+    private val shootingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val frostPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val frostDstRect = RectF()
+    private val frostScale = 0.18f
+    private val frostMaxAlpha = 200f
+    private var frostBitmap: Bitmap? = null
 
     init {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -391,21 +413,101 @@ class AnimatedNotchWeatherView(
         setExpandedState(!isExpanded)
     }
 
-    private fun updateExpandedBlurEffect() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val blurRadius = (expandProgress * 12f).coerceIn(0f, 12f)
-            val rounded = ((blurRadius * 10f).toInt()) / 10f
-            if (rounded != lastAppliedBlurRadius) {
-                lastAppliedBlurRadius = rounded
-                setRenderEffect(
-                    if (rounded > 0.2f) {
-                        RenderEffect.createBlurEffect(rounded, rounded, Shader.TileMode.CLAMP)
-                    } else {
-                        null
-                    }
+    private fun isClearNightSky(): Boolean {
+        if (!isNightModeActive()) return false
+        return weatherCondition !in setOf(
+            "drizzle", "rain", "thunder", "snow", "hail", "dust", "fog", "mist", "haze"
+        )
+    }
+
+    private fun updateShootingStars() {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 4f || h <= 4f) {
+            shootingStars.clear()
+            return
+        }
+        val iterator = shootingStars.iterator()
+        while (iterator.hasNext()) {
+            val star = iterator.next()
+            star.x += star.dirX * star.speed
+            star.y += star.dirY * star.speed
+            star.frame++
+            if (star.frame >= star.totalFrames) iterator.remove()
+        }
+        if (shootingStars.size < 2 && isClearNightSky() && Random.nextFloat() < 0.004f) {
+            spawnShootingStar(w, h)
+        }
+    }
+
+    private fun spawnShootingStar(w: Float, h: Float) {
+        val d = resources.displayMetrics.density
+        val angle = 0.45f + Random.nextFloat() * 0.30f
+        shootingStars.add(
+            ShootingStar(
+                x = w * (0.40f + Random.nextFloat() * 0.65f),
+                y = h * (-0.20f + Random.nextFloat() * 0.45f),
+                dirX = -cos(angle),
+                dirY = sin(angle),
+                speed = (5.5f + Random.nextFloat() * 3.0f) * d,
+                length = (46f + Random.nextFloat() * 40f) * d,
+                totalFrames = 34 + Random.nextInt(18),
+                frame = 0
+            )
+        )
+    }
+
+    private fun drawShootingStars(canvas: Canvas, d: Float) {
+        for (star in shootingStars) {
+            val t = star.frame.toFloat() / star.totalFrames
+            // Fade in quickly, then fade out toward the end of the streak.
+            val envelope = min(t * 4f, 1f) * min((1f - t) * 3f, 1f)
+            if (envelope <= 0.01f) continue
+            val segments = 10
+            for (i in 0 until segments) {
+                val t0 = i.toFloat() / segments
+                val t1 = (i + 1).toFloat() / segments
+                val fade = 1f - t0
+                shootingPaint.color = Color.argb(
+                    (envelope * fade * fade * 255f).toInt().coerceIn(0, 255),
+                    232, 242, 255
+                )
+                shootingPaint.strokeWidth = (1.7f - 1.0f * t0) * d
+                canvas.drawLine(
+                    star.x - star.dirX * star.length * t0,
+                    star.y - star.dirY * star.length * t0,
+                    star.x - star.dirX * star.length * t1,
+                    star.y - star.dirY * star.length * t1,
+                    shootingPaint
                 )
             }
+            // Bright head with a soft halo.
+            particlePaint.color = Color.argb((envelope * 70f).toInt().coerceIn(0, 255), 200, 225, 255)
+            canvas.drawCircle(star.x, star.y, 3.4f * d, particlePaint)
+            particlePaint.color = Color.argb((envelope * 255f).toInt().coerceIn(0, 255), 255, 255, 255)
+            canvas.drawCircle(star.x, star.y, 1.3f * d, particlePaint)
         }
+    }
+
+    private fun renderFrostedBackground(canvas: Canvas, w: Float, h: Float, d: Float, alpha: Int) {
+        val bw = (w * frostScale).toInt().coerceAtLeast(1)
+        val bh = (h * frostScale).toInt().coerceAtLeast(1)
+        val existing = frostBitmap
+        val bitmap: Bitmap = if (existing != null && existing.width == bw && existing.height == bh) {
+            existing
+        } else {
+            existing?.recycle()
+            Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888).also { frostBitmap = it }
+        }
+        // Draw the sky at low resolution, then stretch it back up. This gives a soft blur.
+        val buffer = Canvas(bitmap)
+        buffer.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+        buffer.scale(bw / w, bh / h)
+        drawAtmosphericBackdrop(buffer, w, h)
+        drawWeatherLayers(buffer, w, h, d)
+        frostDstRect.set(0f, 0f, w, h)
+        frostPaint.alpha = alpha.coerceIn(0, 255)
+        canvas.drawBitmap(bitmap, null, frostDstRect, frostPaint)
     }
 
     private fun formatTemp(tempC: Double): String {
@@ -469,6 +571,7 @@ class AnimatedNotchWeatherView(
     }
 
     private fun updatePhysics() {
+        updateShootingStars()
         val isMistOrFog = weatherCondition == "mist" || weatherCondition == "fog" || weatherCondition == "haze"
         for (c in clouds) {
             val speedMult = when {
@@ -753,7 +856,6 @@ class AnimatedNotchWeatherView(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        updateExpandedBlurEffect()
 
         val w = width.toFloat()
         val h = height.toFloat()
@@ -798,9 +900,23 @@ class AnimatedNotchWeatherView(
         canvas.save()
         canvas.clipPath(clipPath)
 
-        drawAtmosphericBackdrop(canvas, w, h)
-        drawWeatherLayers(canvas, w, h, d)
+        val progress = expandProgress.coerceIn(0f, 1f)
+        if (progress <= 0.001f) {
+            drawAtmosphericBackdrop(canvas, w, h)
+            drawWeatherLayers(canvas, w, h, d)
+        } else if (progress < 0.999f) {
+            // The sharp sky fades out while the frosted layer fades in.
+            canvas.saveLayerAlpha(0f, 0f, w, h, ((1f - progress) * 255f).toInt())
+            drawAtmosphericBackdrop(canvas, w, h)
+            drawWeatherLayers(canvas, w, h, d)
+            canvas.restore()
+        }
+        if (progress > 0.001f) {
+            // Frosted, translucent background: sky, sun and moon are blurred.
+            renderFrostedBackground(canvas, w, h, d, (progress * frostMaxAlpha).toInt())
+        }
         drawExpandedTranslucentBlurOverlay(canvas, w, h)
+        drawShootingStars(canvas, d)
 
         if (expandProgress < 0.35f) {
             drawCompactIslandContent(canvas, w, h, d)
@@ -814,7 +930,7 @@ class AnimatedNotchWeatherView(
 
     private fun drawExpandedTranslucentBlurOverlay(canvas: Canvas, w: Float, h: Float) {
         if (expandProgress <= 0.02f) return
-        val veilAlpha = (expandProgress * 92f).toInt().coerceIn(0, 110)
+        val veilAlpha = (expandProgress * 92f).toInt().coerceIn(0, 52)
         bgPaint.shader = LinearGradient(
             0f,
             0f,
