@@ -1,25 +1,35 @@
 package com.tenzo.notch
 
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.Executors
-import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
+
+data class CricketPlayerLine(
+    val name: String,
+    val runs: Int,
+    val balls: Int,
+    val isOnStrike: Boolean
+)
 
 data class CricketTeamScore(
     val id: String,
@@ -44,10 +54,12 @@ data class CricketBallEvent(
 data class CricketMatch(
     val id: String,
     val league: String,
+    val title: String,
     val statusText: String,
     val isLive: Boolean,
     val teamA: CricketTeamScore,
     val teamB: CricketTeamScore,
+    val batters: List<CricketPlayerLine>,
     val recentBalls: List<CricketBallEvent>,
     val latestWicketText: String
 )
@@ -62,7 +74,9 @@ data class FollowedCricketTeam(
 object CricketStore {
     const val PREF_FOLLOWED = "cricket_followed"
     const val PREF_LEAGUES = "cricket_leagues"
-    val DEFAULT_LEAGUES = listOf("ICC", "PSL", "IPL", "T20I", "ODI", "Test")
+    const val PREF_SELECTED_MATCH_ID = "cricket_selected_match_id"
+    const val PREF_SELECTED_LEAGUE = "cricket_active_league"
+    val DEFAULT_LEAGUES = listOf("ICC", "PSL", "IPL", "BBL", "T20I", "ODI", "Test")
 
     fun toJson(list: List<FollowedCricketTeam>): String {
         return try {
@@ -122,6 +136,23 @@ object CricketStore {
         val list = raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         return if (list.isEmpty()) DEFAULT_LEAGUES else list
     }
+
+    fun setSelectedLeagues(prefs: SharedPreferences, leagues: List<String>) {
+        val clean = leagues.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val finalList = clean.ifEmpty { listOf("ICC") }
+        prefs.edit()
+            .putString(PREF_LEAGUES, finalList.joinToString(","))
+            .putString(PREF_SELECTED_LEAGUE, finalList.first())
+            .apply()
+    }
+
+    fun getSelectedMatchId(prefs: SharedPreferences): String {
+        return prefs.getString(PREF_SELECTED_MATCH_ID, "") ?: ""
+    }
+
+    fun setSelectedMatchId(prefs: SharedPreferences, matchId: String) {
+        prefs.edit().putString(PREF_SELECTED_MATCH_ID, matchId).apply()
+    }
 }
 
 class CricketLive(
@@ -149,11 +180,15 @@ class CricketLive(
     private var animDetailText = ""
     private val animDurationMs = 3600L
 
+    private val googleLinkRect = RectF()
+    private var lastDisplayedMatch: CricketMatch? = null
+
     private val sansBold = Typeface.create("sans-serif-medium", Typeface.BOLD)
     private val sansNormal = Typeface.create("sans-serif", Typeface.NORMAL)
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val flagPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
     }
@@ -170,6 +205,16 @@ class CricketLive(
     }
 
     fun isEnabled(): Boolean = prefs.getBoolean("cricket_mode_enabled", true)
+
+    fun getAvailableMatches(): List<CricketMatch> = matches.toList()
+
+    fun getSelectedMatchId(): String = CricketStore.getSelectedMatchId(prefs)
+
+    fun selectMatchById(matchId: String) {
+        CricketStore.setSelectedMatchId(prefs, matchId)
+        onFocusCricket()
+        onChange()
+    }
 
     fun refresh() {
         try {
@@ -212,10 +257,6 @@ class CricketLive(
         }
     }
 
-    fun hasActiveOrFollowedMatch(): Boolean {
-        return isEnabled() && matches.isNotEmpty()
-    }
-
     fun isAnimActive(): Boolean {
         if (animStartMs == 0L) return false
         return (System.currentTimeMillis() - animStartMs) < animDurationMs
@@ -242,6 +283,30 @@ class CricketLive(
             onFocusCricket()
         }
         onChange()
+    }
+
+    fun handleExpandedTap(x: Float, y: Float): Boolean {
+        if (googleLinkRect.width() > 0f && googleLinkRect.contains(x, y)) {
+            val m = pickMatch() ?: lastDisplayedMatch
+            if (m != null) {
+                openGoogleSummary(m)
+                return true
+            }
+        }
+        return false
+    }
+
+    fun openGoogleSummary(match: CricketMatch) {
+        try {
+            val query = "${match.teamA.name} vs ${match.teamB.name} ${match.league} live score summary"
+            val encoded = URLEncoder.encode(query, "UTF-8")
+            val uri = Uri.parse("https://www.google.com/search?q=$encoded")
+            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        } catch (_: Exception) {
+        }
     }
 
     private fun fetchSafe() {
@@ -320,6 +385,7 @@ class CricketLive(
             for (i in 0 until events.length()) {
                 val ev = events.optJSONObject(i) ?: continue
                 val id = ev.optString("id", "cr_$i")
+                val title = ev.optString("name", ev.optString("shortName", "Cricket Match"))
                 val comp = ev.optJSONArray("competitions")?.optJSONObject(0) ?: continue
                 val competitors = comp.optJSONArray("competitors") ?: continue
                 if (competitors.length() < 2) continue
@@ -342,7 +408,7 @@ class CricketLive(
 
                 val tA = parseCompetitor(c0, fallbackId = "a_$i", fallbackAbbr = "TM1")
                 val tB = parseCompetitor(c1, fallbackId = "b_$i", fallbackAbbr = "TM2")
-
+                val batters = parseBatters(c0, c1)
                 val balls = parseRecentBalls(comp)
                 val latestWicket = balls.lastOrNull { it.isWicket }?.let {
                     "Wicket at ${it.overBall} (${it.label})"
@@ -352,10 +418,12 @@ class CricketLive(
                     CricketMatch(
                         id = id,
                         league = leagueLabel,
+                        title = title,
                         statusText = shortDetail.ifBlank { if (isLive) "LIVE" else "MATCH" },
                         isLive = isLive,
                         teamA = tA,
                         teamB = tB,
+                        batters = batters,
                         recentBalls = balls,
                         latestWicketText = latestWicket
                     )
@@ -419,6 +487,38 @@ class CricketLive(
         )
     }
 
+    private fun parseBatters(c0: JSONObject, c1: JSONObject): List<CricketPlayerLine> {
+        val out = ArrayList<CricketPlayerLine>()
+        try {
+            val sources = listOf(c0, c1)
+            for (src in sources) {
+                val leaders = src.optJSONArray("leaders") ?: continue
+                for (i in 0 until leaders.length()) {
+                    val lObj = leaders.optJSONObject(i) ?: continue
+                    val lArr = lObj.optJSONArray("leaders") ?: continue
+                    for (j in 0 until lArr.length()) {
+                        val item = lArr.optJSONObject(j) ?: continue
+                        val ath = item.optJSONObject("athlete") ?: continue
+                        val pName = ath.optString("shortName", ath.optString("displayName", "")).trim()
+                        if (pName.isBlank()) continue
+                        val runs = item.optDouble("value", 0.0).toInt()
+                        out.add(
+                            CricketPlayerLine(
+                                name = pName,
+                                runs = runs,
+                                balls = 0,
+                                isOnStrike = out.isEmpty()
+                            )
+                        )
+                        if (out.size >= 2) return out
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return out
+    }
+
     private fun parseRecentBalls(comp: JSONObject): List<CricketBallEvent> {
         val out = ArrayList<CricketBallEvent>()
         try {
@@ -477,6 +577,10 @@ class CricketLive(
     }
 
     fun pickMatch(): CricketMatch? {
+        val selectedId = getSelectedMatchId()
+        if (selectedId.isNotBlank()) {
+            matches.firstOrNull { it.id == selectedId }?.let { return it }
+        }
         return matches.firstOrNull { it.isLive } ?: matches.firstOrNull()
     }
 
@@ -489,58 +593,194 @@ class CricketLive(
         }
     }
 
+    /**
+     * Draws a realistic-styled waving flag or franchise/club flag on Canvas
+     */
+    fun drawWavingFlag(
+        canvas: Canvas,
+        rect: RectF,
+        teamName: String,
+        teamAbbr: String,
+        d: Float,
+        phaseOffset: Float = 0f
+    ) {
+        val key = "${teamName.lowercase(Locale.US)} ${teamAbbr.lowercase(Locale.US)}"
+        val nowSec = (System.currentTimeMillis() / 1000.0) + phaseOffset
+        val waveAmp = max(1.4f * d, rect.height() * 0.11f)
+        val steps = 14
+
+        val topPts = Array(steps + 1) { FloatArray(2) }
+        val botPts = Array(steps + 1) { FloatArray(2) }
+        for (i in 0..steps) {
+            val t = i.toFloat() / steps.toFloat()
+            val x = rect.left + t * rect.width()
+            val wave = sin((t * 5.2 - nowSec * 5.5)).toFloat() * waveAmp * (0.25f + 0.75f * t)
+            topPts[i][0] = x
+            topPts[i][1] = rect.top + wave
+            botPts[i][0] = x
+            botPts[i][1] = rect.bottom + wave
+        }
+
+        val flagPath = Path()
+        flagPath.moveTo(topPts[0][0], topPts[0][1])
+        for (i in 1..steps) flagPath.lineTo(topPts[i][0], topPts[i][1])
+        for (i in steps downTo 0) flagPath.lineTo(botPts[i][0], botPts[i][1])
+        flagPath.close()
+
+        canvas.save()
+        canvas.clipPath(flagPath)
+
+        when {
+            key.contains("pakistan") || key == "pak" -> {
+                val bandW = rect.width() * 0.25f
+                flagPaint.color = Color.WHITE
+                canvas.drawRect(rect.left, rect.top - waveAmp * 2f, rect.left + bandW, rect.bottom + waveAmp * 2f, flagPaint)
+                flagPaint.color = Color.parseColor("#01411C")
+                canvas.drawRect(rect.left + bandW, rect.top - waveAmp * 2f, rect.right, rect.bottom + waveAmp * 2f, flagPaint)
+                val gx = rect.left + bandW + (rect.width() - bandW) * 0.52f
+                val gy = rect.centerY() + sin((0.62 * 5.2 - nowSec * 5.5)).toFloat() * waveAmp * 0.7f
+                val gr = min(rect.width(), rect.height()) * 0.24f
+                flagPaint.color = Color.WHITE
+                canvas.drawCircle(gx, gy, gr, flagPaint)
+                flagPaint.color = Color.parseColor("#01411C")
+                canvas.drawCircle(gx + gr * 0.28f, gy - gr * 0.16f, gr * 0.84f, flagPaint)
+            }
+            key.contains("india") || key == "ind" -> {
+                val h3 = (rect.height() + waveAmp * 4f) / 3f
+                val y0 = rect.top - waveAmp * 2f
+                flagPaint.color = Color.parseColor("#FF9933")
+                canvas.drawRect(rect.left, y0, rect.right, y0 + h3, flagPaint)
+                flagPaint.color = Color.WHITE
+                canvas.drawRect(rect.left, y0 + h3, rect.right, y0 + h3 * 2f, flagPaint)
+                flagPaint.color = Color.parseColor("#138808")
+                canvas.drawRect(rect.left, y0 + h3 * 2f, rect.right, y0 + h3 * 3f, flagPaint)
+                strokePaint.color = Color.parseColor("#000080")
+                strokePaint.strokeWidth = 1.2f * d
+                canvas.drawCircle(rect.centerX(), rect.centerY(), min(rect.width(), rect.height()) * 0.14f, strokePaint)
+            }
+            key.contains("australia") || key == "aus" -> {
+                flagPaint.color = Color.parseColor("#00008B")
+                canvas.drawRect(rect.left, rect.top - waveAmp * 2f, rect.right, rect.bottom + waveAmp * 2f, flagPaint)
+                flagPaint.color = Color.WHITE
+                canvas.drawCircle(rect.left + rect.width() * 0.72f, rect.centerY(), min(rect.width(), rect.height()) * 0.14f, flagPaint)
+            }
+            key.contains("england") || key == "eng" -> {
+                flagPaint.color = Color.WHITE
+                canvas.drawRect(rect.left, rect.top - waveAmp * 2f, rect.right, rect.bottom + waveAmp * 2f, flagPaint)
+                val thick = max(2.2f * d, rect.height() * 0.22f)
+                flagPaint.color = Color.parseColor("#CE1124")
+                canvas.drawRect(rect.centerX() - thick / 2f, rect.top - waveAmp * 2f, rect.centerX() + thick / 2f, rect.bottom + waveAmp * 2f, flagPaint)
+                canvas.drawRect(rect.left, rect.centerY() - thick / 2f, rect.right, rect.centerY() + thick / 2f, flagPaint)
+            }
+            key.contains("south africa") || key == "rsa" || key == "sa" -> {
+                flagPaint.color = Color.parseColor("#007749")
+                canvas.drawRect(rect.left, rect.top - waveAmp * 2f, rect.right, rect.bottom + waveAmp * 2f, flagPaint)
+                flagPaint.color = Color.parseColor("#E03C31")
+                canvas.drawRect(rect.left, rect.top - waveAmp * 2f, rect.right, rect.centerY() - 1.5f * d, flagPaint)
+                flagPaint.color = Color.parseColor("#001489")
+                canvas.drawRect(rect.left, rect.centerY() + 1.5f * d, rect.right, rect.bottom + waveAmp * 2f, flagPaint)
+            }
+            key.contains("new zealand") || key == "nz" -> {
+                flagPaint.color = Color.parseColor("#00247D")
+                canvas.drawRect(rect.left, rect.top - waveAmp * 2f, rect.right, rect.bottom + waveAmp * 2f, flagPaint)
+                flagPaint.color = Color.parseColor("#CC142B")
+                canvas.drawCircle(rect.left + rect.width() * 0.72f, rect.top + rect.height() * 0.36f, 2.2f * d, flagPaint)
+                canvas.drawCircle(rect.left + rect.width() * 0.72f, rect.bottom - rect.height() * 0.32f, 2.2f * d, flagPaint)
+            }
+            else -> {
+                // Club / IPL / PSL / League flag with signature colors + crest
+                val (c1, c2) = leagueOrTeamPalette(key)
+                flagPaint.color = c1
+                canvas.drawRect(rect.left, rect.top - waveAmp * 2f, rect.right, rect.bottom + waveAmp * 2f, flagPaint)
+                flagPaint.color = c2
+                canvas.drawRect(rect.left, rect.centerY(), rect.right, rect.bottom + waveAmp * 2f, flagPaint)
+            }
+        }
+
+        // Subtle 3D cloth shading across wave crests/troughs
+        for (i in 0 until steps) {
+            val t = i.toFloat() / steps.toFloat()
+            val shade = sin((t * 5.2 - nowSec * 5.5)).toFloat()
+            if (shade > 0f) {
+                flagPaint.color = Color.argb((shade * 42f).toInt().coerceIn(0, 55), 255, 255, 255)
+            } else {
+                flagPaint.color = Color.argb(((-shade) * 52f).toInt().coerceIn(0, 65), 0, 0, 0)
+            }
+            canvas.drawRect(topPts[i][0], rect.top - waveAmp * 2f, topPts[i + 1][0], rect.bottom + waveAmp * 2f, flagPaint)
+        }
+
+        canvas.restore()
+
+        strokePaint.color = Color.argb(95, 255, 255, 255)
+        strokePaint.strokeWidth = 1.0f * d
+        canvas.drawPath(flagPath, strokePaint)
+    }
+
+    private fun leagueOrTeamPalette(key: String): Pair<Int, Int> {
+        return when {
+            key.contains("mumbai") || key == "mi" -> Color.parseColor("#004BA0") to Color.parseColor("#D1AB3E")
+            key.contains("chennai") || key == "csk" -> Color.parseColor("#F9CD05") to Color.parseColor("#0081E9")
+            key.contains("bangalore") || key == "rcb" -> Color.parseColor("#EC1C24") to Color.parseColor("#111111")
+            key.contains("kolkata") || key == "kkr" -> Color.parseColor("#3A225D") to Color.parseColor("#B3995D")
+            key.contains("lahore") || key == "lq" -> Color.parseColor("#1B8A3D") to Color.parseColor("#97D700")
+            key.contains("karachi") || key == "kk" -> Color.parseColor("#0053A0") to Color.parseColor("#E31837")
+            key.contains("islamabad") || key == "iu" -> Color.parseColor("#E31837") to Color.parseColor("#F7941D")
+            key.contains("peshawar") || key == "pz" -> Color.parseColor("#FFC20E") to Color.parseColor("#1C1C1C")
+            else -> Color.parseColor("#0A84FF") to Color.parseColor("#1E293B")
+        }
+    }
+
     fun drawCompact(canvas: Canvas, rect: RectF, d: Float) {
         val m = pickMatch()
         val cy = rect.centerY()
-        val padX = 12f * d
+        val padX = 10f * d
 
         if (m == null) {
             textPaint.typeface = sansBold
-            textPaint.textSize = (11.5f * d).coerceIn(10f, rect.height() * 0.34f)
+            textPaint.textSize = (11f * d).coerceIn(10f, rect.height() * 0.33f)
             textPaint.textAlign = Paint.Align.CENTER
             textPaint.color = Color.parseColor("#64D2FF")
             val fm = textPaint.fontMetrics
-            canvas.drawText("CRICKET • NO LIVE MATCH", rect.centerX(), cy - (fm.ascent + fm.descent) / 2f, textPaint)
+            canvas.drawText("CRICKET LIVE • TAP MORE", rect.centerX(), cy - (fm.ascent + fm.descent) / 2f, textPaint)
             return
         }
 
         val (batTeam, bowlTeam) = battingAndBowlingPair(m)
+        val flagW = 20f * d
+        val flagH = 13f * d
+        val flagRect = RectF(padX, cy - flagH / 2f, padX + flagW, cy + flagH / 2f)
+        drawWavingFlag(canvas, flagRect, batTeam.name, batTeam.abbr, d, 0f)
+
+        textPaint.typeface = sansBold
+        textPaint.textSize = (11.5f * d).coerceIn(10f, rect.height() * 0.34f)
+        textPaint.textAlign = Paint.Align.LEFT
+        textPaint.color = Color.WHITE
+        val fm = textPaint.fontMetrics
+        val baseY = cy - (fm.ascent + fm.descent) / 2f
+        canvas.drawText("${batTeam.abbr} ${batTeam.runs}/${batTeam.wickets}", flagRect.right + 6f * d, baseY, textPaint)
+
         val animActive = isAnimActive()
-        val badgeColor = when {
+        textPaint.textSize = (9.5f * d).coerceIn(8.8f, rect.height() * 0.28f)
+        textPaint.textAlign = Paint.Align.RIGHT
+        textPaint.color = when {
             animActive && animKind == 1 -> Color.parseColor("#FF453A")
             animActive && (animKind == 2 || animKind == 3) -> Color.parseColor("#30D158")
             else -> Color.parseColor("#64D2FF")
         }
-
-        textPaint.typeface = sansBold
-        textPaint.textSize = (12f * d).coerceIn(10.5f, rect.height() * 0.35f)
-        textPaint.textAlign = Paint.Align.LEFT
-        textPaint.color = Color.WHITE
-        val scoreStr = "${batTeam.abbr} ${batTeam.runs}/${batTeam.wickets}"
-        val fm = textPaint.fontMetrics
-        val baseY = cy - (fm.ascent + fm.descent) / 2f
-        canvas.drawText(scoreStr, padX, baseY, textPaint)
-
-        textPaint.textSize = (10f * d).coerceIn(9f, rect.height() * 0.28f)
-        textPaint.textAlign = Paint.Align.RIGHT
-        textPaint.color = badgeColor
-        val rightInfo = if (animActive) {
-            "${bowlTeam.abbr} ${bowlTeam.oversText} • $animBallText"
-        } else {
-            "${bowlTeam.abbr} ${bowlTeam.oversText}"
-        }
-        canvas.drawText(rightInfo, rect.right - padX, baseY, textPaint)
+        val rightStr = if (animActive) "${bowlTeam.oversText} • $animBallText" else "${bowlTeam.abbr} ${bowlTeam.oversText}"
+        canvas.drawText(rightStr, rect.right - padX, baseY, textPaint)
     }
 
     fun drawExpanded(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float, d: Float) {
+        googleLinkRect.setEmpty()
         val m = pickMatch()
         if (m == null) {
             textPaint.typeface = sansBold
-            textPaint.textSize = 12.5f * d
+            textPaint.textSize = 11.5f * d
             textPaint.textAlign = Paint.Align.CENTER
             textPaint.color = Color.WHITE
             canvas.drawText(
-                "No live cricket match right now (${activeLeagues.joinToString(", ")})",
+                "No live match in ${activeLeagues.joinToString(", ")} • Use More Options",
                 (left + right) / 2f,
                 (top + bottom) / 2f,
                 textPaint
@@ -548,14 +788,19 @@ class CricketLive(
             return
         }
 
+        lastDisplayedMatch = m
         val (batTeam, bowlTeam) = battingAndBowlingPair(m)
         val now = System.currentTimeMillis()
         val animActive = (animStartMs > 0L) && ((now - animStartMs) < animDurationMs)
         val progress = if (animActive) ((now - animStartMs).toFloat() / animDurationMs.toFloat()).coerceIn(0f, 1f) else 1f
 
-        val cardRect = RectF(left, top, right, bottom)
-        bgPaint.color = Color.argb(58, 12, 20, 36)
-        canvas.drawRoundRect(cardRect, 14f * d, 14f * d, bgPaint)
+        val pad = 8f * d
+        val linkH = 16f * d
+        val mainBottom = bottom - linkH - 4f * d
+
+        val cardRect = RectF(left, top, right, mainBottom)
+        bgPaint.color = Color.argb(65, 10, 18, 34)
+        canvas.drawRoundRect(cardRect, 13f * d, 13f * d, bgPaint)
 
         if (animActive) {
             val pulseAlpha = ((1f - progress) * 95f).toInt().coerceIn(0, 120)
@@ -564,50 +809,46 @@ class CricketLive(
                 2, 3 -> Color.argb(pulseAlpha, 48, 209, 88)
                 else -> Color.argb(pulseAlpha, 100, 210, 255)
             }
-            canvas.drawRoundRect(cardRect, 14f * d, 14f * d, bgPaint)
+            canvas.drawRoundRect(cardRect, 13f * d, 13f * d, bgPaint)
         }
 
-        val pad = 10f * d
-        val headerY = top + 15f * d
-
-        textPaint.typeface = sansBold
-        textPaint.textSize = 10f * d
-        textPaint.textAlign = Paint.Align.LEFT
-        textPaint.color = Color.parseColor("#64D2FF")
-        canvas.drawText("${m.league} • ${m.statusText}", left + pad, headerY, textPaint)
-
-        textPaint.textAlign = Paint.Align.RIGHT
-        textPaint.color = Color.parseColor("#CBD5E1")
-        canvas.drawText("Bowling: ${bowlTeam.abbr} ${bowlTeam.oversText}", right - pad, headerY, textPaint)
-
-        val batCard = RectF(left + pad, top + 22f * d, right - pad, top + 64f * d)
-        bgPaint.color = Color.argb(48, 255, 255, 255)
-        canvas.drawRoundRect(batCard, 11f * d, 11f * d, bgPaint)
-
-        textPaint.typeface = sansBold
-        textPaint.textSize = 18f * d
-        textPaint.textAlign = Paint.Align.LEFT
-        textPaint.color = Color.WHITE
-        canvas.drawText("${batTeam.abbr}  ${batTeam.runs}/${batTeam.wickets}", batCard.left + 10f * d, batCard.top + 24f * d, textPaint)
-
-        textPaint.typeface = sansNormal
-        textPaint.textSize = 10f * d
-        textPaint.color = Color.parseColor("#CBD5E1")
-        canvas.drawText("BATTING SCORECARD • ${batTeam.name}", batCard.left + 10f * d, batCard.top + 37f * d, textPaint)
+        // Top row: League + Waving Flags for both teams + Overs
+        val fW = 20f * d
+        val fH = 13f * d
+        val f1 = RectF(left + pad, top + 6f * d, left + pad + fW, top + 6f * d + fH)
+        drawWavingFlag(canvas, f1, batTeam.name, batTeam.abbr, d, 0f)
 
         textPaint.typeface = sansBold
         textPaint.textSize = 11f * d
+        textPaint.textAlign = Paint.Align.LEFT
+        textPaint.color = Color.WHITE
+        canvas.drawText("${batTeam.abbr} ${batTeam.runs}/${batTeam.wickets}", f1.right + 5f * d, f1.centerY() + 3.8f * d, textPaint)
+
+        val f2 = RectF(right - pad - 68f * d - fW - 4f * d, top + 6f * d, right - pad - 68f * d - 4f * d, top + 6f * d + fH)
+        drawWavingFlag(canvas, f2, bowlTeam.name, bowlTeam.abbr, d, 1.3f)
+
+        textPaint.textSize = 9.5f * d
         textPaint.textAlign = Paint.Align.RIGHT
         textPaint.color = Color.parseColor("#FFD60A")
-        canvas.drawText("Overs: ${bowlTeam.oversText}", batCard.right - 10f * d, batCard.top + 23f * d, textPaint)
+        canvas.drawText("${bowlTeam.abbr} ${bowlTeam.oversText}", right - pad, f1.centerY() + 3.5f * d, textPaint)
 
-        val ballsTop = batCard.bottom + 8f * d
-        textPaint.typeface = sansBold
+        // Players & Runs row (Google style)
+        val playersY = f1.bottom + 12f * d
+        textPaint.typeface = sansNormal
         textPaint.textSize = 9.5f * d
         textPaint.textAlign = Paint.Align.LEFT
         textPaint.color = Color.parseColor("#E2E8F0")
-        canvas.drawText("BALL BY BALL", left + pad, ballsTop + 10f * d, textPaint)
+        val batterSummary = if (m.batters.isNotEmpty()) {
+            m.batters.take(2).joinToString("  •  ") { p ->
+                val mark = if (p.isOnStrike) "*" else ""
+                "${p.name} ${p.runs}$mark"
+            }
+        } else {
+            "${m.league} • ${m.statusText}"
+        }
+        canvas.drawText(batterSummary, left + pad, playersY, textPaint)
 
+        // Ball-by-ball pills
         val ballsList = if (m.recentBalls.isNotEmpty()) {
             m.recentBalls.takeLast(6)
         } else {
@@ -622,8 +863,8 @@ class CricketLive(
         }
 
         val pillGap = 5f * d
-        val pillSize = min(22f * d, ((right - left - pad * 2f) - pillGap * (ballsList.size - 1)) / max(1, ballsList.size))
-        val pillY = ballsTop + 15f * d
+        val pillSize = min(19f * d, ((right - left - pad * 2f) - pillGap * (ballsList.size - 1)) / max(1, ballsList.size))
+        val pillY = playersY + 6f * d
         for (idx in ballsList.indices) {
             val bEv = ballsList[idx]
             val bx = left + pad + idx * (pillSize + pillGap)
@@ -637,23 +878,35 @@ class CricketLive(
             canvas.drawRoundRect(bRect, pillSize / 2f, pillSize / 2f, bgPaint)
 
             textPaint.typeface = sansBold
-            textPaint.textSize = 9.5f * d
+            textPaint.textSize = 8.8f * d
             textPaint.textAlign = Paint.Align.CENTER
             textPaint.color = Color.WHITE
-            canvas.drawText(bEv.label, bRect.centerX(), bRect.centerY() + 3.4f * d, textPaint)
+            canvas.drawText(bEv.label, bRect.centerX(), bRect.centerY() + 3f * d, textPaint)
         }
 
-        val statusLineY = pillY + pillSize + 15f * d
+        // Animation / status line inside card
+        val statusY = pillY + pillSize + 11f * d
         if (animActive) {
-            drawEventAnimationBadge(canvas, left + pad, statusLineY, right - pad, d, progress)
+            drawEventAnimationBadge(canvas, left + pad, statusY, right - pad, d, progress)
         } else {
             textPaint.typeface = sansNormal
-            textPaint.textSize = 9.5f * d
+            textPaint.textSize = 9f * d
             textPaint.textAlign = Paint.Align.LEFT
             textPaint.color = if (m.latestWicketText.isNotBlank()) Color.parseColor("#FCA5A5") else Color.parseColor("#93C5FD")
-            val msg = if (m.latestWicketText.isNotBlank()) m.latestWicketText else "Live ball-by-ball feed active"
-            canvas.drawText(msg, left + pad, min(statusLineY, bottom - 6f * d), textPaint)
+            val msg = if (m.latestWicketText.isNotBlank()) m.latestWicketText else "${m.league} • ${m.statusText}"
+            canvas.drawText(msg, left + pad, min(statusY, mainBottom - 5f * d), textPaint)
         }
+
+        // Clickable Google Summary link below scorecard
+        googleLinkRect.set(left, mainBottom + 2f * d, right, bottom)
+        bgPaint.color = Color.argb(55, 10, 132, 255)
+        canvas.drawRoundRect(googleLinkRect, 8f * d, 8f * d, bgPaint)
+
+        textPaint.typeface = sansBold
+        textPaint.textSize = 9.2f * d
+        textPaint.textAlign = Paint.Align.CENTER
+        textPaint.color = Color.parseColor("#64D2FF")
+        canvas.drawText("View full match summary on Google →", googleLinkRect.centerX(), googleLinkRect.centerY() + 3.2f * d, textPaint)
     }
 
     private fun drawEventAnimationBadge(
@@ -664,18 +917,16 @@ class CricketLive(
         d: Float,
         progress: Float
     ) {
-        val cx = right - 18f * d
+        val cx = right - 16f * d
         val cy = baselineY - 3f * d
         if (animKind == 1) {
-            // Wicket animation: flashing red badge + falling bail/stump ring
-            val r = (8f + 7f * sin(progress * Math.PI * 3.0).toFloat()) * d
-            strokePaint.strokeWidth = 2f * d
+            val r = (7f + 6f * sin(progress * Math.PI * 3.0).toFloat()) * d
+            strokePaint.strokeWidth = 1.8f * d
             strokePaint.color = Color.argb(((1f - progress) * 230f).toInt().coerceIn(0, 255), 255, 69, 58)
             canvas.drawCircle(cx, cy, max(4f * d, r), strokePaint)
         } else if (animKind == 2 || animKind == 3) {
-            // Boundary animation: expanding burst rays
-            val spread = (4f + 12f * progress) * d
-            strokePaint.strokeWidth = 1.8f * d
+            val spread = (4f + 10f * progress) * d
+            strokePaint.strokeWidth = 1.6f * d
             strokePaint.color = Color.argb(((1f - progress) * 230f).toInt().coerceIn(0, 255), 48, 209, 88)
             for (k in 0 until 6) {
                 val a = k * (Math.PI / 3.0)
@@ -690,9 +941,9 @@ class CricketLive(
         }
 
         textPaint.typeface = sansBold
-        textPaint.textSize = 10f * d
+        textPaint.textSize = 9.5f * d
         textPaint.textAlign = Paint.Align.LEFT
         textPaint.color = if (animKind == 1) Color.parseColor("#FF453A") else Color.parseColor("#30D158")
-        canvas.drawText(animDetailText, left, min(baselineY, cx + 8f * d), textPaint)
+        canvas.drawText(animDetailText, left, baselineY, textPaint)
     }
 }
