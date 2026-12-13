@@ -1,4 +1,4 @@
-name: Build Tenzo Android CI
+name: Build LumaDynamicNotch Android CI
 
 on:
   push:
@@ -29,10 +29,10 @@ jobs:
       - name: Build Debug APK
         run: gradle assembleDebug --stacktrace
 
-      - name: Upload Tenzo Build 11 APK
+      - name: Upload LumaDynamicNotch APK
         uses: actions/upload-artifact@v4
         with:
-          name: Tenzo-Build-11-APK
+          name: LumaDynamicNotch-APK
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
