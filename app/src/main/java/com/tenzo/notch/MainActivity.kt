@@ -121,7 +121,7 @@ class MainActivity : AppCompatActivity() {
             setContentView(rootScrollView)
 
             val headerBadge = TextView(this).apply {
-                text = "TENZO OS • BUILD 13"
+                text = "LUMA DYNAMIC NOTCH • BUILD 13"
                 textSize = 11f
                 setTextColor(Color.parseColor("#30D158"))
                 paint.isFakeBoldText = true
@@ -921,6 +921,44 @@ class MainActivity : AppCompatActivity() {
             )
             sportsCard.addView(moreRow)
             mainLayout.addView(sportsCard)
+            mainLayout.addView(createSectionHeader("EXPANDED NOTCH INFO"))
+            val infoCard = createIosCard()
+            val infoOptions = listOf(
+                Triple("Show air quality (AQI)", "Shows the US AQI next to Feels like in the expanded notch.", "show_aqi_expanded"),
+                Triple("Show moon age at night", "Shows the moon day next to Feels like at night. The 3 dots always open the full list.", "show_moon_expanded")
+            )
+            for ((optTitle, optDesc, optKey) in infoOptions) {
+                val infoRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val infoCol = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
+                }
+                infoCol.addView(TextView(this).apply {
+                    text = optTitle
+                    textSize = 15f
+                    setTextColor(Color.WHITE)
+                    paint.isFakeBoldText = true
+                })
+                infoCol.addView(TextView(this).apply {
+                    text = optDesc
+                    textSize = 11.5f
+                    setTextColor(Color.parseColor("#8E8E93"))
+                })
+                val infoSwitch = IosToggleSwitch(this).apply {
+                    isChecked = prefs.getBoolean(optKey, true)
+                    setOnCheckedChangeListener { enabled ->
+                        prefs.edit().putBoolean(optKey, enabled).apply()
+                        broadcastUpdate()
+                    }
+                }
+                infoRow.addView(infoCol)
+                infoRow.addView(infoSwitch)
+                infoCard.addView(infoRow)
+            }
+            mainLayout.addView(infoCard)
 
             mainLayout.addView(createSectionHeader("GOAL & FOOTBALL TEST"))
             val goalCard = createIosCard()
