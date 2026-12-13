@@ -131,6 +131,9 @@ class AnimatedNotchWeatherView(
   private val extrasDotsRect = RectF()
   private val extrasPanelRect = RectF()
   private var extrasOpen = false
+  private val hourlyStripRect = RectF()
+  private val hourlyDetailRect = RectF()
+  private var hourlyDetailOpen = false
 
   private val tabRects = Array(5) { RectF() }
   private val prevBtnRect = RectF()
@@ -356,6 +359,7 @@ class AnimatedNotchWeatherView(
       QuickLocationItem("Islamabad, PK", 33.6844, 73.0479),
       QuickLocationItem("Karachi, PK", 24.8607, 67.0011),
       QuickLocationItem("Murree Hills, PK", 33.9070, 73.3943),
+      QuickLocationItem("Nathia Gali, PK", 34.0736, 73.3818),
       QuickLocationItem("London, UK", 51.5072, -0.1276)
     )
     for (p in presets) {
@@ -429,6 +433,8 @@ class AnimatedNotchWeatherView(
     isExpanded = expand
     if (!expand) {
       peekAutoExpanded = false
+      hourlyDetailOpen = false
+      extrasOpen = false
     }
     expandAnimator?.cancel()
     val target = if (isExpanded) 1f else 0f
@@ -789,6 +795,11 @@ class AnimatedNotchWeatherView(
           invalidate()
           return true
         }
+        if (hourlyDetailOpen) {
+          hourlyDetailOpen = false
+          invalidate()
+          return true
+        }
         if (extrasOpen) {
           extrasOpen = false
           invalidate()
@@ -796,6 +807,11 @@ class AnimatedNotchWeatherView(
         }
         if (activeTab == 0 && isExpanded && expandProgress > 0.85f && extrasDotsRect.contains(tx, ty)) {
           extrasOpen = true
+          invalidate()
+          return true
+        }
+        if (activeTab == 0 && isExpanded && expandProgress > 0.85f && hourlyStripRect.contains(tx, ty)) {
+          hourlyDetailOpen = true
           invalidate()
           return true
         }
@@ -843,6 +859,8 @@ class AnimatedNotchWeatherView(
           for (i in tabRects.indices) {
             if (tabRects[i].contains(tx, ty)) {
               activeTab = i
+              hourlyDetailOpen = false
+              extrasOpen = false
               requestLayout()
               invalidate()
               return true
@@ -1585,16 +1603,12 @@ class AnimatedNotchWeatherView(
     val frac = (age / 29.530588853).toFloat().coerceIn(0.02f, 0.98f)
     val isWaxing = frac <= 0.5f
 
-    // ~6.5 seconds smooth breathing cycle (slow & battery-friendly)
     val slowTimeSec = SystemClock.uptimeMillis() / 1000.0
     val slowWave = (0.5 + 0.5 * sin(slowTimeSec * (2.0 * PI / 6.5))).toFloat()
-
-    // Day 1 stays subtle and opens smoothly from Day 2+
     val dayVisibility = ((age - 0.5) / 2.2).toFloat().coerceIn(0.18f, 1.0f)
     val blurSpread = 1.0f + expandProgress * 0.65f
     val fade = (1f - expandProgress * 0.32f) * (0.55f + 0.45f * dayVisibility)
 
-    // Subtle outer ambient halo
     particlePaint.shader = RadialGradient(
       cx,
       cy,
@@ -1614,7 +1628,6 @@ class AnimatedNotchWeatherView(
     val moonClip = Path().apply { addCircle(cx, cy, radius, Path.Direction.CW) }
     canvas.clipPath(moonClip)
 
-    // Base lunar surface
     particlePaint.shader = RadialGradient(
       cx + radius * 0.35f,
       cy - radius * 0.25f,
@@ -1630,7 +1643,6 @@ class AnimatedNotchWeatherView(
     canvas.drawCircle(cx, cy, radius, particlePaint)
     particlePaint.shader = null
 
-    // Lunar maria (soft grey regions)
     val maria = arrayOf(
       floatArrayOf(0.28f, -0.22f, 0.34f),
       floatArrayOf(0.45f, 0.14f, 0.28f),
@@ -1658,7 +1670,6 @@ class AnimatedNotchWeatherView(
     }
     particlePaint.shader = null
 
-    // Craters
     val craters = arrayOf(
       floatArrayOf(0.46f, -0.12f, 0.13f),
       floatArrayOf(0.34f, 0.32f, 0.11f),
@@ -1693,7 +1704,6 @@ class AnimatedNotchWeatherView(
       particlePaint.shader = null
     }
 
-    // Shadow side (grey soft glow only, not flashing)
     val phaseNorm = if (isWaxing) (frac / 0.5f) else ((1.0f - frac) / 0.5f)
     val shadowOffset = if (isWaxing) {
       -radius * (0.28f + 1.65f * phaseNorm)
@@ -1715,7 +1725,6 @@ class AnimatedNotchWeatherView(
     canvas.drawCircle(cx + shadowOffset, cy, radius * 1.15f, particlePaint)
     particlePaint.shader = null
 
-    // Bright side shine ONLY (slow 6.5s cycle on the illuminated side)
     val brightSideX = if (isWaxing) cx + radius * 0.42f else cx - radius * 0.42f
     val brightSideY = cy - radius * 0.20f
     val shineAlpha = ((24f + 56f * slowWave) * fade * dayVisibility).toInt().coerceIn(0, 255)
@@ -2126,6 +2135,7 @@ class AnimatedNotchWeatherView(
       3 -> drawPlacesTab(canvas, pad, contentTop, w - pad, contentBottom, d)
       4 -> sports.drawExpanded(canvas, RectF(pad, contentTop, w - pad, contentBottom))
     }
+    if (hourlyDetailOpen && activeTab == 0) drawHourlyDetailPanel(canvas, pad, contentTop, w - pad, contentBottom, d)
     if (extrasOpen && activeTab == 0) drawExtrasPanel(canvas, pad, contentTop, w - pad, contentBottom, d)
 
     var bottomY = h - pad
@@ -2137,6 +2147,124 @@ class AnimatedNotchWeatherView(
     if (hasMedia) {
       drawCompactExpandedMediaStrip(canvas, pad, bottomY - 30f * d, w - pad, bottomY, d)
     }
+  }
+
+  private data class RealHazard(
+    val code: String,
+    val label: String,
+    val color: Int
+  )
+
+  private fun classifyHazardCondition(raw: String): RealHazard? {
+    val c = raw.lowercase(Locale.US).trim()
+    return when {
+      c.contains("snow") || c.contains("blizzard") ->
+        RealHazard("SNOW", "Snow", Color.parseColor("#E2E8F0"))
+      c.contains("hail") ->
+        RealHazard("HAIL", "Hail", Color.parseColor("#93C5FD"))
+      c.contains("thunder") || c.contains("storm") ->
+        RealHazard("STORM", "Storm", Color.parseColor("#FBBF24"))
+      c.contains("fog") ->
+        RealHazard("FOG", "Fog", Color.parseColor("#CBD5E1"))
+      c.contains("mist") ->
+        RealHazard("MIST", "Mist", Color.parseColor("#BAE6FD"))
+      c.contains("rain") || c.contains("drizzle") || c.contains("shower") ->
+        RealHazard("RAIN", "Rain", Color.parseColor("#64D2FF"))
+      else -> null
+    }
+  }
+
+  private fun detectRealHazards(): List<RealHazard> {
+    val found = LinkedHashMap<String, RealHazard>()
+
+    fun addIfHazard(raw: String?) {
+      if (raw.isNullOrBlank()) return
+      val h = classifyHazardCondition(raw)
+      if (h != null) {
+        found[h.code] = h
+      }
+    }
+
+    addIfHazard(snapshot.condition)
+    if (forcedWeather.isNotBlank()) addIfHazard(forcedWeather)
+
+    for (al in snapshot.alerts) {
+      addIfHazard(al.code)
+      addIfHazard(al.title)
+      addIfHazard(al.detail)
+    }
+
+    if (snapshot.minutely.any { it.precipMm >= 0.15 || it.precipProb >= 65 }) {
+      val rainHazard = classifyHazardCondition(snapshot.condition)
+        ?: RealHazard("RAIN", "Rain", Color.parseColor("#64D2FF"))
+      found[rainHazard.code] = rainHazard
+    }
+
+    return found.values.toList()
+  }
+
+  private fun drawHourlyDetailPanel(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float, d: Float) {
+    hourlyDetailRect.set(left, top, right, bottom)
+    badgePaint.color = Color.argb(238, 10, 14, 26)
+    canvas.drawRoundRect(hourlyDetailRect, 14f * d, 14f * d, badgePaint)
+
+    primaryTextPaint.textSize = 10.5f * d
+    primaryTextPaint.textAlign = Paint.Align.LEFT
+    primaryTextPaint.color = Color.WHITE
+    canvas.drawText("HOURLY FORECAST", left + 12f * d, top + 16f * d, primaryTextPaint)
+
+    val hazards = detectRealHazards()
+    if (hazards.isNotEmpty()) {
+      val hText = hazards.joinToString(" • ") { it.label }
+      secondaryTextPaint.textSize = 9.5f * d
+      secondaryTextPaint.textAlign = Paint.Align.RIGHT
+      secondaryTextPaint.color = hazards.first().color
+      canvas.drawText(ellipsizeText(hText, secondaryTextPaint, (right - left) * 0.48f), right - 12f * d, top + 16f * d, secondaryTextPaint)
+    }
+
+    val slots = snapshot.hourly
+    if (slots.isEmpty()) {
+      secondaryTextPaint.textSize = 10.5f * d
+      secondaryTextPaint.textAlign = Paint.Align.CENTER
+      secondaryTextPaint.color = Color.parseColor("#94A3B8")
+      canvas.drawText("No hourly forecast data available", (left + right) / 2f, (top + bottom) / 2f, secondaryTextPaint)
+      return
+    }
+
+    val cols = 4
+    val rows = ((slots.size + cols - 1) / cols).coerceAtLeast(1)
+    val gridTop = top + 24f * d
+    val gridBot = bottom - 18f * d
+    val gapX = 5f * d
+    val gapY = 5f * d
+    val cellW = ((right - left - 24f * d) - gapX * (cols - 1)) / cols
+    val cellH = ((gridBot - gridTop) - gapY * (rows - 1)) / rows
+
+    for (i in slots.indices) {
+      val r = i / cols
+      val c = i % cols
+      val slot = slots[i]
+      val cLeft = left + 12f * d + c * (cellW + gapX)
+      val cTop = gridTop + r * (cellH + gapY)
+      cardRect.set(cLeft, cTop, cLeft + cellW, cTop + cellH)
+      badgePaint.color = if (i == 0) Color.argb(72, 10, 132, 255) else Color.argb(45, 255, 255, 255)
+      canvas.drawRoundRect(cardRect, 9f * d, 9f * d, badgePaint)
+
+      secondaryTextPaint.textSize = 8.5f * d
+      secondaryTextPaint.textAlign = Paint.Align.CENTER
+      secondaryTextPaint.color = Color.parseColor("#CBD5E1")
+      canvas.drawText(slot.hourLabel, cardRect.centerX(), cardRect.top + 10f * d, secondaryTextPaint)
+
+      primaryTextPaint.textSize = 10.5f * d
+      primaryTextPaint.textAlign = Paint.Align.CENTER
+      primaryTextPaint.color = Color.WHITE
+      canvas.drawText(formatTemp(slot.tempC), cardRect.centerX(), cardRect.bottom - 5f * d, primaryTextPaint)
+    }
+
+    secondaryTextPaint.textSize = 9f * d
+    secondaryTextPaint.textAlign = Paint.Align.LEFT
+    secondaryTextPaint.color = Color.parseColor("#94A3B8")
+    canvas.drawText("Tap anywhere to close", left + 12f * d, bottom - 5f * d, secondaryTextPaint)
   }
 
   private class RainEvent(val minutes: Int, val starts: Boolean, val bucket: Long)
@@ -2442,10 +2570,13 @@ class AnimatedNotchWeatherView(
 
     val hourlyTop = metricsTop + metricsH + 7f * d
     val hourlyH = (bottom - hourlyTop).coerceAtLeast(36f * d)
+    hourlyStripRect.set(left, hourlyTop, right, hourlyTop + hourlyH)
     val slots = snapshot.hourly
     if (slots.isNotEmpty()) {
       val gap = 4f * d
       val cardW = ((right - left) - gap * (slots.size - 1)) / slots.size
+      val hazards = detectRealHazards()
+      val activeHazard = hazards.firstOrNull()
       for (i in slots.indices) {
         val slot = slots[i]
         val cLeft = left + i * (cardW + gap)
@@ -2462,7 +2593,14 @@ class AnimatedNotchWeatherView(
         primaryTextPaint.textAlign = Paint.Align.CENTER
         primaryTextPaint.color = Color.WHITE
         canvas.drawText(formatTemp(slot.tempC), cardRect.centerX(), cardRect.bottom - 8f * d, primaryTextPaint)
+
+        if (activeHazard != null && i == 0) {
+          badgePaint.color = Color.argb(180, Color.red(activeHazard.color), Color.green(activeHazard.color), Color.blue(activeHazard.color))
+          canvas.drawCircle(cardRect.right - 5f * d, cardRect.top + 6f * d, 2.5f * d, badgePaint)
+        }
       }
+    } else {
+      hourlyStripRect.setEmpty()
     }
   }
 
@@ -2576,17 +2714,32 @@ class AnimatedNotchWeatherView(
     primaryTextPaint.color = Color.WHITE
     canvas.drawText("SEVERE WEATHER, FLOOD & LANDSLIDE", alertRect.left + 10f * d, alertRect.top + 14f * d, primaryTextPaint)
 
+    val hazards = detectRealHazards()
+    var yCur = alertRect.top + 28f * d
+    if (hazards.isNotEmpty()) {
+      val hazardSummary = hazards.joinToString(" • ") { it.label }
+      secondaryTextPaint.textSize = 9.5f * d
+      secondaryTextPaint.textAlign = Paint.Align.LEFT
+      secondaryTextPaint.color = hazards.first().color
+      canvas.drawText(
+        ellipsizeText("Detected: $hazardSummary", secondaryTextPaint, alertRect.width() - 20f * d),
+        alertRect.left + 10f * d,
+        yCur,
+        secondaryTextPaint
+      )
+      yCur += 16f * d
+    }
+
     if (snapshot.alerts.isEmpty()) {
       secondaryTextPaint.textSize = 10f * d
       secondaryTextPaint.textAlign = Paint.Align.LEFT
       secondaryTextPaint.color = Color.parseColor("#30D158")
-      canvas.drawText("✓ No active flood, landslide or storm alerts", alertRect.left + 10f * d, alertRect.top + 34f * d, secondaryTextPaint)
+      canvas.drawText("✓ No active flood, landslide or storm alerts", alertRect.left + 10f * d, yCur + 4f * d, secondaryTextPaint)
       secondaryTextPaint.color = Color.parseColor("#CBD5E1")
-      canvas.drawText("Rain sum: ${String.format(Locale.US, "%.1f", snapshot.precipSumMm)}mm • AQI ${snapshot.aqiUs}", alertRect.left + 10f * d, alertRect.top + 50f * d, secondaryTextPaint)
-      canvas.drawText("Lunar: ${snapshot.moonPhaseName}", alertRect.left + 10f * d, alertRect.top + 66f * d, secondaryTextPaint)
+      canvas.drawText("Rain sum: ${String.format(Locale.US, "%.1f", snapshot.precipSumMm)}mm • AQI ${snapshot.aqiUs}", alertRect.left + 10f * d, yCur + 20f * d, secondaryTextPaint)
+      canvas.drawText("Lunar: ${snapshot.moonPhaseName}", alertRect.left + 10f * d, yCur + 36f * d, secondaryTextPaint)
     } else {
-      var yCur = alertRect.top + 30f * d
-      for (al in snapshot.alerts.take(3)) {
+      for (al in snapshot.alerts.take(2)) {
         badgePaint.color = Color.argb(65, Color.red(al.severityColor), Color.green(al.severityColor), Color.blue(al.severityColor))
         canvas.drawRoundRect(alertRect.left + 8f * d, yCur - 11f * d, alertRect.right - 8f * d, yCur + 13f * d, 8f * d, 8f * d, badgePaint)
 
