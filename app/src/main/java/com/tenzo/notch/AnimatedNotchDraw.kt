@@ -15,6 +15,7 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
@@ -618,10 +619,6 @@ internal fun AnimatedNotchWeatherView.drawTodayTab(
   }
 }
 
-/**
- * Draws a rich multi-puff realistic cloud bank across the notch/dashboard so clouds
- * look voluminous, soft-edged, and natural rather than flat circles.
- */
 internal fun AnimatedNotchWeatherView.drawRichCloudBank(
   canvas: Canvas,
   w: Float,
@@ -653,7 +650,6 @@ internal fun AnimatedNotchWeatherView.drawRichCloudBank(
     val cy = h * (baseYFrac + yOffsetRatio) + cos(phase * 0.45f + idx * 1.1f) * (2.2f * d)
     val cr = rBase * (if (idx % 2 == 0) 1.08f else 0.90f)
 
-    // Soft under-shadow for depth
     particlePaint.shader = RadialGradient(
       cx,
       cy + cr * 0.34f,
@@ -667,7 +663,6 @@ internal fun AnimatedNotchWeatherView.drawRichCloudBank(
     )
     canvas.drawCircle(cx, cy + cr * 0.34f, cr * 1.55f, particlePaint)
 
-    // Main cloud puffs
     val puffs = arrayOf(
       floatArrayOf(-0.75f, 0.16f, 0.68f),
       floatArrayOf(-0.25f, -0.14f, 0.88f),
@@ -697,9 +692,6 @@ internal fun AnimatedNotchWeatherView.drawRichCloudBank(
   particlePaint.shader = null
 }
 
-/**
- * Draws realistic angled rain streaks with subtle ground splash ripples.
- */
 internal fun AnimatedNotchWeatherView.drawRealisticRain(
   canvas: Canvas,
   w: Float,
@@ -763,7 +755,6 @@ internal fun AnimatedNotchWeatherView.drawWeatherLayers(canvas: Canvas, w: Float
       drawRealisticMoon(canvas, celestialX, celestialY, celestialR * 1.14f)
     }
     weatherCondition == "partly_cloudy" -> {
-      // Draw sun or moon FIRST so clouds drift IN FRONT of it
       if (isNight) {
         drawTwinklingStars(canvas, w, h, dense = false)
         drawRealisticMoon(canvas, celestialX, celestialY * 0.94f, celestialR * 1.06f)
