@@ -1,4 +1,4 @@
-package com.tenzo.notch
+lpackage com.tenzo.notch
 
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
