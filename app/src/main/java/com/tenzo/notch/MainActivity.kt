@@ -95,6 +95,7 @@ class MainActivity : AppCompatActivity() {
     private val presetButtons = ArrayList<TextView>()
     private var overlayStatusView: TextView? = null
     private var locationStatusView: TextView? = null
+    private var mediaAppsContainer: LinearLayout? = null
     private val backgroundLocationReqCode = 4107
     private var batteryStatusView: TextView? = null
     private var cutoutStatusView: TextView? = null
@@ -235,6 +236,12 @@ class MainActivity : AppCompatActivity() {
             masterCard.addView(gpsRow)
 
             mainLayout.addView(masterCard)
+            mainLayout.addView(createSectionHeader("MEDIA PILL APPS"))
+            val mediaCard = createIosCard()
+            val mediaList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            mediaAppsContainer = mediaList
+            mediaCard.addView(mediaList)
+            mainLayout.addView(mediaCard)
             mainLayout.addView(createSectionHeader("BACKGROUND SETUP (IMPORTANT)"))
             val setupCard = createIosCard()
             setupCard.addView(TextView(this).apply {
@@ -1556,6 +1563,7 @@ class MainActivity : AppCompatActivity() {
         refreshBatteryStatus()
         autoSetupForThisPhone()
         refreshSetupStatusLines()
+        refreshMediaAppsList()
         updateCutoutStatus()
         window.decorView.post {
             val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
@@ -1883,6 +1891,49 @@ class MainActivity : AppCompatActivity() {
                 )
             }
         } catch (ignored: Exception) {
+        }
+    }
+
+    // Lists the apps that have shown a media session. Each switch turns that app's media pill on or off.
+    private fun refreshMediaAppsList() {
+        val container = mediaAppsContainer ?: return
+        val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+        container.removeAllViews()
+        val seen = (prefs.getString("media_seen_pkgs", "") ?: "").split("|").filter { it.isNotBlank() }
+        if (seen.isEmpty()) {
+            container.addView(TextView(this).apply {
+                text = "No media app yet. Play music or a video once, then it will show up here."
+                textSize = 12f
+                setTextColor(Color.parseColor("#8E8E93"))
+            })
+            return
+        }
+        seen.forEach { pkg ->
+            val label = try {
+                packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
+            } catch (ignored: Exception) {
+                pkg
+            }
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            row.addView(TextView(this).apply {
+                text = label
+                textSize = 14f
+                setTextColor(Color.WHITE)
+            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            val hidden = (prefs.getString("media_hidden_pkgs", "") ?: "").split("|")
+            row.addView(IosToggleSwitch(this).apply {
+                isChecked = !hidden.contains(pkg)
+                setOnCheckedChangeListener { isOn ->
+                    val current = (prefs.getString("media_hidden_pkgs", "") ?: "")
+                        .split("|").filter { it.isNotBlank() }.toMutableSet()
+                    if (isOn) current.remove(pkg) else current.add(pkg)
+                    prefs.edit().putString("media_hidden_pkgs", current.joinToString("|")).apply()
+                }
+            })
+            container.addView(row)
         }
     }
 
