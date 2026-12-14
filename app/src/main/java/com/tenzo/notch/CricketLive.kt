@@ -116,7 +116,17 @@ object CricketStore {
         CricketTeamCatalogItem("rr", "Rajasthan Royals", "RR", "IPL • T20", listOf("rajasthan royals", "rajasthan", "jaipur", "rr", "ipl", "t20")),
         CricketTeamCatalogItem("pbks", "Punjab Kings", "PBKS", "IPL • T20", listOf("punjab kings", "punjab", "pbks", "ipl", "t20")),
         CricketTeamCatalogItem("gt", "Gujarat Titans", "GT", "IPL • T20", listOf("gujarat titans", "gujarat", "gt", "ipl", "t20")),
-        CricketTeamCatalogItem("lsg", "Lucknow Super Giants", "LSG", "IPL • T20", listOf("lucknow super giants", "lucknow", "lsg", "ipl", "t20"))
+        CricketTeamCatalogItem("lsg", "Lucknow Super Giants", "LSG", "IPL • T20", listOf("lucknow super giants", "lucknow", "lsg", "ipl", "t20")),
+
+        // Big Bash League (Australia) • T20
+        CricketTeamCatalogItem("as", "Adelaide Strikers", "AS", "BBL • T20", listOf("adelaide strikers", "adelaide", "strikers", "as", "bbl", "big bash", "t20")),
+        CricketTeamCatalogItem("bh", "Brisbane Heat", "BH", "BBL • T20", listOf("brisbane heat", "brisbane", "heat", "bh", "bbl", "big bash", "t20")),
+        CricketTeamCatalogItem("hh", "Hobart Hurricanes", "HH", "BBL • T20", listOf("hobart hurricanes", "hobart", "hurricanes", "hh", "bbl", "big bash", "t20")),
+        CricketTeamCatalogItem("mr", "Melbourne Renegades", "MR", "BBL • T20", listOf("melbourne renegades", "melbourne", "renegades", "mr", "bbl", "big bash", "t20")),
+        CricketTeamCatalogItem("mst", "Melbourne Stars", "MS", "BBL • T20", listOf("melbourne stars", "melbourne", "stars", "mst", "bbl", "big bash", "t20")),
+        CricketTeamCatalogItem("ps", "Perth Scorchers", "PS", "BBL • T20", listOf("perth scorchers", "perth", "scorchers", "ps", "bbl", "big bash", "t20")),
+        CricketTeamCatalogItem("ss", "Sydney Sixers", "SS", "BBL • T20", listOf("sydney sixers", "sydney", "sixers", "ss", "bbl", "big bash", "t20")),
+        CricketTeamCatalogItem("st", "Sydney Thunder", "ST", "BBL • T20", listOf("sydney thunder", "sydney", "thunder", "st", "bbl", "big bash", "t20"))
     )
 
     fun toJson(list: List<FollowedCricketTeam>): String {
@@ -420,7 +430,8 @@ class CricketLive(
                         "https://site.api.espn.com/apis/site/v2/sports/cricket/scoreboard",
                         "https://site.api.espn.com/apis/site/v2/sports/cricket/icc/scoreboard",
                         "https://site.api.espn.com/apis/site/v2/sports/cricket/ipl/scoreboard",
-                        "https://site.api.espn.com/apis/site/v2/sports/cricket/psl/scoreboard"
+                        "https://site.api.espn.com/apis/site/v2/sports/cricket/psl/scoreboard",
+                        "https://site.api.espn.com/apis/site/v2/sports/cricket/bbl/scoreboard"
                     )
                     for (u in urls) {
                         val body = httpGetText(u) ?: continue
