@@ -76,7 +76,7 @@ object WeatherDialog {
         fun refreshFavoritesSection() {
             val favs = WeatherStore.getFavorites(prefs)
             val activeId = WeatherStore.getActiveId(prefs)
-            favCounterView.text = "Notch Favorites (${favs.size}/${WeatherStore.MAX_FAVORITES}) • Tap to set active / manage"
+            favCounterView.text = "Favorites (${favs.size}/${WeatherStore.MAX_FAVORITES}) • Tap to set active / manage"
 
             val labels = if (favs.isEmpty()) {
                 listOf("No cities/countries selected yet. Tap More Selection.")
@@ -113,7 +113,7 @@ object WeatherDialog {
                 val chosen = favs[position]
                 AlertDialog.Builder(activity, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
                     .setTitle(chosen.name)
-                    .setMessage("Show ${chosen.displayLabel()} in Notch or unselect it from favorites?")
+                    .setMessage("Show ${chosen.displayLabel()} or unselect it from favorites?")
                     .setPositiveButton("Set Active") { _, _ ->
                         WeatherStore.setActiveId(prefs, chosen.id)
                         refreshFavoritesSection()
