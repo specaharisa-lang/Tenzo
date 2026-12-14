@@ -4,12 +4,14 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.CheckedTextView
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ListView
@@ -66,6 +68,7 @@ object CricketSportsModeDialog {
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.parseColor("#1E293B"))
             setPadding(dp(12), dp(10), dp(12), dp(10))
+            isSingleLine = true
         }
         root.addView(
             searchInput,
@@ -78,13 +81,16 @@ object CricketSportsModeDialog {
 
         val listView = ListView(activity).apply {
             choiceMode = ListView.CHOICE_MODE_MULTIPLE
+            setBackgroundColor(Color.parseColor("#1E293B"))
+            cacheColorHint = Color.parseColor("#1E293B")
+            divider = ColorDrawable(Color.parseColor("#334155"))
             dividerHeight = dp(1)
         }
 
-        fun buildRowLabels(items: List<CricketTeamCatalogItem>): Array<String> {
+        fun buildRowLabels(items: List<CricketTeamCatalogItem>): List<String> {
             return items.map { item ->
                 "${item.name} (${item.abbr}) • ${item.category}"
-            }.toTypedArray()
+            }
         }
 
         val adapter = object : ArrayAdapter<String>(
@@ -93,9 +99,14 @@ object CricketSportsModeDialog {
             buildRowLabels(filteredList).toMutableList()
         ) {
             override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-                val view = super.getView(position, convertView, parent) as TextView
-                view.setTextColor(Color.WHITE)
-                view.textSize = 13f
+                val view = super.getView(position, convertView, parent)
+                val checkedView = view as? CheckedTextView ?: (view as? TextView)
+                val isChecked = listView.isItemChecked(position)
+                view.setBackgroundColor(
+                    if (isChecked) Color.parseColor("#0F2942") else Color.parseColor("#1E293B")
+                )
+                checkedView?.setTextColor(Color.WHITE)
+                checkedView?.textSize = 13f
                 return view
             }
         }
@@ -106,6 +117,7 @@ object CricketSportsModeDialog {
             for (i in filteredList.indices) {
                 listView.setItemChecked(i, followedSet.contains(filteredList[i].id.lowercase(Locale.US)))
             }
+            adapter.notifyDataSetChanged()
         }
         syncCheckedStates()
 
@@ -114,6 +126,7 @@ object CricketSportsModeDialog {
                 val chosen = filteredList[position]
                 val added = CricketStore.toggleTeam(prefs, chosen)
                 refreshSummaryText()
+                syncCheckedStates()
                 cricketLive?.refresh()
                 onUpdated()
                 Toast.makeText(
@@ -129,8 +142,7 @@ object CricketSportsModeDialog {
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
                 filteredList = CricketStore.searchCatalog(s?.toString().orEmpty())
                 adapter.clear()
-                adapter.addAll(buildRowLabels(filteredList).toList())
-                adapter.notifyDataSetChanged()
+                adapter.addAll(buildRowLabels(filteredList))
                 syncCheckedStates()
             }
             override fun afterTextChanged(s: Editable?) {}
@@ -143,6 +155,8 @@ object CricketSportsModeDialog {
 
         val connectMatchBtn = Button(activity).apply {
             text = "Connect Active Match"
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#0A84FF"))
             setOnClickListener {
                 val available = cricketLive?.getAvailableMatches().orEmpty()
                 if (available.isEmpty()) {
@@ -152,7 +166,7 @@ object CricketSportsModeDialog {
                         val tag = if (m.isLive) "LIVE" else m.statusText
                         "${m.teamA.name} vs ${m.teamB.name} ($tag)"
                     }.toTypedArray()
-                    AlertDialog.Builder(activity)
+                    AlertDialog.Builder(activity, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
                         .setTitle("Select Match")
                         .setItems(labels) { _, which ->
                             val picked = available[which]
@@ -171,7 +185,7 @@ object CricketSportsModeDialog {
             }
         )
 
-        AlertDialog.Builder(activity)
+        AlertDialog.Builder(activity, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
             .setTitle("Cricket Sports Mode")
             .setView(root)
             .setPositiveButton("Done") { _, _ ->
