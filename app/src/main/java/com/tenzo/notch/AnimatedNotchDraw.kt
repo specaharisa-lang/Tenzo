@@ -364,8 +364,8 @@ internal fun AnimatedNotchWeatherView.drawExpandedDashboard(canvas: Canvas, w: F
 }
 
 /**
- * Always-present sun with a periodic (~10s) rotating glow aura.
- * Keeps the sun steady in the notch while its glow sweeps in and rotates every 10 seconds.
+ * Round sun stays bright and visible at all times.
+ * Every 10 seconds, rotating rays & aura sweep in smoothly and then settle back.
  */
 internal fun AnimatedNotchWeatherView.drawAlwaysSunWithPeriodicGlow(
   canvas: Canvas,
@@ -374,68 +374,66 @@ internal fun AnimatedNotchWeatherView.drawAlwaysSunWithPeriodicGlow(
   radius: Float,
   d: Float
 ) {
-  val fade = (1f - expandProgress * 0.10f).coerceIn(0.4f, 1f)
   val timeSec = SystemClock.uptimeMillis() / 1000.0
-
-  // 10-second cycle: glow fades in smoothly around 0s..4.5s, peaks, and gently fades out
-  val cyclePos = ((timeSec % 10.0) / 10.0).toFloat() // 0.0 -> 1.0 over 10 seconds
-  val glowPulse = if (cyclePos < 0.55f) {
-    sin((cyclePos / 0.55f) * PI).toFloat().coerceIn(0f, 1f)
+  // 10s cycle: 0.0..0.45 -> rays appear & rotate smoothly; 0.45..1.0 -> clean round sun
+  val cyclePos = ((timeSec % 10.0) / 10.0).toFloat()
+  val rayStrength = if (cyclePos < 0.45f) {
+    sin((cyclePos / 0.45f) * PI).toFloat().coerceIn(0f, 1f)
   } else {
     0f
   }
-  val rotAngleDeg = (timeSec * 42.0).toFloat() % 360f
+  val spinDeg = (timeSec * 48.0).toFloat() % 360f
 
-  if (glowPulse > 0.01f) {
+  if (rayStrength > 0.015f) {
     canvas.save()
-    canvas.rotate(rotAngleDeg, cx, cy)
+    canvas.rotate(spinDeg, cx, cy)
 
-    val outerGlowR = radius * (2.25f + 0.35f * glowPulse)
+    val auraR = radius * (2.05f + 0.25f * rayStrength)
     particlePaint.shader = RadialGradient(
       cx,
       cy,
-      outerGlowR,
+      auraR,
       intArrayOf(
-        Color.argb((175 * glowPulse * fade).toInt().coerceIn(0, 255), 255, 224, 102),
-        Color.argb((95 * glowPulse * fade).toInt().coerceIn(0, 255), 255, 168, 46),
+        Color.argb((145 * rayStrength).toInt().coerceIn(0, 255), 255, 226, 112),
+        Color.argb((65 * rayStrength).toInt().coerceIn(0, 255), 255, 174, 48),
         Color.TRANSPARENT
       ),
-      floatArrayOf(0.15f, 0.58f, 1f),
+      floatArrayOf(0.2f, 0.62f, 1f),
       Shader.TileMode.CLAMP
     )
-    canvas.drawCircle(cx, cy, outerGlowR, particlePaint)
+    canvas.drawCircle(cx, cy, auraR, particlePaint)
     particlePaint.shader = null
 
-    // Rotating soft rays during glow window
     particlePaint.style = Paint.Style.STROKE
     particlePaint.strokeCap = Paint.Cap.ROUND
-    particlePaint.strokeWidth = max(1.2f * d, radius * 0.13f)
-    val rayCount = 8
-    val rayInner = radius * 1.24f
-    val rayOuter = radius * (1.58f + 0.18f * glowPulse)
-    val rayAlpha = (165 * glowPulse * fade).toInt().coerceIn(0, 255)
-    particlePaint.color = Color.argb(rayAlpha, 255, 232, 130)
-    for (rIdx in 0 until rayCount) {
-      val rad = (rIdx * (2.0 * PI / rayCount)).toFloat()
-      val x1 = cx + cos(rad) * rayInner
-      val y1 = cy + sin(rad) * rayInner
-      val x2 = cx + cos(rad) * rayOuter
-      val y2 = cy + sin(rad) * rayOuter
-      canvas.drawLine(x1, y1, x2, y2, particlePaint)
+    particlePaint.strokeWidth = max(1.15f * d, radius * 0.12f)
+    val rays = 8
+    val rStart = radius * 1.22f
+    val rEnd = radius * (1.56f + 0.16f * rayStrength)
+    particlePaint.color = Color.argb((185 * rayStrength).toInt().coerceIn(0, 255), 255, 236, 140)
+    for (i in 0 until rays) {
+      val a = (i * (2.0 * PI / rays)).toFloat()
+      canvas.drawLine(
+        cx + cos(a) * rStart,
+        cy + sin(a) * rStart,
+        cx + cos(a) * rEnd,
+        cy + sin(a) * rEnd,
+        particlePaint
+      )
     }
     particlePaint.style = Paint.Style.FILL
     canvas.restore()
   }
 
-  // Crisp, always-visible sun disc
+  // Always full-bright round sun disc (never dimmed)
   particlePaint.shader = RadialGradient(
-    cx - radius * 0.25f,
-    cy - radius * 0.25f,
-    radius * 1.15f,
+    cx - radius * 0.28f,
+    cy - radius * 0.28f,
+    radius * 1.12f,
     intArrayOf(
-      Color.argb((255 * fade).toInt().coerceIn(0, 255), 255, 250, 205),
-      Color.argb((255 * fade).toInt().coerceIn(0, 255), 255, 204, 51),
-      Color.argb((255 * fade).toInt().coerceIn(0, 255), 255, 140, 26)
+      Color.rgb(255, 252, 214),
+      Color.rgb(255, 206, 48),
+      Color.rgb(255, 138, 20)
     ),
     floatArrayOf(0f, 0.62f, 1f),
     Shader.TileMode.CLAMP
@@ -445,33 +443,31 @@ internal fun AnimatedNotchWeatherView.drawAlwaysSunWithPeriodicGlow(
 
   borderPaint.style = Paint.Style.STROKE
   borderPaint.strokeWidth = max(1f * d, radius * 0.05f)
-  borderPaint.color = Color.argb((125 * fade).toInt().coerceIn(0, 255), 255, 248, 214)
+  borderPaint.color = Color.argb(150, 255, 250, 220)
   canvas.drawCircle(cx, cy, radius - borderPaint.strokeWidth * 0.5f, borderPaint)
 }
 
 internal fun AnimatedNotchWeatherView.drawRealisticMoon(canvas: Canvas, cx: Float, cy: Float, radius: Float) {
   val age = snapshot.lunarAgeDays.coerceIn(0.0, 29.530588853)
-  val frac = (age / 29.530588853).toFloat().coerceIn(0.05f, 0.95f)
+  val frac = (age / 29.530588853).toFloat().coerceIn(0.08f, 0.92f)
   val isWaxing = frac <= 0.5f
 
   val slowTimeSec = SystemClock.uptimeMillis() / 1000.0
   val slowWave = (0.5 + 0.5 * sin(slowTimeSec * (2.0 * PI / 6.5))).toFloat()
-  val blurSpread = 1.0f + expandProgress * 0.35f
-  val fade = (1f - expandProgress * 0.12f).coerceIn(0.5f, 1f)
 
   particlePaint.shader = RadialGradient(
     cx,
     cy,
-    radius * 2.25f * blurSpread,
+    radius * 2.15f,
     intArrayOf(
-      Color.argb((118 * fade).toInt().coerceIn(0, 255), 218, 232, 255),
-      Color.argb((48 * fade).toInt().coerceIn(0, 255), 165, 190, 232),
+      Color.argb(120, 222, 236, 255),
+      Color.argb(46, 168, 194, 236),
       Color.TRANSPARENT
     ),
     floatArrayOf(0f, 0.5f, 1f),
     Shader.TileMode.CLAMP
   )
-  canvas.drawCircle(cx, cy, radius * 2.25f * blurSpread, particlePaint)
+  canvas.drawCircle(cx, cy, radius * 2.15f, particlePaint)
   particlePaint.shader = null
 
   val moonSave = canvas.save()
@@ -483,9 +479,9 @@ internal fun AnimatedNotchWeatherView.drawRealisticMoon(canvas: Canvas, cx: Floa
     cy - radius * 0.25f,
     radius * 1.85f,
     intArrayOf(
-      Color.argb((255 * fade).toInt().coerceIn(0, 255), 252, 254, 255),
-      Color.argb((245 * fade).toInt().coerceIn(0, 255), 214, 222, 236),
-      Color.argb((235 * fade).toInt().coerceIn(0, 255), 152, 160, 174)
+      Color.rgb(253, 255, 255),
+      Color.rgb(216, 224, 238),
+      Color.rgb(154, 162, 178)
     ),
     floatArrayOf(0f, 0.58f, 1f),
     Shader.TileMode.CLAMP
@@ -509,8 +505,8 @@ internal fun AnimatedNotchWeatherView.drawRealisticMoon(canvas: Canvas, cx: Floa
       my,
       mr,
       intArrayOf(
-        Color.argb((92 * fade).toInt().coerceIn(0, 255), 118, 124, 136),
-        Color.argb((42 * fade).toInt().coerceIn(0, 255), 132, 138, 150),
+        Color.argb(92, 118, 124, 136),
+        Color.argb(42, 132, 138, 150),
         Color.TRANSPARENT
       ),
       floatArrayOf(0f, 0.62f, 1f),
@@ -535,7 +531,7 @@ internal fun AnimatedNotchWeatherView.drawRealisticMoon(canvas: Canvas, cx: Floa
     val ky = cy + k[1] * radius
     val kr = k[2] * radius
 
-    particlePaint.color = Color.argb((78 * fade).toInt().coerceIn(0, 255), 255, 255, 255)
+    particlePaint.color = Color.argb(80, 255, 255, 255)
     canvas.drawCircle(kx - kr * 0.16f, ky + kr * 0.14f, kr * 1.06f, particlePaint)
 
     particlePaint.shader = RadialGradient(
@@ -543,9 +539,9 @@ internal fun AnimatedNotchWeatherView.drawRealisticMoon(canvas: Canvas, cx: Floa
       ky - kr * 0.18f,
       kr,
       intArrayOf(
-        Color.argb((118 * fade).toInt().coerceIn(0, 255), 92, 98, 110),
-        Color.argb((85 * fade).toInt().coerceIn(0, 255), 126, 132, 144),
-        Color.argb((42 * fade).toInt().coerceIn(0, 255), 170, 176, 188)
+        Color.argb(120, 92, 98, 110),
+        Color.argb(85, 126, 132, 144),
+        Color.argb(42, 170, 176, 188)
       ),
       floatArrayOf(0f, 0.68f, 1f),
       Shader.TileMode.CLAMP
@@ -556,18 +552,18 @@ internal fun AnimatedNotchWeatherView.drawRealisticMoon(canvas: Canvas, cx: Floa
 
   val phaseNorm = if (isWaxing) (frac / 0.5f) else ((1.0f - frac) / 0.5f)
   val shadowOffset = if (isWaxing) {
-    -radius * (0.25f + 1.45f * phaseNorm)
+    -radius * (0.22f + 1.35f * phaseNorm)
   } else {
-    radius * (0.25f + 1.45f * phaseNorm)
+    radius * (0.22f + 1.35f * phaseNorm)
   }
   particlePaint.shader = RadialGradient(
     cx + shadowOffset,
     cy,
     radius * 1.15f,
     intArrayOf(
-      Color.argb((175 * fade).toInt().coerceIn(0, 255), 18, 26, 44),
-      Color.argb((150 * fade).toInt().coerceIn(0, 255), 30, 42, 64),
-      Color.argb(0, 30, 42, 64)
+      Color.argb(165, 20, 28, 48),
+      Color.argb(135, 34, 46, 70),
+      Color.argb(0, 34, 46, 70)
     ),
     floatArrayOf(0f, 0.88f, 1f),
     Shader.TileMode.CLAMP
@@ -577,7 +573,7 @@ internal fun AnimatedNotchWeatherView.drawRealisticMoon(canvas: Canvas, cx: Floa
 
   val brightSideX = if (isWaxing) cx + radius * 0.42f else cx - radius * 0.42f
   val brightSideY = cy - radius * 0.20f
-  val shineAlpha = ((30f + 54f * slowWave) * fade).toInt().coerceIn(0, 255)
+  val shineAlpha = (32f + 50f * slowWave).toInt().coerceIn(0, 255)
   particlePaint.shader = RadialGradient(
     brightSideX,
     brightSideY,
@@ -595,7 +591,7 @@ internal fun AnimatedNotchWeatherView.drawRealisticMoon(canvas: Canvas, cx: Floa
 
   borderPaint.style = Paint.Style.STROKE
   borderPaint.strokeWidth = (radius * 0.055f).coerceAtLeast(1f)
-  borderPaint.color = Color.argb((98 * fade).toInt().coerceIn(0, 255), 255, 255, 255)
+  borderPaint.color = Color.argb(115, 255, 255, 255)
   canvas.drawCircle(cx, cy, radius - borderPaint.strokeWidth * 0.5f, borderPaint)
 
   canvas.restoreToCount(moonSave)
@@ -705,7 +701,56 @@ internal fun AnimatedNotchWeatherView.drawTodayTab(
 }
 
 /**
- * Smooth, non-stuttering cloud drift across the view using continuous real-time clock.
+ * Helper to draw a single clean, soft-shaded realistic cloud puff cluster at (cx, cy).
+ */
+internal fun AnimatedNotchWeatherView.drawSingleCloudPuff(
+  canvas: Canvas,
+  cx: Float,
+  cy: Float,
+  cr: Float,
+  baseColor: Int,
+  highlightColor: Int,
+  shadowColor: Int
+) {
+  particlePaint.shader = RadialGradient(
+    cx,
+    cy + cr * 0.30f,
+    cr * 1.40f,
+    intArrayOf(
+      Color.argb((Color.alpha(shadowColor) * 0.55f).toInt().coerceIn(0, 255), Color.red(shadowColor), Color.green(shadowColor), Color.blue(shadowColor)),
+      Color.TRANSPARENT
+    ),
+    floatArrayOf(0f, 1f),
+    Shader.TileMode.CLAMP
+  )
+  canvas.drawCircle(cx, cy + cr * 0.30f, cr * 1.40f, particlePaint)
+
+  val puffs = arrayOf(
+    floatArrayOf(-0.72f, 0.14f, 0.64f),
+    floatArrayOf(-0.24f, -0.14f, 0.84f),
+    floatArrayOf(0.28f, -0.10f, 0.78f),
+    floatArrayOf(0.74f, 0.16f, 0.62f),
+    floatArrayOf(0.02f, 0.12f, 0.74f)
+  )
+  for (p in puffs) {
+    val px = cx + p[0] * cr
+    val py = cy + p[1] * cr
+    val pr = p[2] * cr
+    particlePaint.shader = RadialGradient(
+      px - pr * 0.14f,
+      py - pr * 0.24f,
+      pr * 1.12f,
+      intArrayOf(highlightColor, baseColor, Color.TRANSPARENT),
+      floatArrayOf(0f, 0.76f, 1f),
+      Shader.TileMode.CLAMP
+    )
+    canvas.drawCircle(px, py, pr, particlePaint)
+  }
+  particlePaint.shader = null
+}
+
+/**
+ * Smoothly drifting clouds across the width without sudden jumps.
  */
 internal fun AnimatedNotchWeatherView.drawRichCloudBank(
   canvas: Canvas,
@@ -720,7 +765,6 @@ internal fun AnimatedNotchWeatherView.drawRichCloudBank(
   yOffsetRatio: Float = 0f,
   scaleMult: Float = 1.0f
 ) {
-  val fade = (1f - expandProgress * 0.12f).coerceIn(0.45f, 1f)
   val rBase = min(w, h) * 0.16f * scaleMult
   val timeSec = (SystemClock.uptimeMillis() / 1000.0).toFloat()
   val count = max(1, layerCount)
@@ -739,53 +783,57 @@ internal fun AnimatedNotchWeatherView.drawRichCloudBank(
       else -> 0.41f
     }
     val cy = h * (baseYFrac + yOffsetRatio) + sin(timeSec * 1.25f + idx * 1.3f) * (1.8f * d)
-    val cr = rBase * (if (idx % 2 == 0) 1.05f else 0.88f)
+    val cr = rBase * (if (idx % 2 == 0) 1.04f else 0.88f)
 
-    particlePaint.shader = RadialGradient(
-      cx,
-      cy + cr * 0.32f,
-      cr * 1.45f,
-      intArrayOf(
-        Color.argb((Color.alpha(shadowColor) * 0.52f * fade).toInt().coerceIn(0, 255), Color.red(shadowColor), Color.green(shadowColor), Color.blue(shadowColor)),
-        Color.TRANSPARENT
-      ),
-      floatArrayOf(0f, 1f),
-      Shader.TileMode.CLAMP
-    )
-    canvas.drawCircle(cx, cy + cr * 0.32f, cr * 1.45f, particlePaint)
-
-    val puffs = arrayOf(
-      floatArrayOf(-0.74f, 0.15f, 0.66f),
-      floatArrayOf(-0.24f, -0.15f, 0.86f),
-      floatArrayOf(0.28f, -0.11f, 0.80f),
-      floatArrayOf(0.75f, 0.17f, 0.63f),
-      floatArrayOf(0.02f, 0.13f, 0.76f)
-    )
-    for (p in puffs) {
-      val px = cx + p[0] * cr
-      val py = cy + p[1] * cr
-      val pr = p[2] * cr
-      particlePaint.shader = RadialGradient(
-        px - pr * 0.14f,
-        py - pr * 0.24f,
-        pr * 1.12f,
-        intArrayOf(
-          Color.argb((Color.alpha(highlightColor) * fade).toInt().coerceIn(0, 255), Color.red(highlightColor), Color.green(highlightColor), Color.blue(highlightColor)),
-          Color.argb((Color.alpha(baseColor) * fade).toInt().coerceIn(0, 255), Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor)),
-          Color.TRANSPARENT
-        ),
-        floatArrayOf(0f, 0.78f, 1f),
-        Shader.TileMode.CLAMP
-      )
-      canvas.drawCircle(px, py, pr, particlePaint)
-    }
+    drawSingleCloudPuff(canvas, cx, cy, cr, baseColor, highlightColor, shadowColor)
   }
-  particlePaint.shader = null
 }
 
 /**
- * Animated, graceful, realistic rain streaks driven continuously by real time so rain
- * always moves smoothly and looks crisp and pretty.
+ * Partly Cloudy foreground clouds:
+ * Two small clouds stay right in front of the sun/moon (one slightly above, one slightly below),
+ * while extra clouds drift gently across the rest of the notch.
+ */
+internal fun AnimatedNotchWeatherView.drawPartlyCloudyForeground(
+  canvas: Canvas,
+  w: Float,
+  h: Float,
+  d: Float,
+  celestialX: Float,
+  celestialY: Float,
+  celestialR: Float,
+  isNight: Boolean
+) {
+  val timeSec = (SystemClock.uptimeMillis() / 1000.0).toFloat()
+  val baseColor = if (isNight) Color.argb(205, 134, 150, 180) else Color.argb(228, 244, 249, 255)
+  val highlightColor = if (isNight) Color.argb(235, 190, 206, 236) else Color.argb(252, 255, 255, 255)
+  val shadowColor = if (isNight) Color.argb(140, 28, 38, 58) else Color.argb(105, 118, 146, 184)
+
+  // Extra drifting clouds across the view
+  val extraCount = 4
+  val smallR = max(6f * d, celestialR * 0.42f)
+  val margin = smallR * 2.5f
+  val cycleSpan = max(1f, w + margin * 2f)
+  for (i in 0 until extraCount) {
+    val spacing = (i.toFloat() / extraCount) * cycleSpan
+    val wrapped = ((spacing + timeSec * (11f * d)) % cycleSpan + cycleSpan) % cycleSpan
+    val ex = wrapped - margin
+    val ey = h * (if (i % 2 == 0) 0.30f else 0.66f) + sin(timeSec * 1.2f + i) * (1.5f * d)
+    drawSingleCloudPuff(canvas, ex, ey, smallR, baseColor, highlightColor, shadowColor)
+  }
+
+  // Two small clouds always right in front of the sun/moon: one upper, one lower
+  val upperX = celestialX + celestialR * 0.36f + sin(timeSec * 1.3f) * (2.5f * d)
+  val upperY = celestialY - celestialR * 0.42f
+  drawSingleCloudPuff(canvas, upperX, upperY, smallR * 0.92f, baseColor, highlightColor, shadowColor)
+
+  val lowerX = celestialX + celestialR * 0.48f + cos(timeSec * 1.15f) * (2.5f * d)
+  val lowerY = celestialY + celestialR * 0.44f
+  drawSingleCloudPuff(canvas, lowerX, lowerY, smallR * 0.96f, baseColor, highlightColor, shadowColor)
+}
+
+/**
+ * Smooth, graceful, realistic rain streaks with gentle splash ripples.
  */
 internal fun AnimatedNotchWeatherView.drawRealisticRain(
   canvas: Canvas,
@@ -794,12 +842,11 @@ internal fun AnimatedNotchWeatherView.drawRealisticRain(
   d: Float,
   heavy: Boolean
 ) {
-  val fade = (1f - expandProgress * 0.10f).coerceIn(0.45f, 1f)
   val timeSec = (SystemClock.uptimeMillis() / 1000.0).toFloat()
-  val streakCount = if (heavy) 36 else 24
+  val streakCount = if (heavy) 38 else 26
   val baseLen = if (heavy) 13.5f * d else 7.2f * d
-  val tiltX = if (heavy) 3.4f * d else 1.2f * d
-  val fallSpeed = if (heavy) 1.55f else 0.95f
+  val tiltX = if (heavy) 3.2f * d else 1.1f * d
+  val fallSpeed = if (heavy) 1.60f else 0.95f
 
   particlePaint.style = Paint.Style.STROKE
   particlePaint.strokeCap = Paint.Cap.ROUND
@@ -819,12 +866,12 @@ internal fun AnimatedNotchWeatherView.drawRealisticRain(
     val dx = tiltX * (0.75f + 0.35f * depth)
     val dy = len
 
-    val alpha = ((if (heavy) 210f else 148f) * (0.48f + 0.52f * depth) * fade).toInt().coerceIn(25, 245)
+    val alpha = ((if (heavy) 215f else 155f) * (0.50f + 0.50f * depth)).toInt().coerceIn(25, 250)
     particlePaint.strokeWidth = ((if (heavy) 1.30f else 0.90f) * (0.68f + 0.42f * depth)) * d
     particlePaint.color = if (heavy) {
-      Color.argb(alpha, 174, 228, 255)
+      Color.argb(alpha, 178, 230, 255)
     } else {
-      Color.argb(alpha, 206, 240, 255)
+      Color.argb(alpha, 208, 242, 255)
     }
     canvas.drawLine(sx, sy, sx + dx, sy + dy, particlePaint)
 
@@ -833,7 +880,7 @@ internal fun AnimatedNotchWeatherView.drawRealisticRain(
       val rx = (1.8f + sp * 4.5f) * d
       val ry = rx * 0.32f
       particlePaint.strokeWidth = 0.85f * d
-      particlePaint.color = Color.argb(((1f - sp) * 120f * fade).toInt().coerceIn(0, 160), 212, 242, 255)
+      particlePaint.color = Color.argb(((1f - sp) * 125f).toInt().coerceIn(0, 165), 214, 244, 255)
       canvas.drawOval(
         RectF(sx + dx - rx, h - 3.0f * d - ry, sx + dx + rx, h - 3.0f * d + ry),
         particlePaint
@@ -855,29 +902,29 @@ internal fun AnimatedNotchWeatherView.drawWeatherLayers(canvas: Canvas, w: Float
     weatherCondition == "sunny" -> {
       drawAlwaysSunWithPeriodicGlow(canvas, celestialX, celestialY, celestialR * 1.08f, d)
     }
+    weatherCondition == "clear" -> {
+      // Clear sky: only sun or moon, no extra clouds
+      if (isNight) {
+        drawTwinklingStars(canvas, w, h, dense = false)
+        drawRealisticMoon(canvas, celestialX, celestialY, celestialR * 1.12f)
+      } else {
+        drawAlwaysSunWithPeriodicGlow(canvas, celestialX, celestialY, celestialR * 1.08f, d)
+      }
+    }
     weatherCondition == "stargazing" -> {
       drawTwinklingStars(canvas, w, h, dense = true)
       drawRealisticMoon(canvas, celestialX, celestialY, celestialR * 1.15f)
     }
     weatherCondition == "partly_cloudy" -> {
-      // Moon stays visible at all times (both day/morning and night) with clouds in front
+      val pCy = celestialY * 0.94f
+      val pCr = celestialR * 1.04f
       if (isNight) {
         drawTwinklingStars(canvas, w, h, dense = false)
+        drawRealisticMoon(canvas, celestialX, pCy, pCr)
+      } else {
+        drawAlwaysSunWithPeriodicGlow(canvas, celestialX, pCy, pCr, d)
       }
-      drawRealisticMoon(canvas, celestialX, celestialY * 0.92f, celestialR * 1.08f)
-      drawRichCloudBank(
-        canvas = canvas,
-        w = w,
-        h = h,
-        d = d,
-        baseColor = if (isNight) Color.argb(176, 124, 140, 170) else Color.argb(196, 240, 246, 255),
-        highlightColor = if (isNight) Color.argb(210, 180, 196, 226) else Color.argb(242, 255, 255, 255),
-        shadowColor = if (isNight) Color.argb(130, 28, 38, 58) else Color.argb(95, 118, 146, 184),
-        layerCount = 4,
-        speedFactor = 0.95f,
-        yOffsetRatio = 0.08f,
-        scaleMult = 0.92f
-      )
+      drawPartlyCloudyForeground(canvas, w, h, d, celestialX, pCy, pCr, isNight)
     }
     weatherCondition == "night_clear" -> {
       drawTwinklingStars(canvas, w, h, dense = true)
@@ -893,9 +940,9 @@ internal fun AnimatedNotchWeatherView.drawWeatherLayers(canvas: Canvas, w: Float
         w = w,
         h = h,
         d = d,
-        baseColor = if (isNight) Color.argb(195, 86, 102, 132) else Color.argb(222, 196, 208, 226),
-        highlightColor = if (isNight) Color.argb(220, 145, 162, 192) else Color.argb(245, 246, 250, 255),
-        shadowColor = if (isNight) Color.argb(165, 18, 26, 42) else Color.argb(130, 88, 106, 134),
+        baseColor = if (isNight) Color.argb(205, 88, 104, 136) else Color.argb(228, 198, 210, 228),
+        highlightColor = if (isNight) Color.argb(230, 148, 165, 196) else Color.argb(248, 248, 252, 255),
+        shadowColor = if (isNight) Color.argb(170, 18, 26, 42) else Color.argb(135, 88, 106, 134),
         layerCount = 7,
         speedFactor = 1.05f,
         yOffsetRatio = 0.0f,
@@ -908,8 +955,8 @@ internal fun AnimatedNotchWeatherView.drawWeatherLayers(canvas: Canvas, w: Float
         w = w,
         h = h,
         d = d,
-        baseColor = Color.argb(210, 72, 92, 120),
-        highlightColor = Color.argb(230, 124, 146, 176),
+        baseColor = Color.argb(215, 72, 92, 120),
+        highlightColor = Color.argb(235, 124, 146, 176),
         shadowColor = Color.argb(175, 22, 34, 52),
         layerCount = 6,
         speedFactor = 1.15f,
@@ -924,8 +971,8 @@ internal fun AnimatedNotchWeatherView.drawWeatherLayers(canvas: Canvas, w: Float
         w = w,
         h = h,
         d = d,
-        baseColor = Color.argb(185, 116, 136, 164),
-        highlightColor = Color.argb(220, 180, 200, 226),
+        baseColor = Color.argb(190, 116, 136, 164),
+        highlightColor = Color.argb(225, 180, 200, 226),
         shadowColor = Color.argb(115, 56, 74, 100),
         layerCount = 4,
         speedFactor = 0.80f,
@@ -975,8 +1022,8 @@ internal fun AnimatedNotchWeatherView.drawWeatherLayers(canvas: Canvas, w: Float
         w = w,
         h = h,
         d = d,
-        baseColor = Color.argb(180, 204, 220, 238),
-        highlightColor = Color.argb(220, 242, 249, 255),
+        baseColor = Color.argb(185, 204, 220, 238),
+        highlightColor = Color.argb(225, 242, 249, 255),
         shadowColor = Color.argb(105, 108, 132, 160),
         layerCount = 4,
         speedFactor = 1.85f,
@@ -1062,10 +1109,10 @@ internal fun AnimatedNotchWeatherView.drawAtmosphericBackdrop(canvas: Canvas, w:
   val isNight = isNightModeActive()
   val isGolden = isGoldenHourVisual()
   val blurFactor = expandProgress.coerceIn(0f, 1f)
-  val alphaScale = 1f - (blurFactor * 0.12f)
+  val alphaScale = 1f - (blurFactor * 0.10f)
 
   fun scaleAlpha(colorInt: Int): Int {
-    val a = (Color.alpha(colorInt) * alphaScale).toInt().coerceIn(105, 255)
+    val a = (Color.alpha(colorInt) * alphaScale).toInt().coerceIn(115, 255)
     return Color.argb(a, Color.red(colorInt), Color.green(colorInt), Color.blue(colorInt))
   }
 
@@ -1081,10 +1128,15 @@ internal fun AnimatedNotchWeatherView.drawAtmosphericBackdrop(canvas: Canvas, w:
       Color.parseColor("#1B2A32")
     )
     weatherCondition == "sunny" -> intArrayOf(
-      Color.parseColor("#2296FF"),
-      Color.parseColor("#0F5CC4"),
-      Color.parseColor("#082454")
+      Color.parseColor("#259BFF"),
+      Color.parseColor("#1062CF"),
+      Color.parseColor("#082659")
     )
+    weatherCondition == "clear" -> if (isNight) {
+      intArrayOf(Color.parseColor("#050B1C"), Color.parseColor("#0D1C3D"), Color.parseColor("#030610"))
+    } else {
+      intArrayOf(Color.parseColor("#259BFF"), Color.parseColor("#1062CF"), Color.parseColor("#082659"))
+    }
     weatherCondition == "partly_cloudy" -> if (isNight) {
       intArrayOf(Color.parseColor("#081024"), Color.parseColor("#122140"), Color.parseColor("#050812"))
     } else {
@@ -1225,7 +1277,7 @@ internal fun AnimatedNotchWeatherView.drawMistOrFogLayer(
   d: Float,
   isDenseFog: Boolean
 ) {
-  val fade = 1f - expandProgress * 0.16f
+  val fade = 1f - expandProgress * 0.14f
 
   particlePaint.shader = LinearGradient(
     0f,
