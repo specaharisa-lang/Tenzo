@@ -373,10 +373,6 @@ internal fun AnimatedNotchWeatherView.isSunriseGoldenHour(): Boolean {
   return hour in 5..9
 }
 
-/**
- * iPhone / Pixel style Golden Hour sun:
- * Warm amber-coral horizon band with smooth rising motion at sunrise and setting motion at sunset.
- */
 internal fun AnimatedNotchWeatherView.drawAnimatedGoldenHourSun(
   canvas: Canvas,
   w: Float,
@@ -448,10 +444,6 @@ internal fun AnimatedNotchWeatherView.drawAnimatedGoldenHourSun(
   canvas.drawCircle(cx, cy, radius - borderPaint.strokeWidth * 0.5f, borderPaint)
 }
 
-/**
- * iPhone / Pixel style Sun:
- * Bright, always-visible golden sun disc with soft radial halo and periodic (~10s) smooth rotating rays.
- */
 internal fun AnimatedNotchWeatherView.drawAlwaysSunWithPeriodicGlow(
   canvas: Canvas,
   cx: Float,
@@ -468,7 +460,6 @@ internal fun AnimatedNotchWeatherView.drawAlwaysSunWithPeriodicGlow(
   }
   val spinDeg = (timeSec * 48.0).toFloat() % 360f
 
-  // Soft ambient sun halo (iOS/Pixel style)
   val baseHaloR = radius * 1.75f
   particlePaint.shader = RadialGradient(
     cx,
@@ -550,10 +541,6 @@ internal fun AnimatedNotchWeatherView.drawAlwaysSunWithPeriodicGlow(
   canvas.drawCircle(cx, cy, radius - borderPaint.strokeWidth * 0.5f, borderPaint)
 }
 
-/**
- * iPhone / Pixel style Moon:
- * Clean silver-white lunar sphere with soft halo, subtle maria & craters, and phase shading.
- */
 internal fun AnimatedNotchWeatherView.drawRealisticMoon(canvas: Canvas, cx: Float, cy: Float, radius: Float) {
   val age = snapshot.lunarAgeDays.coerceIn(0.0, 29.530588853)
   val frac = (age / 29.530588853).toFloat().coerceIn(0.08f, 0.92f)
@@ -807,10 +794,6 @@ internal fun AnimatedNotchWeatherView.drawTodayTab(
   }
 }
 
-/**
- * iPhone / Pixel style fluffy cloud design:
- * Clean rounded puffs with a bright top highlight, soft body volume, and gentle underside shadow.
- */
 internal fun AnimatedNotchWeatherView.drawSingleCloudPuff(
   canvas: Canvas,
   cx: Float,
@@ -820,7 +803,6 @@ internal fun AnimatedNotchWeatherView.drawSingleCloudPuff(
   highlightColor: Int,
   shadowColor: Int
 ) {
-  // Soft underside shadow
   particlePaint.color = Color.argb(
     (Color.alpha(shadowColor) * 0.42f).toInt().coerceIn(0, 175),
     Color.red(shadowColor),
@@ -901,11 +883,6 @@ internal fun AnimatedNotchWeatherView.drawRichCloudBank(
   }
 }
 
-/**
- * Partly Cloudy foreground clouds:
- * Two small crisp clouds stay right in front of the sun/moon (one upper, one lower)
- * while extra clouds drift smoothly across the view.
- */
 internal fun AnimatedNotchWeatherView.drawPartlyCloudyForeground(
   canvas: Canvas,
   w: Float,
@@ -943,21 +920,20 @@ internal fun AnimatedNotchWeatherView.drawPartlyCloudyForeground(
 }
 
 /**
- * iPhone / Pixel style Rain:
- * Clean, smooth falling rain streaks with soft water sheen and gentle bottom splash ripples.
+ * Moderate Rain / Drizzle:
+ * Clean iOS/Pixel style falling rain streaks with soft water sheen.
  */
-internal fun AnimatedNotchWeatherView.drawRealisticRain(
+internal fun AnimatedNotchWeatherView.drawModerateRain(
   canvas: Canvas,
   w: Float,
   h: Float,
-  d: Float,
-  heavy: Boolean
+  d: Float
 ) {
   val timeSec = (SystemClock.uptimeMillis() / 1000.0).toFloat()
-  val dropCount = if (heavy) 30 else 20
-  val streakLen = if (heavy) 13.5f * d else 8.0f * d
-  val windAngleX = if (heavy) 3.4f * d else 1.4f * d
-  val fallSpeed = if (heavy) 1.55f else 0.95f
+  val dropCount = 22
+  val streakLen = 8.5f * d
+  val windAngleX = 1.6f * d
+  val fallSpeed = 1.0f
 
   particlePaint.style = Paint.Style.STROKE
   particlePaint.strokeCap = Paint.Cap.ROUND
@@ -978,15 +954,13 @@ internal fun AnimatedNotchWeatherView.drawRealisticRain(
     val x2 = x1 + dx
     val y2 = y1 + dy
 
-    val alpha = ((if (heavy) 215f else 165f) * (0.52f + 0.48f * depth)).toInt().coerceIn(35, 250)
-    val width = ((if (heavy) 1.65f else 1.15f) * (0.70f + 0.42f * depth)) * d
+    val alpha = (175f * (0.52f + 0.48f * depth)).toInt().coerceIn(40, 240)
+    val width = (1.25f * (0.70f + 0.42f * depth)) * d
 
-    // Soft outer sheen
     particlePaint.strokeWidth = width * 2.0f
     particlePaint.color = Color.argb((alpha * 0.22f).toInt().coerceIn(8, 75), 150, 222, 255)
     canvas.drawLine(x1, y1, x2, y2, particlePaint)
 
-    // Smooth gradient rain streak
     particlePaint.shader = LinearGradient(
       x1,
       y1,
@@ -1002,28 +976,260 @@ internal fun AnimatedNotchWeatherView.drawRealisticRain(
     particlePaint.strokeWidth = width
     canvas.drawLine(x1, y1, x2, y2, particlePaint)
     particlePaint.shader = null
-
-    if (heavy && rawY > 0.85f && depth > 0.55f) {
-      val sp = ((rawY - 0.85f) / 0.20f).coerceIn(0f, 1f)
-      val spR = (2.0f + sp * 4.2f) * d
-      particlePaint.strokeWidth = 1.0f * d
-      particlePaint.color = Color.argb(((1f - sp) * 145f).toInt().coerceIn(0, 175), 210, 242, 255)
-      canvas.drawArc(
-        RectF(x2 - spR, h - 2.6f * d - spR * 0.32f, x2 + spR, h - 2.6f * d + spR * 0.32f),
-        180f,
-        180f,
-        false,
-        particlePaint
-      )
-    }
   }
   particlePaint.style = Paint.Style.FILL
 }
 
 /**
- * iPhone / Pixel style Snow:
- * Soft, delicate floating snowflakes with gentle horizontal sway and soft glow.
+ * Rain (#12 Glass Pane Raindrops + #3 Bottom Splash Ripples):
+ * - Falling streaks in background
+ * - Realistic glass pane water droplets & thin sliding water trickles on the notch glass
+ * - Concentric bottom splash ripples along the bottom edge
  */
+internal fun AnimatedNotchWeatherView.drawGlassPaneRainWithRipples(
+  canvas: Canvas,
+  w: Float,
+  h: Float,
+  d: Float
+) {
+  val timeSec = (SystemClock.uptimeMillis() / 1000.0).toFloat()
+
+  // 1) Background rain streaks + #3 Bottom Splash Ripples
+  val streakCount = 26
+  val streakLen = 12.5f * d
+  val windAngleX = 2.8f * d
+  val fallSpeed = 1.45f
+
+  for (i in 0 until streakCount) {
+    val seedA = ((i * 73 + 19) % 100) / 100f
+    val seedB = ((i * 137 + 31) % 100) / 100f
+    val depth = (0.45f + 0.55f * seedB)
+
+    val rawY = ((seedA + timeSec * fallSpeed * (0.75f + 0.50f * depth)) % 1.16f + 1.16f) % 1.16f - 0.10f
+    val y1 = rawY * h
+    val baseX = ((i.toFloat() / streakCount) + seedB * 0.04f) % 1.0f
+    val x1 = baseX * w + sin(timeSec * 1.1f + i * 0.6f) * (1.4f * d)
+
+    val len = streakLen * (0.70f + 0.45f * depth)
+    val x2 = x1 + windAngleX * (0.75f + 0.30f * depth)
+    val y2 = y1 + len
+
+    val alpha = (185f * (0.50f + 0.50f * depth)).toInt().coerceIn(35, 225)
+    particlePaint.style = Paint.Style.STROKE
+    particlePaint.strokeCap = Paint.Cap.ROUND
+    particlePaint.strokeWidth = (1.35f * (0.70f + 0.40f * depth)) * d
+    particlePaint.shader = LinearGradient(
+      x1,
+      y1,
+      x2,
+      y2,
+      intArrayOf(Color.TRANSPARENT, Color.argb(alpha, 195, 236, 255)),
+      null,
+      Shader.TileMode.CLAMP
+    )
+    canvas.drawLine(x1, y1, x2, y2, particlePaint)
+    particlePaint.shader = null
+
+    // #3 Concentric Bottom Splash Ripples
+    if (rawY > 0.82f && depth > 0.52f) {
+      val sp = ((rawY - 0.82f) / 0.24f).coerceIn(0f, 1f)
+      val baseRippleY = h - 2.4f * d
+      val r1 = (2.2f + sp * 6.5f) * d
+      val r2 = (1.0f + sp * 3.8f) * d
+      val ripAlpha = ((1f - sp) * 195f).toInt().coerceIn(0, 215)
+
+      particlePaint.style = Paint.Style.STROKE
+      particlePaint.strokeWidth = 1.05f * d
+      particlePaint.color = Color.argb(ripAlpha, 215, 246, 255)
+      canvas.drawOval(
+        RectF(x2 - r1, baseRippleY - r1 * 0.32f, x2 + r1, baseRippleY + r1 * 0.32f),
+        particlePaint
+      )
+
+      if (sp > 0.25f) {
+        particlePaint.strokeWidth = 0.85f * d
+        particlePaint.color = Color.argb((ripAlpha * 0.7f).toInt().coerceIn(0, 180), 240, 252, 255)
+        canvas.drawOval(
+          RectF(x2 - r2, baseRippleY - r2 * 0.32f, x2 + r2, baseRippleY + r2 * 0.32f),
+          particlePaint
+        )
+      }
+    }
+  }
+
+  // 2) #12 Glass Pane Raindrops & Sliding Water Trickles on Notch Surface
+  val glassDropCount = 16
+  for (g in 0 until glassDropCount) {
+    val gxSeed = ((g * 97 + 11) % 100) / 100f
+    val gySeed = ((g * 163 + 43) % 100) / 100f
+    val isSliding = (g % 3 == 0)
+
+    val dropX = (0.06f + gxSeed * 0.88f) * w + (if (isSliding) sin(timeSec * 2.2f + g) * (1.2f * d) else 0f)
+    val dropY = if (isSliding) {
+      // Intermittent glass-pane trickle motion
+      val rawSlide = (gySeed + timeSec * 0.22f + sin(timeSec * 1.8f + g) * 0.04f) % 1.08f
+      rawSlide * h
+    } else {
+      (0.14f + gySeed * 0.72f) * h
+    }
+
+    val pulse = 0.88f + 0.12f * sin(timeSec * 1.6f + g * 1.4f)
+    val rx = (if (isSliding) 2.2f else (1.7f + (g % 3) * 0.55f)) * d * pulse
+    val ry = rx * (if (isSliding) 1.38f else 1.15f)
+
+    // Thin wet trickle trail above sliding glass drops
+    if (isSliding && dropY > 6f * d) {
+      val trailLen = (14f + (g % 4) * 5f) * d
+      val trailTop = max(0f, dropY - trailLen)
+      particlePaint.style = Paint.Style.STROKE
+      particlePaint.strokeCap = Paint.Cap.ROUND
+      particlePaint.strokeWidth = rx * 0.65f
+      particlePaint.shader = LinearGradient(
+        dropX,
+        trailTop,
+        dropX,
+        dropY,
+        intArrayOf(Color.TRANSPARENT, Color.argb(95, 195, 235, 255)),
+        null,
+        Shader.TileMode.CLAMP
+      )
+      canvas.drawLine(dropX, trailTop, dropX, dropY, particlePaint)
+      particlePaint.shader = null
+    }
+
+    // Subtle dark refraction rim under droplet
+    particlePaint.style = Paint.Style.FILL
+    particlePaint.color = Color.argb(85, 8, 22, 42)
+    canvas.drawOval(
+      RectF(dropX - rx * 1.05f, dropY - ry * 0.85f + 0.8f * d, dropX + rx * 1.05f, dropY + ry * 1.12f + 0.8f * d),
+      particlePaint
+    )
+
+    // Translucent glass water droplet body
+    particlePaint.shader = RadialGradient(
+      dropX - rx * 0.25f,
+      dropY - ry * 0.25f,
+      max(rx, ry) * 1.25f,
+      intArrayOf(
+        Color.argb(175, 235, 250, 255),
+        Color.argb(95, 165, 220, 250),
+        Color.argb(145, 210, 242, 255)
+      ),
+      floatArrayOf(0f, 0.65f, 1f),
+      Shader.TileMode.CLAMP
+    )
+    canvas.drawOval(RectF(dropX - rx, dropY - ry, dropX + rx, dropY + ry), particlePaint)
+    particlePaint.shader = null
+
+    // Crisp specular highlight dot on glass droplet
+    particlePaint.color = Color.argb(225, 255, 255, 255)
+    canvas.drawCircle(dropX - rx * 0.32f, dropY - ry * 0.30f, rx * 0.30f, particlePaint)
+  }
+}
+
+/**
+ * #11 Stormy Lightning Effect:
+ * Multi-segment forked lightning bolt with outer cyan-blue electric glow, bright white core,
+ * and secondary branch bolts matching the reference image.
+ */
+internal fun AnimatedNotchWeatherView.drawStormyLightningEffect(
+  canvas: Canvas,
+  w: Float,
+  h: Float,
+  d: Float
+) {
+  val timeSec = SystemClock.uptimeMillis() / 1000.0
+  val cycle = (timeSec % 3.6).toFloat()
+  val autoFlash = when {
+    cycle < 0.14f -> sin((cycle / 0.14f) * PI).toFloat()
+    cycle in 0.22f..0.34f -> sin(((cycle - 0.22f) / 0.12f) * PI).toFloat() * 0.78f
+    else -> 0f
+  }
+  val intensity = max(lightningAlpha, autoFlash).coerceIn(0f, 1f)
+  if (intensity <= 0.03f) return
+
+  // Atmospheric cloud illumination flash
+  particlePaint.style = Paint.Style.FILL
+  particlePaint.color = Color.argb((intensity * 85f).toInt().coerceIn(0, 140), 185, 224, 255)
+  canvas.drawRect(0f, 0f, w, h, particlePaint)
+
+  // Deterministic jagged bolt coordinates across notch
+  val startX = w * 0.68f
+  val mainBolt = Path().apply {
+    moveTo(startX, h * 0.06f)
+    lineTo(startX - 7f * d, h * 0.28f)
+    lineTo(startX + 3f * d, h * 0.44f)
+    lineTo(startX - 11f * d, h * 0.68f)
+    lineTo(startX - 4f * d, h * 0.80f)
+    lineTo(startX - 16f * d, h * 0.96f)
+  }
+
+  val branchA = Path().apply {
+    moveTo(startX - 7f * d, h * 0.28f)
+    lineTo(startX - 22f * d, h * 0.46f)
+    lineTo(startX - 18f * d, h * 0.60f)
+  }
+
+  val branchB = Path().apply {
+    moveTo(startX - 11f * d, h * 0.68f)
+    lineTo(startX + 4f * d, h * 0.82f)
+    lineTo(startX + 1f * d, h * 0.94f)
+  }
+
+  // Secondary smaller left bolt
+  val leftX = w * 0.36f
+  val secondaryBolt = Path().apply {
+    moveTo(leftX, h * 0.10f)
+    lineTo(leftX - 5f * d, h * 0.32f)
+    lineTo(leftX + 2f * d, h * 0.48f)
+    lineTo(leftX - 6f * d, h * 0.66f)
+  }
+
+  particlePaint.style = Paint.Style.STROKE
+  particlePaint.strokeCap = Paint.Cap.ROUND
+  particlePaint.strokeJoin = Paint.Join.ROUND
+
+  // Outer electric blue glow
+  particlePaint.strokeWidth = 4.6f * d
+  particlePaint.color = Color.argb((intensity * 135f).toInt().coerceIn(0, 210), 115, 195, 255)
+  canvas.drawPath(mainBolt, particlePaint)
+
+  particlePaint.strokeWidth = 3.0f * d
+  particlePaint.color = Color.argb((intensity * 105f).toInt().coerceIn(0, 180), 115, 195, 255)
+  canvas.drawPath(branchA, particlePaint)
+  canvas.drawPath(branchB, particlePaint)
+  canvas.drawPath(secondaryBolt, particlePaint)
+
+  // Bright white-blue core
+  particlePaint.strokeWidth = 1.85f * d
+  particlePaint.color = Color.argb((intensity * 255f).toInt().coerceIn(0, 255), 245, 252, 255)
+  canvas.drawPath(mainBolt, particlePaint)
+
+  particlePaint.strokeWidth = 1.15f * d
+  particlePaint.color = Color.argb((intensity * 225f).toInt().coerceIn(0, 255), 232, 248, 255)
+  canvas.drawPath(branchA, particlePaint)
+  canvas.drawPath(branchB, particlePaint)
+  canvas.drawPath(secondaryBolt, particlePaint)
+
+  // Bright cloud burst origin glow at top of bolt
+  particlePaint.style = Paint.Style.FILL
+  val burstR = 14f * d
+  particlePaint.shader = RadialGradient(
+    startX,
+    h * 0.10f,
+    burstR,
+    intArrayOf(
+      Color.argb((intensity * 235f).toInt().coerceIn(0, 255), 255, 255, 255),
+      Color.argb((intensity * 115f).toInt().coerceIn(0, 200), 135, 205, 255),
+      Color.TRANSPARENT
+    ),
+    floatArrayOf(0f, 0.45f, 1f),
+    Shader.TileMode.CLAMP
+  )
+  canvas.drawCircle(startX, h * 0.10f, burstR, particlePaint)
+  particlePaint.shader = null
+}
+
 internal fun AnimatedNotchWeatherView.drawSnowflakes(
   canvas: Canvas,
   w: Float,
@@ -1047,7 +1253,6 @@ internal fun AnimatedNotchWeatherView.drawSnowflakes(
     val r = ((2.1f + 2.2f * depth) * d)
     val alpha = (235f * (0.55f + 0.45f * depth)).toInt().coerceIn(60, 255)
 
-    // Soft snow glow
     particlePaint.shader = RadialGradient(
       sx,
       sy,
@@ -1062,7 +1267,6 @@ internal fun AnimatedNotchWeatherView.drawSnowflakes(
     canvas.drawCircle(sx, sy, r * 2.2f, particlePaint)
     particlePaint.shader = null
 
-    // Crisp snow flake body
     particlePaint.color = Color.argb(alpha, 248, 252, 255)
     canvas.drawCircle(sx, sy, r, particlePaint)
   }
@@ -1126,6 +1330,7 @@ internal fun AnimatedNotchWeatherView.drawWeatherLayers(canvas: Canvas, w: Float
         scaleMult = 1.14f
       )
     }
+    // Rain: #12 Glass Pane Raindrops + #3 Bottom Splash Ripples
     weatherCondition == "rain" -> {
       drawRichCloudBank(
         canvas = canvas,
@@ -1140,9 +1345,10 @@ internal fun AnimatedNotchWeatherView.drawWeatherLayers(canvas: Canvas, w: Float
         yOffsetRatio = -0.06f,
         scaleMult = 1.05f
       )
-      drawRealisticRain(canvas, w, h, d, heavy = true)
+      drawGlassPaneRainWithRipples(canvas, w, h, d)
     }
-    weatherCondition == "drizzle" -> {
+    // Moderate Rain / Drizzle: Keeps our clean iOS/Pixel rain effect
+    weatherCondition == "drizzle" || weatherCondition == "moderate_rain" -> {
       drawRichCloudBank(
         canvas = canvas,
         w = w,
@@ -1156,9 +1362,10 @@ internal fun AnimatedNotchWeatherView.drawWeatherLayers(canvas: Canvas, w: Float
         yOffsetRatio = -0.04f,
         scaleMult = 0.96f
       )
-      drawRealisticRain(canvas, w, h, d, heavy = false)
+      drawModerateRain(canvas, w, h, d)
     }
-    weatherCondition == "thunder" -> {
+    // Thunderstorm: #11 Stormy Lightning + Rain & Bottom Splash Ripples
+    weatherCondition == "thunder" || weatherCondition == "storm" -> {
       drawRichCloudBank(
         canvas = canvas,
         w = w,
@@ -1172,14 +1379,8 @@ internal fun AnimatedNotchWeatherView.drawWeatherLayers(canvas: Canvas, w: Float
         yOffsetRatio = -0.06f,
         scaleMult = 1.10f
       )
-      drawRealisticRain(canvas, w, h, d, heavy = true)
-      if (lightningAlpha > 0.05f) {
-        particlePaint.style = Paint.Style.STROKE
-        particlePaint.strokeWidth = 2.4f * d
-        particlePaint.color = Color.argb((lightningAlpha * 255).toInt(), 255, 250, 200)
-        canvas.drawPath(lightningBolt, particlePaint)
-        particlePaint.style = Paint.Style.FILL
-      }
+      drawGlassPaneRainWithRipples(canvas, w, h, d)
+      drawStormyLightningEffect(canvas, w, h, d)
     }
     weatherCondition == "snow" -> {
       drawSnowflakes(canvas, w, h, d)
@@ -1324,12 +1525,12 @@ internal fun AnimatedNotchWeatherView.drawAtmosphericBackdrop(canvas: Canvas, w:
       Color.parseColor("#0B1633"),
       Color.parseColor("#02040A")
     )
-    weatherCondition == "thunder" -> intArrayOf(
+    weatherCondition == "thunder" || weatherCondition == "storm" -> intArrayOf(
       Color.parseColor("#111424"),
       Color.parseColor("#221A3B"),
       Color.parseColor("#080912")
     )
-    weatherCondition == "rain" || weatherCondition == "drizzle" -> intArrayOf(
+    weatherCondition == "rain" || weatherCondition == "drizzle" || weatherCondition == "moderate_rain" -> intArrayOf(
       Color.parseColor("#0D1C2E"),
       Color.parseColor("#1B324A"),
       Color.parseColor("#08101A")
