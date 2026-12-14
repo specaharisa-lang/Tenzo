@@ -145,6 +145,8 @@ class AnimatedNotchWeatherView(
   private var scrubbing = false
   private var scrubRatio = 0f
   private val extrasDotsRect = RectF()
+  // Closed notch background: 214 of 255, so the phone screen shows faintly through it.
+  private val compactBackdropAlpha = 214
   private val extrasGoogleRect = RectF()
   private val extrasGooglePaint = Paint(Paint.ANTI_ALIAS_FLAG)
   private val extrasGoogleTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -261,6 +263,11 @@ class AnimatedNotchWeatherView(
     initClouds()
     loadPrefsAndUpdate()
     startAnimator()
+  }
+
+  // Opens the notch from outside the view, for example from the "Open notch" button in the notification.
+  fun expandFromOutside() {
+    setExpandedState(true)
   }
 
   fun setScreenActive(active: Boolean) {
@@ -1140,8 +1147,10 @@ class AnimatedNotchWeatherView(
 
     val progress = expandProgress.coerceIn(0f, 1f)
     if (progress <= 0.001f) {
+      canvas.saveLayerAlpha(0f, 0f, w, h, compactBackdropAlpha)
       drawAtmosphericBackdrop(canvas, w, h)
       drawWeatherLayers(canvas, w, h, d)
+      canvas.restore()
     } else if (progress < 0.999f) {
       canvas.saveLayerAlpha(0f, 0f, w, h, ((1f - progress) * 255f).toInt())
       drawAtmosphericBackdrop(canvas, w, h)
@@ -2807,14 +2816,4 @@ class AnimatedNotchWeatherView(
     }
 
     val hourlyTop = metricsTop + metricsH + 7f * d
-    val hourlyH = (bottom - hourlyTop).coerceAtLeast(36f * d)
-    val slots = snapshot.hourly
-    if (slots.isNotEmpty()) {
-      val gap = 4f * d
-      val cardW = ((right - left) - gap * (slots.size - 1)) / slots.size
-      val hazards = detectRealHazards()
-      val activeHazard = hazards.firstOrNull()
-      for (i in slots.indices) {
-        val slot = slots[i]
-        val cLeft = left + i * (cardW + gap)
-        cardRect
+    val hourlyH = (bottom - hourlyTop).coerceAt
