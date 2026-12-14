@@ -405,7 +405,6 @@ class NotchOverlayService : Service() {
         try {
             windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
             createForegroundNotification()
-            resetToExactLocation()
 
             val filter = IntentFilter().apply {
                 addAction("com.tenzo.notch.UPDATE_CONFIG")
@@ -748,14 +747,6 @@ class NotchOverlayService : Service() {
             startForeground(7001, notification)
         } catch (ignored: Exception) {
         }
-    }
-
-    private fun resetToExactLocation() {
-        getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE).edit()
-            .remove("quick_loc_name")
-            .remove("quick_loc_lat")
-            .remove("quick_loc_lon")
-            .apply()
     }
 
     private fun startWeatherAndLiveLoops() {
@@ -1199,7 +1190,7 @@ class NotchOverlayService : Service() {
                 val targetCoords: Pair<Double, Double>?
                 val locationLabel: String
 
-                if (selectedFavorite != null) {
+                if (selectedFavorite != null && (selectedFavorite.lat != 0.0 || selectedFavorite.lon != 0.0)) {
                     targetCoords = Pair(selectedFavorite.lat, selectedFavorite.lon)
                     locationLabel = selectedFavorite.displayLabel()
                 } else if (!activeOverrideName.isNullOrBlank() && activeOverrideLat != null && activeOverrideLon != null && (activeOverrideLat != 0.0 || activeOverrideLon != 0.0)) {
