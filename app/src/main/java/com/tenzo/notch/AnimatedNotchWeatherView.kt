@@ -2218,16 +2218,12 @@ class AnimatedNotchWeatherView(
     canvas.drawText("Tap anywhere to close", left + 14f * d, bottom - 7f * d, secondaryTextPaint)
   }
 
-  // Opens Google search for the weather of the place shown in the notch.
-  internal fun openGoogleWeatherSearch() {
+  // Opens the weather search for the place shown in the notch, inside the app (Samsung Internet refuses links from the notch).
+  private fun openGoogleWeatherSearch() {
     val place = snapshot.areaAndCity.takeIf { it.isNotBlank() && it != "Locating..." }
     val query = if (place != null) "weather $place" else "weather today"
     try {
-      val encoded = URLEncoder.encode(query, "UTF-8")
-      val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=$encoded")).apply {
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-      }
-      context.startActivity(intent)
+      GoogleSummaryActivity.open(context, query)
     } catch (ignored: Exception) {
     }
   }
