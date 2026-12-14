@@ -395,55 +395,70 @@ class AnimatedNotchWeatherView(
     val gpsLon = prefs.getFloat("gps_cached_lon", 0f).toDouble()
     quickPlaces.add(QuickLocationItem(gpsLabel, gpsLat, gpsLon, isCurrentGps = true))
 
+    val favs = WeatherStore.getFavorites(prefs)
+    val activeId = WeatherStore.getActiveId(prefs)
+    var matchedActiveIdx = -1
+
+    for (fav in favs) {
+      val label = fav.displayLabel()
+      if (quickPlaces.none { it.label.equals(label, ignoreCase = true) }) {
+        quickPlaces.add(QuickLocationItem(label, fav.lat, fav.lon, isCurrentGps = false))
+      }
+      if (fav.id.equals(activeId, ignoreCase = true)) {
+        val idx = quickPlaces.indexOfFirst { it.label.equals(label, ignoreCase = true) }
+        if (idx >= 0) matchedActiveIdx = idx
+      }
+    }
+
     val customCity = prefs.getString("custom_city_name", "") ?: ""
     val customLat = prefs.getString("custom_city_lat", "")?.toDoubleOrNull() ?: 0.0
     val customLon = prefs.getString("custom_city_lon", "")?.toDoubleOrNull() ?: 0.0
     if (customCity.isNotBlank() && (customLat != 0.0 || customLon != 0.0)) {
-      quickPlaces.add(QuickLocationItem(customCity, customLat, customLon, isCurrentGps = false))
+      if (quickPlaces.none { it.label.equals(customCity, ignoreCase = true) }) {
+        quickPlaces.add(QuickLocationItem(customCity, customLat, customLon, isCurrentGps = false))
+      }
+      if (matchedActiveIdx < 0) {
+        matchedActiveIdx = quickPlaces.indexOfFirst { it.label.equals(customCity, ignoreCase = true) }
+      }
     }
 
     val hidden = hiddenPlaceLabels(prefs)
-    val presets = listOf(
-      QuickLocationItem("Islamabad, PK", 33.6844, 73.0479),
-      QuickLocationItem("Karachi, PK", 24.8607, 67.0011),
-      QuickLocationItem("Murree Hills, PK", 33.9070, 73.3943),
-      QuickLocationItem("Nathia Gali, PK", 34.0736, 73.3818),
-      QuickLocationItem("London, UK", 51.5072, -0.1276)
-    )
-    for (p in presets) {
-      if (hidden.contains(p.label)) continue
-      if (quickPlaces.none { it.label.equals(p.label, ignoreCase = true) }) {
-        quickPlaces.add(p)
+    for (p in WeatherStore.QUICK_CATALOG) {
+      val label = p.displayLabel()
+      if (hidden.contains(label) || hidden.contains(p.name)) continue
+      if (quickPlaces.none { it.label.equals(label, ignoreCase = true) || it.label.startsWith("${p.name},", ignoreCase = true) }) {
+        quickPlaces.add(QuickLocationItem(label, p.lat, p.lon, isCurrentGps = false))
       }
+    }
+
+    if (matchedActiveIdx in quickPlaces.indices) {
+      activeQuickIndex = matchedActiveIdx
+    } else if (activeQuickIndex !in quickPlaces.indices) {
+      activeQuickIndex = 0
     }
   }
 
   internal fun addQuickPlaceFromPool() {
-    val pool = listOf(
-      QuickLocationItem("Lahore, PK", 31.5204, 74.3587),
-      QuickLocationItem("Skardu, PK", 35.2971, 75.6333),
-      QuickLocationItem("Hunza, PK", 36.3167, 74.6500),
-      QuickLocationItem("Dubai, AE", 25.2048, 55.2708),
-      QuickLocationItem("Riyadh, SA", 24.7136, 46.6753),
-      QuickLocationItem("Istanbul, TR", 41.0082, 28.9784)
-    )
+    val pool = WeatherStore.QUICK_CATALOG
     val candidate = pool.firstOrNull { cand ->
-      quickPlaces.none { it.label.equals(cand.label, ignoreCase = true) }
+      quickPlaces.none {
+        it.label.equals(cand.displayLabel(), ignoreCase = true) ||
+          it.label.startsWith("${cand.name},", ignoreCase = true)
+      }
     } ?: pool[nextAddableCityCursor % pool.size]
     nextAddableCityCursor++
 
     val prefs = context.getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
     val hidden = hiddenPlaceLabels(prefs)
-    hidden.remove(candidate.label)
+    hidden.remove(candidate.displayLabel())
+    hidden.remove(candidate.name)
     prefs.edit()
       .putString("hidden_places", hidden.joinToString("|"))
-      .putString("custom_city_name", candidate.label)
-      .putString("custom_city_lat", candidate.lat.toString())
-      .putString("custom_city_lon", candidate.lon.toString())
       .apply()
+    WeatherStore.addOrSelectFromNotchPlace(prefs, candidate.displayLabel(), candidate.lat, candidate.lon)
 
     rebuildQuickPlacesList()
-    val targetIdx = quickPlaces.indexOfFirst { it.label.equals(candidate.label, ignoreCase = true) }.coerceAtLeast(0)
+    val targetIdx = quickPlaces.indexOfFirst { it.label.equals(candidate.displayLabel(), ignoreCase = true) }.coerceAtLeast(0)
     selectQuickPlace(targetIdx)
   }
 
@@ -1071,11 +1086,7 @@ class AnimatedNotchWeatherView(
         .putBoolean("use_custom_city", false)
         .apply()
     } else {
-      prefs.edit()
-        .putString("quick_loc_name", item.label)
-        .putFloat("quick_loc_lat", item.lat.toFloat())
-        .putFloat("quick_loc_lon", item.lon.toFloat())
-        .apply()
+      WeatherStore.addOrSelectFromNotchPlace(prefs, item.label, item.lat, item.lon)
     }
     statusNote = "Loading ${item.label}..."
     invalidate()
@@ -1088,6 +1099,15 @@ class AnimatedNotchWeatherView(
     val activeLabel = quickPlaces.getOrNull(activeQuickIndex)?.label
     val wasActive = index == activeQuickIndex
     val prefs = context.getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+
+    val matchingFav = WeatherStore.getFavorites(prefs).firstOrNull {
+      it.displayLabel().equals(removed.label, ignoreCase = true) ||
+        it.name.equals(removed.label.substringBefore(",").substringBefore("(").trim(), ignoreCase = true)
+    }
+    if (matchingFav != null) {
+      WeatherStore.removeFavorite(prefs, matchingFav.id)
+    }
+
     if (prefs.getString("custom_city_name", "") == removed.label) {
       prefs.edit().remove("custom_city_name").remove("custom_city_lat").remove("custom_city_lon").apply()
     } else {
@@ -1611,28 +1631,6 @@ class AnimatedNotchWeatherView(
       }
     }
     particlePaint.style = Paint.Style.FILL
-  }
-
-  internal fun drawSnowflakes(canvas: Canvas, w: Float, h: Float, d: Float) {
-    for (p in particles) {
-      val x = p.x * w
-      val y = p.y * h
-      val r = p.size * 0.95f * d
-      particlePaint.shader = RadialGradient(
-        x,
-        y,
-        r * 2.4f,
-        intArrayOf(
-          Color.argb(p.alpha, 255, 255, 255),
-          Color.argb((p.alpha * 0.38f).toInt(), 215, 238, 255),
-          Color.TRANSPARENT
-        ),
-        floatArrayOf(0f, 0.45f, 1f),
-        Shader.TileMode.CLAMP
-      )
-      canvas.drawCircle(x, y, r * 2.4f, particlePaint)
-    }
-    particlePaint.shader = null
   }
 
   internal fun drawHailstones(canvas: Canvas, w: Float, h: Float) {
