@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.ComponentName
@@ -353,6 +354,9 @@ class NotchOverlayService : Service() {
                             }
                         }
                     }
+                    "com.tenzo.notch.EXPAND_NOTCH" -> {
+                        overlayView?.expandFromOutside()
+                    }
                     "com.tenzo.notch.REFRESH_WEATHER" -> {
                         updateWindowVisibilityAndPosition()
                         overlayView?.loadPrefsAndUpdate()
@@ -402,6 +406,7 @@ class NotchOverlayService : Service() {
             val filter = IntentFilter().apply {
                 addAction("com.tenzo.notch.UPDATE_CONFIG")
                 addAction("com.tenzo.notch.REFRESH_WEATHER")
+                addAction("com.tenzo.notch.EXPAND_NOTCH")
                 addAction("com.tenzo.notch.PEEK_NOTIFICATION")
                 addAction(Intent.ACTION_BATTERY_CHANGED)
                 addAction(Intent.ACTION_POWER_CONNECTED)
@@ -473,6 +478,14 @@ class NotchOverlayService : Service() {
                 gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
                 x = offsetXPx
                 y = topMarginPx
+            }
+            // Let the notch use the camera hole area and do not let the system bars move it,
+            // so it sits in the status bar on every phone.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                params.fitInsetsTypes = 0
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
             windowParams = params
 
@@ -673,6 +686,17 @@ class NotchOverlayService : Service() {
         }
     }
 
+    // Button in the notification that opens the notch. It works even when touches on the status bar do not reach the notch.
+    private fun openNotchPendingIntent(): PendingIntent {
+        val intent = Intent("com.tenzo.notch.EXPAND_NOTCH").setPackage(packageName)
+        return PendingIntent.getBroadcast(
+            this,
+            7002,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
     private fun createForegroundNotification() {
         val channelId = "tenzo_notch_service"
         try {
@@ -691,6 +715,7 @@ class NotchOverlayService : Service() {
                 .setSmallIcon(android.R.drawable.ic_menu_compass)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setOngoing(true)
+                .addAction(android.R.drawable.ic_menu_view, "Open notch", openNotchPendingIntent())
                 .build()
 
             foregroundNotification = notification
