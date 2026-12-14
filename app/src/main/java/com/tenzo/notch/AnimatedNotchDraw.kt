@@ -1,44 +1,30 @@
 package com.tenzo.notch
 
-import android.animation.ValueAnimator
-import android.annotation.SuppressLint
-import android.content.Context
-import android.content.Intent
-import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.PorterDuff
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
-import android.graphics.Typeface
-import android.media.session.MediaController
-import android.net.Uri
-import android.os.Build
 import android.os.SystemClock
-import android.telephony.TelephonyManager
-import android.view.MotionEvent
-import android.view.View
-import android.view.animation.DecelerateInterpolator
-import android.view.animation.LinearInterpolator
-import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.PI
-import kotlin.math.abs
 import kotlin.math.cos
-import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
-import kotlin.random.Random
 
-// Drawing functions of the notch, moved here so each source file stays under the paste limit.
-
-internal fun AnimatedNotchWeatherView.drawRadarAndAlertsTab(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float, d: Float) {
+internal fun AnimatedNotchWeatherView.drawRadarAndAlertsTab(
+  canvas: Canvas,
+  left: Float,
+  top: Float,
+  right: Float,
+  bottom: Float,
+  d: Float
+) {
   val w = right - left
   val radarW = w * 0.44f
   radarBoxRect.set(left, top, left + radarW, bottom)
@@ -528,7 +514,14 @@ internal fun AnimatedNotchWeatherView.drawRealisticMoon(canvas: Canvas, cx: Floa
   canvas.restoreToCount(moonSave)
 }
 
-internal fun AnimatedNotchWeatherView.drawTodayTab(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float, d: Float) {
+internal fun AnimatedNotchWeatherView.drawTodayTab(
+  canvas: Canvas,
+  left: Float,
+  top: Float,
+  right: Float,
+  bottom: Float,
+  d: Float
+) {
   val condLabel = formatConditionTitle(weatherCondition)
   val mainTemp = formatTempWithUnit(snapshot.tempC)
 
@@ -545,7 +538,7 @@ internal fun AnimatedNotchWeatherView.drawTodayTab(canvas: Canvas, left: Float, 
   secondaryTextPaint.textAlign = Paint.Align.LEFT
   secondaryTextPaint.color = Color.parseColor("#E2E8F0")
   val hiLo = "H:${formatTemp(snapshot.highC)} L:${formatTemp(snapshot.lowC)} • Feels ${formatTemp(snapshot.feelsLikeC)}"
-  val infoPrefs = context.getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+  val infoPrefs = context.getSharedPreferences("tenzo_notch_prefs", android.content.Context.MODE_PRIVATE)
   val infoRoom = (right - (left + tempW + 10f * d)) - 30f * d
   var infoLine = hiLo
   val rainNow = rainEventNow()
@@ -700,7 +693,14 @@ internal fun AnimatedNotchWeatherView.drawWeatherLayers(canvas: Canvas, w: Float
   }
 }
 
-internal fun AnimatedNotchWeatherView.drawCompactExpandedMediaStrip(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float, d: Float) {
+internal fun AnimatedNotchWeatherView.drawCompactExpandedMediaStrip(
+  canvas: Canvas,
+  left: Float,
+  top: Float,
+  right: Float,
+  bottom: Float,
+  d: Float
+) {
   cardRect.set(left, top, right, bottom)
   badgePaint.color = Color.argb(56, 255, 255, 255)
   canvas.drawRoundRect(cardRect, 14f * d, 14f * d, badgePaint)
@@ -851,7 +851,14 @@ internal fun AnimatedNotchWeatherView.drawAtmosphericBackdrop(canvas: Canvas, w:
   }
 }
 
-internal fun AnimatedNotchWeatherView.drawPlacesTab(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float, d: Float) {
+internal fun AnimatedNotchWeatherView.drawPlacesTab(
+  canvas: Canvas,
+  left: Float,
+  top: Float,
+  right: Float,
+  bottom: Float,
+  d: Float
+) {
   placeDeleteRects.clear()
   placeSelectRects.clear()
   addPlaceBtnRect.setEmpty()
@@ -913,7 +920,13 @@ internal fun AnimatedNotchWeatherView.drawPlacesTab(canvas: Canvas, left: Float,
   canvas.drawText("+ Add City", addPlaceBtnRect.centerX(), addPlaceBtnRect.centerY() + 3.5f * d, primaryTextPaint)
 }
 
-internal fun AnimatedNotchWeatherView.drawMistOrFogLayer(canvas: Canvas, w: Float, h: Float, d: Float, isDenseFog: Boolean) {
+internal fun AnimatedNotchWeatherView.drawMistOrFogLayer(
+  canvas: Canvas,
+  w: Float,
+  h: Float,
+  d: Float,
+  isDenseFog: Boolean
+) {
   val fade = 1f - expandProgress * 0.25f
 
   particlePaint.shader = LinearGradient(
