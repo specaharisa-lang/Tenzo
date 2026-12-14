@@ -125,6 +125,7 @@ object WeatherStore {
             .putString(PREF_FAVORITES, arr.toString())
             .putString(PREF_ACTIVE_ID, nextActive)
             .apply()
+        syncNotchLocationPrefs(prefs, capped.firstOrNull { it.id.equals(nextActive, ignoreCase = true) })
     }
 
     fun removeFavorite(prefs: SharedPreferences, locationId: String) {
@@ -150,10 +151,59 @@ object WeatherStore {
                 false to "Max $MAX_FAVORITES cities/countries allowed. Unselect one first."
             } else {
                 current.add(item)
+                setActiveId(prefs, item.id)
                 saveFavorites(prefs, current)
                 true to null
             }
         }
+    }
+
+    fun addOrSelectFromNotchPlace(
+        prefs: SharedPreferences,
+        label: String,
+        lat: Double,
+        lon: Double
+    ): FavoriteWeatherLocation {
+        val cleanLabel = label.trim().ifBlank { "Selected Location" }
+        val cityPart = cleanLabel.substringBefore(",").substringBefore("(").trim().ifBlank { cleanLabel }
+        val countryPart = Regex("\\(([^)]+)\\)").find(cleanLabel)?.groupValues?.getOrNull(1)?.trim()
+            ?: cleanLabel.substringAfter(",", "").substringBefore("(").trim()
+        val normalizedId = "${cityPart}_${countryPart}"
+            .lowercase(Locale.US)
+            .replace(Regex("[^a-z0-9]+"), "_")
+            .trim('_')
+            .ifBlank { "custom_place" }
+
+        val catalogMatch = QUICK_CATALOG.firstOrNull {
+            it.id.equals(normalizedId, ignoreCase = true) ||
+                it.name.equals(cityPart, ignoreCase = true)
+        }
+
+        val loc = catalogMatch ?: FavoriteWeatherLocation(
+            id = normalizedId,
+            name = cityPart,
+            country = countryPart,
+            admin1 = "",
+            lat = lat,
+            lon = lon
+        )
+
+        val current = getFavorites(prefs).toMutableList()
+        val existingIdx = current.indexOfFirst {
+            it.id.equals(loc.id, ignoreCase = true) ||
+                it.name.equals(loc.name, ignoreCase = true)
+        }
+        if (existingIdx >= 0) {
+            current[existingIdx] = loc
+        } else {
+            if (current.size >= MAX_FAVORITES) {
+                current.removeAt(0)
+            }
+            current.add(loc)
+        }
+        setActiveId(prefs, loc.id)
+        saveFavorites(prefs, current)
+        return loc
     }
 
     fun getActiveId(prefs: SharedPreferences): String {
@@ -162,6 +212,28 @@ object WeatherStore {
 
     fun setActiveId(prefs: SharedPreferences, locationId: String) {
         prefs.edit().putString(PREF_ACTIVE_ID, locationId).apply()
+        val active = getFavorites(prefs).firstOrNull { it.id.equals(locationId, ignoreCase = true) }
+        syncNotchLocationPrefs(prefs, active)
+    }
+
+    fun syncNotchLocationPrefs(prefs: SharedPreferences, active: FavoriteWeatherLocation?) {
+        val editor = prefs.edit()
+        if (active != null && (active.lat != 0.0 || active.lon != 0.0)) {
+            val label = active.displayLabel()
+            editor.putBoolean("use_custom_city", true)
+                .putString("custom_city_name", label)
+                .putString("custom_city_lat", active.lat.toString())
+                .putString("custom_city_lon", active.lon.toString())
+                .putString("quick_loc_name", label)
+                .putFloat("quick_loc_lat", active.lat.toFloat())
+                .putFloat("quick_loc_lon", active.lon.toFloat())
+        } else if (getFavorites(prefs).isEmpty()) {
+            editor.putBoolean("use_custom_city", false)
+                .remove("quick_loc_name")
+                .remove("quick_loc_lat")
+                .remove("quick_loc_lon")
+        }
+        editor.apply()
     }
 
     fun searchRemoteLocations(query: String): List<FavoriteWeatherLocation> {
@@ -251,7 +323,7 @@ class WeatherLive(
             if (isScreenActive()) {
                 fetchWeatherSafe()
             }
-            mainHandler.postDelayed(this, 600000L) // Every 10 minutes
+            mainHandler.postDelayed(this, 600000L)
         }
     }
 
