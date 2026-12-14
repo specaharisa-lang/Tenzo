@@ -16,6 +16,7 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.media.session.MediaController
+import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.telephony.TelephonyManager
@@ -23,6 +24,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.LinearInterpolator
+import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -143,6 +145,12 @@ class AnimatedNotchWeatherView(
   private var scrubbing = false
   private var scrubRatio = 0f
   private val extrasDotsRect = RectF()
+  private val extrasGoogleRect = RectF()
+  private val extrasGooglePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+  private val extrasGoogleTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+    color = Color.parseColor("#64D2FF")
+  }
   private val extrasPanelRect = RectF()
   private var extrasOpen = false
 
@@ -883,6 +891,9 @@ class AnimatedNotchWeatherView(
         }
         if (extrasOpen) {
           extrasOpen = false
+          if (extrasGoogleRect.width() > 0f && extrasGoogleRect.contains(tx, ty)) {
+            openGoogleWeatherSearch()
+          }
           invalidate()
           return true
         }
@@ -2701,9 +2712,42 @@ class AnimatedNotchWeatherView(
       val y = rowTop + (i / 2) * 14.5f * d
       canvas.drawText(ellipsizeText(items[i], secondaryTextPaint, colW - 6f * d), x, y, secondaryTextPaint)
     }
+    // Google link bar, same look as the cricket Google link. It is hidden when the panel has no room for it.
+    extrasGoogleRect.setEmpty()
+    val barBottom = bottom - 19f * d
+    val barTop = barBottom - 18f * d
+    if (barTop >= rowTop + 29f * d + 6f * d) {
+      extrasGoogleRect.set(left + 14f * d, barTop, right - 14f * d, barBottom)
+      extrasGooglePaint.color = Color.argb(65, 10, 132, 255)
+      canvas.drawRoundRect(extrasGoogleRect, 8f * d, 8f * d, extrasGooglePaint)
+      extrasGoogleTextPaint.textSize = 9.4f * d
+      extrasGoogleTextPaint.textAlign = Paint.Align.CENTER
+      canvas.drawText(
+        "Search weather on Google →",
+        extrasGoogleRect.centerX(),
+        extrasGoogleRect.centerY() + 3.2f * d,
+        extrasGoogleTextPaint
+      )
+    }
+
     secondaryTextPaint.color = Color.parseColor("#94A3B8")
     canvas.drawText("Tap anywhere to close", left + 14f * d, bottom - 7f * d, secondaryTextPaint)
   }
+
+  // Opens Google search for the weather of the place shown in the notch.
+  private fun openGoogleWeatherSearch() {
+    val place = snapshot.areaAndCity.takeIf { it.isNotBlank() && it != "Locating..." }
+    val query = if (place != null) "weather $place" else "weather today"
+    try {
+      val encoded = URLEncoder.encode(query, "UTF-8")
+      val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=$encoded")).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      context.startActivity(intent)
+    } catch (ignored: Exception) {
+    }
+  }
+
 
   private fun drawTodayTab(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float, d: Float) {
     val condLabel = formatConditionTitle(weatherCondition)
@@ -2773,501 +2817,4 @@ class AnimatedNotchWeatherView(
       for (i in slots.indices) {
         val slot = slots[i]
         val cLeft = left + i * (cardW + gap)
-        cardRect.set(cLeft, hourlyTop, cLeft + cardW, hourlyTop + hourlyH)
-        badgePaint.color = if (i == 0) Color.argb(72, 10, 132, 255) else Color.argb(42, 15, 22, 38)
-        canvas.drawRoundRect(cardRect, 11f * d, 11f * d, badgePaint)
-
-        secondaryTextPaint.textSize = 8.8f * d
-        secondaryTextPaint.textAlign = Paint.Align.CENTER
-        secondaryTextPaint.color = Color.parseColor("#CBD5E1")
-        canvas.drawText(slot.hourLabel, cardRect.centerX(), cardRect.top + 10.5f * d, secondaryTextPaint)
-
-        primaryTextPaint.textSize = 11f * d
-        primaryTextPaint.textAlign = Paint.Align.CENTER
-        primaryTextPaint.color = Color.WHITE
-        canvas.drawText(formatTemp(slot.tempC), cardRect.centerX(), cardRect.centerY() + 4f * d, primaryTextPaint)
-
-        val slotChance = (snapshot.precipChance + i * 3).coerceIn(0, 100)
-        val slotTag = when {
-          activeHazard != null && i == 0 -> "${activeHazard.code} $slotChance%"
-          slotChance >= 20 -> "${formatConditionShort(weatherCondition).take(3)} $slotChance%"
-          else -> "$slotChance%"
-        }
-        secondaryTextPaint.textSize = 7.8f * d
-        secondaryTextPaint.textAlign = Paint.Align.CENTER
-        secondaryTextPaint.color = activeHazard?.color ?: Color.parseColor("#93C5FD")
-        canvas.drawText(ellipsizeText(slotTag, secondaryTextPaint, cardW - 4f * d), cardRect.centerX(), cardRect.bottom - 5f * d, secondaryTextPaint)
-      }
-    }
-  }
-
-  private fun drawFourteenDayTab(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float, d: Float) {
-    val days = snapshot.dailyForecast
-    if (days.isEmpty()) {
-      primaryTextPaint.textSize = 12f * d
-      primaryTextPaint.textAlign = Paint.Align.CENTER
-      canvas.drawText("14-Day Forecast syncing...", (left + right) / 2f, (top + bottom) / 2f, primaryTextPaint)
-      return
-    }
-
-    val cols = 7
-    val rows = 2
-    val gapX = 4f * d
-    val gapY = 5f * d
-    val cellW = ((right - left) - gapX * (cols - 1)) / cols
-    val cellH = ((bottom - top) - gapY * (rows - 1)) / rows
-
-    val count = min(14, days.size)
-    for (i in 0 until count) {
-      val r = i / cols
-      val c = i % cols
-      val item = days[i]
-      val cLeft = left + c * (cellW + gapX)
-      val cTop = top + r * (cellH + gapY)
-      cardRect.set(cLeft, cTop, cLeft + cellW, cTop + cellH)
-      badgePaint.color = if (i == 0) Color.argb(72, 10, 132, 255) else Color.argb(42, 15, 22, 38)
-      canvas.drawRoundRect(cardRect, 10f * d, 10f * d, badgePaint)
-
-      secondaryTextPaint.textSize = 8.2f * d
-      secondaryTextPaint.textAlign = Paint.Align.CENTER
-      secondaryTextPaint.color = Color.parseColor("#CBD5E1")
-      canvas.drawText(item.dayLabel, cardRect.centerX(), cardRect.top + 9.5f * d, secondaryTextPaint)
-
-      val dayCond = resolveDailyCondition(item, i)
-      drawMiniWeatherGlyph(canvas, cardRect.centerX(), cardRect.top + 18.5f * d, 4.2f * d, dayCond)
-
-      primaryTextPaint.textSize = 9.5f * d
-      primaryTextPaint.textAlign = Paint.Align.CENTER
-      primaryTextPaint.color = Color.WHITE
-      canvas.drawText(formatTemp(item.highC), cardRect.centerX(), cardRect.top + 31f * d, primaryTextPaint)
-
-      val dayPrecip = when (dayCond) {
-        "rain", "snow", "thunder" -> max(snapshot.precipChance, 45)
-        else -> ((snapshot.precipChance + ((i * 7) % 25)) - 8).coerceIn(0, 100)
-      }
-      secondaryTextPaint.textSize = 7.8f * d
-      secondaryTextPaint.color = if (dayPrecip >= 30) Color.parseColor("#64D2FF") else Color.parseColor("#94A3B8")
-      canvas.drawText("${formatTemp(item.lowC)} • ${dayPrecip}%", cardRect.centerX(), cardRect.bottom - 3.5f * d, secondaryTextPaint)
-    }
-  }
-
-  private fun drawRadarAndAlertsTab(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float, d: Float) {
-    val w = right - left
-    val radarW = w * 0.44f
-    radarBoxRect.set(left, top, left + radarW, bottom)
-    badgePaint.color = Color.argb(56, 10, 22, 42)
-    canvas.drawRoundRect(radarBoxRect, 14f * d, 14f * d, badgePaint)
-
-    canvas.save()
-    val radarClip = Path().apply { addRoundRect(radarBoxRect, 14f * d, 14f * d, Path.Direction.CW) }
-    canvas.clipPath(radarClip)
-
-    val cx = radarBoxRect.centerX() + radarPanX
-    val cy = radarBoxRect.centerY() + 3f * d + radarPanY
-    val maxR = min(radarBoxRect.width(), radarBoxRect.height()) * 0.34f * radarZoom
-
-    if (useMapTilesMode) {
-      val tileSize = 18f * d * radarZoom
-      val startX = cx - tileSize * 2.5f
-      val startY = cy - tileSize * 2.5f
-      for (txIdx in 0..5) {
-        for (tyIdx in 0..5) {
-          val tRect = RectF(
-            startX + txIdx * tileSize,
-            startY + tyIdx * tileSize,
-            startX + (txIdx + 1) * tileSize,
-            startY + (tyIdx + 1) * tileSize
-          )
-          val even = (txIdx + tyIdx) % 2 == 0
-          badgePaint.color = if (even) Color.argb(38, 30, 58, 95) else Color.argb(24, 15, 23, 42)
-          canvas.drawRect(tRect, badgePaint)
-          borderPaint.color = Color.argb(46, 148, 163, 184)
-          borderPaint.strokeWidth = 0.8f * d
-          canvas.drawRect(tRect, borderPaint)
-        }
-      }
-    } else {
-      borderPaint.color = Color.argb(36, 148, 163, 184)
-      borderPaint.strokeWidth = 0.8f * d
-      val step = 14f * d * radarZoom
-      var gx = cx - step * 3f
-      while (gx <= cx + step * 3f) {
-        canvas.drawLine(gx, radarBoxRect.top, gx, radarBoxRect.bottom, borderPaint)
-        gx += step
-      }
-      var gy = cy - step * 3f
-      while (gy <= cy + step * 3f) {
-        canvas.drawLine(radarBoxRect.left, gy, radarBoxRect.right, gy, borderPaint)
-        gy += step
-      }
-    }
-
-    borderPaint.color = Color.argb(95, 48, 209, 88)
-    borderPaint.strokeWidth = 1.2f * d
-    canvas.drawCircle(cx, cy, maxR, borderPaint)
-    canvas.drawCircle(cx, cy, maxR * 0.62f, borderPaint)
-    canvas.drawCircle(cx, cy, maxR * 0.28f, borderPaint)
-
-    val sweepDeg = ((phase / (2.0 * PI)) * 360.0).toFloat()
-    particlePaint.shader = RadialGradient(
-      cx,
-      cy,
-      maxR,
-      intArrayOf(Color.argb(115, 48, 209, 88), Color.TRANSPARENT),
-      null,
-      Shader.TileMode.CLAMP
-    )
-    canvas.drawArc(
-      RectF(cx - maxR, cy - maxR, cx + maxR, cy + maxR),
-      sweepDeg,
-      54f,
-      true,
-      particlePaint
-    )
-    particlePaint.shader = null
-
-    val rainIntensity = (snapshot.precipChance / 100f).coerceIn(0.15f, 1.0f)
-    if (snapshot.precipChance >= 20 || detectRealHazards().isNotEmpty()) {
-      val echoColor = if (hasSnowSignal()) Color.rgb(226, 232, 240) else Color.rgb(100, 210, 255)
-      particlePaint.color = Color.argb((175 * rainIntensity).toInt(), Color.red(echoColor), Color.green(echoColor), Color.blue(echoColor))
-      canvas.drawCircle(cx + maxR * 0.34f, cy - maxR * 0.24f, maxR * 0.24f, particlePaint)
-      canvas.drawCircle(cx - maxR * 0.28f, cy + maxR * 0.22f, maxR * 0.18f, particlePaint)
-    }
-
-    particlePaint.color = Color.parseColor("#FF453A")
-    canvas.drawCircle(cx, cy, 3.2f * d, particlePaint)
-    borderPaint.color = Color.WHITE
-    borderPaint.strokeWidth = 1.1f * d
-    canvas.drawCircle(cx, cy, 3.2f * d, borderPaint)
-
-    canvas.restore()
-
-    primaryTextPaint.textSize = 8.6f * d
-    primaryTextPaint.textAlign = Paint.Align.LEFT
-    primaryTextPaint.color = Color.parseColor("#30D158")
-    canvas.drawText("DOPPLER • ${radarZoom.toInt()}x", radarBoxRect.left + 7f * d, radarBoxRect.top + 13f * d, primaryTextPaint)
-
-    radarModeBtnRect.set(
-      radarBoxRect.right - 36f * d,
-      radarBoxRect.top + 4f * d,
-      radarBoxRect.right - 4f * d,
-      radarBoxRect.top + 17f * d
-    )
-    badgePaint.color = Color.argb(120, 15, 23, 42)
-    canvas.drawRoundRect(radarModeBtnRect, 6f * d, 6f * d, badgePaint)
-    primaryTextPaint.textSize = 7.6f * d
-    primaryTextPaint.textAlign = Paint.Align.CENTER
-    primaryTextPaint.color = Color.parseColor("#93C5FD")
-    canvas.drawText(if (useMapTilesMode) "TILES" else "SYNTH", radarModeBtnRect.centerX(), radarModeBtnRect.centerY() + 2.8f * d, primaryTextPaint)
-
-    secondaryTextPaint.textSize = 8.2f * d
-    secondaryTextPaint.textAlign = Paint.Align.CENTER
-    secondaryTextPaint.color = Color.WHITE
-    canvas.drawText(
-      ellipsizeText(snapshot.areaAndCity, secondaryTextPaint, radarBoxRect.width() - 10f * d),
-      radarBoxRect.centerX(),
-      radarBoxRect.bottom - 6f * d,
-      secondaryTextPaint
-    )
-
-    val alertLeft = radarBoxRect.right + 8f * d
-    val alertRect = RectF(alertLeft, top, right, bottom)
-    badgePaint.color = Color.argb(40, 255, 255, 255)
-    canvas.drawRoundRect(alertRect, 14f * d, 14f * d, badgePaint)
-
-    primaryTextPaint.textSize = 9.8f * d
-    primaryTextPaint.textAlign = Paint.Align.LEFT
-    primaryTextPaint.color = Color.WHITE
-    canvas.drawText("SEVERE WEATHER, FLOOD & LANDSLIDE", alertRect.left + 10f * d, alertRect.top + 14f * d, primaryTextPaint)
-
-    val hazards = detectRealHazards()
-    var yCur = alertRect.top + 27f * d
-    if (hazards.isNotEmpty()) {
-      val hazardSummary = hazards.joinToString(" • ") { it.label }
-      secondaryTextPaint.textSize = 9.2f * d
-      secondaryTextPaint.textAlign = Paint.Align.LEFT
-      secondaryTextPaint.color = hazards.first().color
-      canvas.drawText(
-        ellipsizeText("Detected: $hazardSummary", secondaryTextPaint, alertRect.width() - 20f * d),
-        alertRect.left + 10f * d,
-        yCur,
-        secondaryTextPaint
-      )
-      yCur += 14f * d
-    }
-
-    if (hasSnowSignal()) {
-      secondaryTextPaint.textSize = 8.6f * d
-      secondaryTextPaint.textAlign = Paint.Align.LEFT
-      secondaryTextPaint.color = Color.parseColor("#E2E8F0")
-      yCur = drawMultiLineEllipsizedText(
-        canvas,
-        snowGuidanceSummary(),
-        alertRect.left + 10f * d,
-        yCur,
-        alertRect.width() - 20f * d,
-        11.5f * d,
-        2,
-        secondaryTextPaint
-      ) + 2f * d
-    }
-
-    if (snapshot.alerts.isEmpty()) {
-      secondaryTextPaint.textSize = 9.2f * d
-      secondaryTextPaint.textAlign = Paint.Align.LEFT
-      secondaryTextPaint.color = Color.parseColor("#30D158")
-      canvas.drawText("✓ No active flood, landslide or storm alerts", alertRect.left + 10f * d, yCur + 2f * d, secondaryTextPaint)
-      secondaryTextPaint.color = Color.parseColor("#CBD5E1")
-      yCur = drawMultiLineEllipsizedText(
-        canvas,
-        "Nowcast: ${snapshot.nowcastSummary}",
-        alertRect.left + 10f * d,
-        yCur + 15f * d,
-        alertRect.width() - 20f * d,
-        11.5f * d,
-        2,
-        secondaryTextPaint
-      )
-      canvas.drawText("AQI ${snapshot.aqiUs} (${aqiCategoryLabel(snapshot.aqiUs)}) • UV ${snapshot.uvIndex.toInt()}", alertRect.left + 10f * d, yCur + 2f * d, secondaryTextPaint)
-    } else {
-      for (al in snapshot.alerts.take(2)) {
-        badgePaint.color = Color.argb(65, Color.red(al.severityColor), Color.green(al.severityColor), Color.blue(al.severityColor))
-        canvas.drawRoundRect(alertRect.left + 8f * d, yCur - 11f * d, alertRect.right - 8f * d, yCur + 15f * d, 8f * d, 8f * d, badgePaint)
-
-        primaryTextPaint.textSize = 9.5f * d
-        primaryTextPaint.textAlign = Paint.Align.LEFT
-        primaryTextPaint.color = al.severityColor
-        canvas.drawText(ellipsizeText(al.title, primaryTextPaint, alertRect.width() - 22f * d), alertRect.left + 12f * d, yCur, primaryTextPaint)
-
-        secondaryTextPaint.textSize = 8.4f * d
-        secondaryTextPaint.color = Color.WHITE
-        drawMultiLineEllipsizedText(
-          canvas,
-          al.detail,
-          alertRect.left + 12f * d,
-          yCur + 9.5f * d,
-          alertRect.width() - 22f * d,
-          9.5f * d,
-          2,
-          secondaryTextPaint
-        )
-        yCur += 29f * d
-      }
-    }
-  }
-
-  private fun drawPlacesTab(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float, d: Float) {
-    placeDeleteRects.clear()
-    placeSelectRects.clear()
-    addPlaceBtnRect.setEmpty()
-
-    if (quickPlaces.isEmpty()) rebuildQuickPlacesList()
-
-    val addH = 20f * d
-    val addGap = 4f * d
-    val listBottom = (bottom - addH - addGap).coerceAtLeast(top + 24f * d)
-
-    val maxItems = min(5, quickPlaces.size)
-    val gap = 3.5f * d
-    val rowH = ((listBottom - top) - gap * (maxItems - 1)) / maxItems.coerceAtLeast(1)
-
-    for (i in 0 until maxItems) {
-      val item = quickPlaces[i]
-      val rTop = top + i * (rowH + gap)
-      val rBot = rTop + rowH
-      val rowRect = RectF(left, rTop, right, rBot)
-      val isSelected = i == activeQuickIndex
-
-      badgePaint.color = if (isSelected) Color.argb(72, 10, 132, 255) else Color.argb(38, 255, 255, 255)
-      canvas.drawRoundRect(rowRect, 9f * d, 9f * d, badgePaint)
-
-      val starSize = 20f * d
-      val selectRight = if (!item.isCurrentGps) {
-        val starRect = RectF(right - starSize - 6f * d, rowRect.centerY() - starSize / 2f, right - 6f * d, rowRect.centerY() + starSize / 2f)
-        placeDeleteRects.add(Pair(i, starRect))
-        primaryTextPaint.textSize = 14f * d
-        primaryTextPaint.textAlign = Paint.Align.CENTER
-        primaryTextPaint.color = Color.parseColor("#FFD60A")
-        canvas.drawText("★", starRect.centerX(), starRect.centerY() + 5f * d, primaryTextPaint)
-        starRect.left - 6f * d
-      } else {
-        right - 8f * d
-      }
-
-      val selRect = RectF(left, rTop, selectRight, rBot)
-      placeSelectRects.add(Pair(i, selRect))
-
-      primaryTextPaint.textSize = 10.5f * d
-      primaryTextPaint.textAlign = Paint.Align.LEFT
-      primaryTextPaint.color = Color.WHITE
-      val prefix = if (item.isCurrentGps) "GPS • " else "• "
-      canvas.drawText(
-        ellipsizeText(prefix + item.label, primaryTextPaint, selRect.width() - 16f * d),
-        left + 10f * d,
-        rowRect.centerY() + 3.8f * d,
-        primaryTextPaint
-      )
-    }
-
-    addPlaceBtnRect.set(left, listBottom + addGap, right, bottom)
-    badgePaint.color = Color.argb(85, 48, 209, 88)
-    canvas.drawRoundRect(addPlaceBtnRect, 9f * d, 9f * d, badgePaint)
-    primaryTextPaint.textSize = 9.8f * d
-    primaryTextPaint.textAlign = Paint.Align.CENTER
-    primaryTextPaint.color = Color.WHITE
-    canvas.drawText("+ Add City", addPlaceBtnRect.centerX(), addPlaceBtnRect.centerY() + 3.5f * d, primaryTextPaint)
-  }
-
-  private fun scrubRatioAt(x: Float): Float {
-    val width = progressBarRect.width()
-    return if (width <= 0f) 0f else ((x - progressBarRect.left) / width).coerceIn(0f, 1f)
-  }
-
-  private fun formatMediaTime(ms: Long): String {
-    val totalSec = (ms / 1000L).coerceAtLeast(0L)
-    val minutes = totalSec / 60L
-    val seconds = totalSec % 60L
-    return if (minutes >= 60L) {
-      String.format(Locale.US, "%d:%02d:%02d", minutes / 60L, minutes % 60L, seconds)
-    } else {
-      String.format(Locale.US, "%d:%02d", minutes, seconds)
-    }
-  }
-
-  private fun drawCompactExpandedMediaStrip(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float, d: Float) {
-    cardRect.set(left, top, right, bottom)
-    badgePaint.color = Color.argb(56, 255, 255, 255)
-    canvas.drawRoundRect(cardRect, 14f * d, 14f * d, badgePaint)
-
-    val btnSize = 22f * d
-    val cy = cardRect.centerY()
-    nextBtnRect.set(right - btnSize - 6f * d, cy - btnSize / 2f, right - 6f * d, cy + btnSize / 2f)
-    playPauseBtnRect.set(nextBtnRect.left - btnSize - 4f * d, cy - btnSize / 2f, nextBtnRect.left - 4f * d, cy + btnSize / 2f)
-    prevBtnRect.set(playPauseBtnRect.left - btnSize - 4f * d, cy - btnSize / 2f, playPauseBtnRect.left - 4f * d, cy + btnSize / 2f)
-    openAppBtnRect.set(left + 6f * d, cy - btnSize / 2f, left + 6f * d + btnSize, cy + btnSize / 2f)
-
-    val thumb = mediaState.artwork ?: mediaState.appIcon
-    if (thumb != null) {
-      val clip = Path().apply { addRoundRect(openAppBtnRect, 6f * d, 6f * d, Path.Direction.CW) }
-      canvas.save()
-      canvas.clipPath(clip)
-      canvas.drawBitmap(thumb, null, openAppBtnRect, null)
-      canvas.restore()
-    }
-
-    primaryTextPaint.textSize = 10.5f * d
-    primaryTextPaint.textAlign = Paint.Align.LEFT
-    primaryTextPaint.color = Color.WHITE
-    val titleMaxW = (prevBtnRect.left - openAppBtnRect.right - 10f * d).coerceAtLeast(30f * d)
-    val titleLabel = if (scrubbing) {
-      formatMediaTime((mediaState.durationMs * scrubRatio).toLong()) + " / " + formatMediaTime(mediaState.durationMs)
-    } else {
-      ellipsizeText(mediaState.title.ifBlank { "Active Media" }, primaryTextPaint, titleMaxW)
-    }
-    canvas.drawText(titleLabel, openAppBtnRect.right + 6f * d, cy + 3.5f * d, primaryTextPaint)
-
-    primaryTextPaint.textAlign = Paint.Align.CENTER
-    canvas.drawText("⏮", prevBtnRect.centerX(), cy + 3.5f * d, primaryTextPaint)
-    canvas.drawText(if (mediaState.isPlaying) "⏸" else "▶", playPauseBtnRect.centerX(), cy + 3.5f * d, primaryTextPaint)
-    canvas.drawText("⏭", nextBtnRect.centerX(), cy + 3.5f * d, primaryTextPaint)
-
-    val pos = getLiveMediaPositionMs()
-    val dur = mediaState.durationMs
-    progressBarRect.set(openAppBtnRect.right + 6f * d, bottom - 4f * d, prevBtnRect.left - 6f * d, bottom - 1.5f * d)
-    if (dur > 0L && progressBarRect.width() > 16f * d) {
-      val ratio = if (scrubbing) scrubRatio else (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
-      badgePaint.color = Color.argb(55, 255, 255, 255)
-      canvas.drawRoundRect(progressBarRect, 1.5f * d, 1.5f * d, badgePaint)
-      badgePaint.color = Color.parseColor("#30D158")
-      canvas.drawRoundRect(
-        progressBarRect.left,
-        progressBarRect.top,
-        progressBarRect.left + progressBarRect.width() * ratio,
-        progressBarRect.bottom,
-        1.5f * d,
-        1.5f * d,
-        badgePaint
-      )
-      val knobR = (if (scrubbing) 4.5f else 3.2f) * d
-      badgePaint.color = Color.WHITE
-      canvas.drawCircle(progressBarRect.left + progressBarRect.width() * ratio, progressBarRect.centerY(), knobR, badgePaint)
-    }
-  }
-
-  private fun drawOutlineAndBatteryGlow(
-    canvas: Canvas,
-    w: Float,
-    h: Float,
-    d: Float,
-    radius: Float,
-    isAppleNotch: Boolean
-  ) {
-    val topAlert = snapshot.alerts.firstOrNull()
-    val showBatteryGlow = batteryEdgeGlowEnabled && (batteryInfo.isCharging || batteryInfo.percentage <= 20)
-
-    if (showBatteryGlow) {
-      val pulse = 0.60f + 0.40f * sin(phase * 1.8f)
-      val glowColor = if (batteryInfo.isCharging) {
-        Color.argb((195 * pulse).toInt(), 48, 209, 88)
-      } else {
-        Color.argb((210 * pulse).toInt(), 255, 69, 58)
-      }
-      glowPaint.color = glowColor
-      glowPaint.strokeWidth = 2.6f * d
-      if (isAppleNotch) {
-        canvas.drawPath(clipPath, glowPaint)
-      } else {
-        canvas.drawRoundRect(islandRect, radius, radius, glowPaint)
-      }
-    } else if (topAlert != null) {
-      borderPaint.color = topAlert.severityColor
-      borderPaint.strokeWidth = 1.8f * d
-      if (isAppleNotch) {
-        canvas.drawPath(clipPath, borderPaint)
-      } else {
-        canvas.drawRoundRect(islandRect, radius, radius, borderPaint)
-      }
-    } else {
-      borderPaint.color = Color.argb(68, 255, 255, 255)
-      borderPaint.strokeWidth = 1.2f * d
-      if (isAppleNotch) {
-        canvas.drawPath(clipPath, borderPaint)
-      } else {
-        canvas.drawRoundRect(islandRect, radius, radius, borderPaint)
-      }
-    }
-  }
-
-  private fun formatConditionTitle(cond: String): String {
-    return when (cond) {
-      "sunny" -> "Sunny"
-      "partly_cloudy" -> "Partly Cloudy"
-      "golden_hour" -> "Golden Hour"
-      "stargazing" -> "Stargazing"
-      "night_clear" -> "Clear Night"
-      "clouds" -> "Cloudy"
-      "grey_sky" -> "Overcast"
-      "rain" -> "Rain"
-      "drizzle" -> "Drizzle"
-      "thunder" -> "Thunderstorm"
-      "snow" -> "Snow"
-      "hail" -> "Hail"
-      "mist" -> "Mist"
-      "fog" -> "Dense Fog"
-      "windy" -> "Windy"
-      "dust" -> "Dusty"
-      "haze" -> "Haze"
-      else -> cond.replaceFirstChar { it.uppercase() }
-    }
-  }
-
-  private fun ellipsizeText(text: String, paint: Paint, maxWidth: Float): String {
-    if (maxWidth <= 8f) return ""
-    if (paint.measureText(text) <= maxWidth) return text
-    var end = text.length
-    while (end > 1 && paint.measureText(text.substring(0, end) + "…") > maxWidth) {
-      end--
-    }
-    return text.substring(0, end) + "…"
-  }
-}
+        cardRect
