@@ -928,6 +928,9 @@ class AnimatedNotchWeatherView(
           if (activeSwipeMode == 2 && cricket.handleExpandedTap(tx, ty)) {
             return true
           }
+          if ((activeSwipeMode == 1 || (activeSwipeMode == 0 && activeTab == 4)) && sports.handleExpandedTap(tx, ty)) {
+            return true
+          }
 
           val peek = activePeek
           if (peek != null && System.currentTimeMillis() < peek.expiresAtMs) {
