@@ -152,6 +152,11 @@ class SportsLive(
 
     private val notchSansTypeface: Typeface =
         Typeface.create("sans-serif-medium", Typeface.BOLD)
+    private val notchSansNormal: Typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+    private val density: Float = context.resources.displayMetrics.density
+    private val googleLinkRect = RectF()
+    private val googleLinkBg = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val googleLinkText = Paint(Paint.ANTI_ALIAS_FLAG)
 
     private val pollRunnable = object : Runnable {
         override fun run() {
@@ -400,7 +405,7 @@ class SportsLive(
     }
 
     private fun emptyText(): String {
-        return if (followedIds.isEmpty()) "CHOOSE A TEAM" else "NO LIVE MATCH"
+        return if (followedIds.isEmpty()) "CHOOSE A TEAM" else "No live match"
     }
 
     private fun logoFor(url: String): Bitmap? {
@@ -461,11 +466,11 @@ class SportsLive(
         drawCenteredText(canvas, abbr, cx, cy, size * 0.38f, Color.WHITE)
     }
 
-    private fun drawCenteredText(canvas: Canvas, text: String, x: Float, y: Float, size: Float, color: Int) {
+    private fun drawCenteredText(canvas: Canvas, text: String, x: Float, y: Float, size: Float, color: Int, normal: Boolean = false) {
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
         p.color = color
         p.textSize = size
-        p.typeface = notchSansTypeface
+        p.typeface = if (normal) notchSansNormal else notchSansTypeface
         p.textSkewX = 0f
         p.letterSpacing = 0.03f
         p.textAlign = Paint.Align.CENTER
@@ -483,9 +488,9 @@ class SportsLive(
         canvas.drawRoundRect(rect, h / 2f, h / 2f, bg)
         drawLogo(canvas, m.home, rect.left + h * 0.72f, cy, h * 0.76f, Color.parseColor("#0A84FF"))
         drawLogo(canvas, m.away, rect.right - h * 0.72f, cy, h * 0.76f, Color.parseColor("#FF453A"))
-        drawCenteredText(canvas, "${m.home.score} - ${m.away.score}", rect.centerX(), cy - h * 0.09f, (h * 0.46f).coerceAtLeast(18f), Color.WHITE)
+        drawCenteredText(canvas, "${m.home.score} - ${m.away.score}", rect.centerX(), cy - h * 0.09f, (11.5f * density).coerceIn(10f, h * 0.34f), Color.WHITE)
         val sub = "${m.home.abbr} | ${minuteLabel(m)} | ${m.away.abbr}"
-        drawCenteredText(canvas, sub, rect.centerX(), cy + h * 0.30f, (h * 0.24f).coerceAtLeast(13f), Color.parseColor("#64D2FF"))
+        drawCenteredText(canvas, sub, rect.centerX(), cy + h * 0.30f, (9.5f * density).coerceIn(8.8f, h * 0.28f), Color.parseColor("#64D2FF"))
     }
 
     fun drawCompactText(canvas: Canvas, rect: RectF, padX: Float) {
@@ -493,7 +498,7 @@ class SportsLive(
         val h = rect.height()
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
         p.color = Color.WHITE
-        p.textSize = (h * 0.40f).coerceIn(18f, 36f)
+        p.textSize = (11.5f * density).coerceIn(10f, h * 0.34f)
         p.typeface = notchSansTypeface
         p.textSkewX = 0f
         p.letterSpacing = 0.03f
@@ -507,11 +512,11 @@ class SportsLive(
     fun drawScorecard(canvas: Canvas, rect: RectF) {
         val m = pickMatch(System.currentTimeMillis())
         if (m == null) {
-            drawScriptText(canvas, emptyText(), rect.centerX(), rect.centerY(), (rect.height() * 0.24f).coerceAtLeast(14f), Color.argb(150, 229, 229, 234))
+            drawPlainCenteredText(canvas, emptyText(), rect.centerX(), rect.centerY(), (11f * density).coerceIn(10f, rect.height() * 0.33f), Color.WHITE)
             return
         }
         drawScoreBlocks(canvas, m, rect)
-        drawCenteredText(canvas, minuteLabel(m), rect.centerX(), rect.top + rect.height() * 0.85f, (rect.height() * 0.21f).coerceAtLeast(13f), Color.parseColor("#64D2FF"))
+        drawCenteredText(canvas, minuteLabel(m), rect.centerX(), rect.top + rect.height() * 0.85f, (9.5f * density).coerceIn(8.8f, rect.height() * 0.28f), Color.parseColor("#64D2FF"))
     }
 
     private fun drawScoreBlocks(canvas: Canvas, m: SportsMatch, rect: RectF) {
@@ -526,9 +531,9 @@ class SportsLive(
         val size = (h * 0.48f).coerceAtLeast(22f)
         val fallback = if (isHome) Color.parseColor("#0A84FF") else Color.parseColor("#FF453A")
         drawLogo(canvas, team, flagX, flagY, size, fallback)
-        drawScriptText(canvas, clubLabel(team), flagX, rect.top + h * 0.85f, (h * 0.23f).coerceAtLeast(13f), Color.WHITE)
+        drawScriptText(canvas, clubLabel(team), flagX, rect.top + h * 0.85f, (11.5f * density).coerceIn(10f, h * 0.34f), Color.WHITE)
         val scoreX = if (isHome) flagX + size / 2f + w * 0.03f else flagX - size / 2f - w * 0.03f
-        drawSideText(canvas, team.score.toString(), scoreX, flagY, (h * 0.46f).coerceAtLeast(18f), Color.WHITE, isHome)
+        drawSideText(canvas, team.score.toString(), scoreX, flagY, (11.5f * density).coerceIn(10f, h * 0.34f), Color.WHITE, isHome)
     }
 
     private fun clubLabel(team: SportsTeam): String {
@@ -582,7 +587,7 @@ class SportsLive(
         val penalty = if (bannerPenalty) " (P)" else ""
         val kind = if (bannerOwn) "OWN GOAL" else "GOAL"
         val label = (kind + who + penalty + " " + bannerMinute).trim()
-        drawCenteredText(canvas, label, rect.centerX(), rect.top + h * 0.42f, (h * 0.24f).coerceAtLeast(14f), Color.parseColor("#FFD60A"))
+        drawCenteredText(canvas, label, rect.centerX(), rect.top + h * 0.42f, (9.5f * density).coerceIn(8.8f, h * 0.28f), Color.parseColor("#FFD60A"))
     }
 
     private fun drawFireworks(canvas: Canvas, cx: Float, cy: Float, radius: Float, elapsedMs: Long) {
@@ -613,11 +618,19 @@ class SportsLive(
     }
 
     fun drawExpanded(canvas: Canvas, rect: RectF) {
-        val h = rect.height()
+        // The Google bar sits at the bottom, with the same size and spacing as the cricket card.
+        val linkH = 17f * density
+        val mainBottom = (rect.bottom - linkH - 4f * density).coerceAtLeast(rect.top + 28f * density)
+        drawGoogleLinkBar(canvas, rect.left, mainBottom + 2f * density, rect.right, rect.bottom)
+        val h = mainBottom - rect.top
         val m = pickMatch(System.currentTimeMillis())
         if (m == null) {
-            val text = if (isEnabled()) emptyText() else "SPORTS MODE IS OFF"
-            drawCenteredText(canvas, text, rect.centerX(), rect.centerY(), (h * 0.16f).coerceAtLeast(16f), Color.WHITE)
+            val text = when {
+                !isEnabled() -> "SPORTS MODE IS OFF"
+                followedIds.isEmpty() -> "CHOOSE A TEAM"
+                else -> "No live match"
+            }
+            drawPlainCenteredText(canvas, text, rect.centerX(), rect.top + h / 2f, 12f * density, Color.WHITE)
             return
         }
         val headH = h * 0.36f
@@ -625,20 +638,67 @@ class SportsLive(
         val top = rect.top
         drawLogo(canvas, m.home, rect.left + rect.width() * 0.14f, top + headH * 0.5f, logo, Color.parseColor("#0A84FF"))
         drawLogo(canvas, m.away, rect.right - rect.width() * 0.14f, top + headH * 0.5f, logo, Color.parseColor("#FF453A"))
-        drawCenteredText(canvas, "${m.home.score} - ${m.away.score}", rect.centerX(), top + headH * 0.42f, (headH * 0.45f).coerceAtLeast(20f), Color.WHITE)
+        drawCenteredText(canvas, "${m.home.score} - ${m.away.score}", rect.centerX(), top + headH * 0.42f, 11f * density, Color.WHITE)
         val sub = "${m.home.abbr}   ${minuteLabel(m)}   ${m.away.abbr}"
-        drawCenteredText(canvas, sub, rect.centerX(), top + headH * 0.92f, (h * 0.105f).coerceAtLeast(14f), Color.parseColor("#64D2FF"))
+        drawCenteredText(canvas, sub, rect.centerX(), top + headH * 0.92f, 9f * density, Color.parseColor("#64D2FF"), normal = true)
         val divY = top + headH + h * 0.02f
         val linePaint = Paint(Paint.ANTI_ALIAS_FLAG)
         linePaint.color = Color.argb(110, 255, 255, 255)
         linePaint.strokeWidth = 1.4f
         canvas.drawLine(rect.left, divY, rect.right, divY, linePaint)
-        val lineH = (h * 0.105f).coerceIn(14f, 22f)
+        val lineH = 11f * density
+        val firstRowY = divY + lineH * 1.2f
+        val rowsFit = ((mainBottom - firstRowY) / (lineH * 1.28f)).toInt().coerceIn(0, 8)
         val colW = rect.width() / 2f
         val homeEvents = m.events.filter { it.teamId == m.home.id }
         val awayEvents = m.events.filter { it.teamId == m.away.id }
-        drawEventColumn(canvas, homeEvents, rect.left + colW * 0.03f, divY + lineH * 1.2f, lineH, Color.parseColor("#64D2FF"))
-        drawEventColumn(canvas, awayEvents, rect.left + colW * 1.03f, divY + lineH * 1.2f, lineH, Color.parseColor("#FFD60A"))
+        drawEventColumn(canvas, homeEvents, rect.left + colW * 0.03f, firstRowY, lineH, Color.parseColor("#64D2FF"), rowsFit)
+        drawEventColumn(canvas, awayEvents, rect.left + colW * 1.03f, firstRowY, lineH, Color.parseColor("#FFD60A"), rowsFit)
+    }
+
+    // Taps on the Google bar open the match summary. Returns true when the tap was used.
+    fun handleExpandedTap(x: Float, y: Float): Boolean {
+        if (googleLinkRect.width() > 0f && googleLinkRect.contains(x, y)) {
+            val m = pickMatch(System.currentTimeMillis())
+            if (m != null) {
+                openGoogleQuery("${m.home.name} vs ${m.away.name} football live score summary")
+            } else {
+                val names = SportsStore.followed(prefs).joinToString(" ") { it.name }.ifBlank { "football" }
+                openGoogleQuery("$names live football score summary")
+            }
+            return true
+        }
+        return false
+    }
+
+    private fun openGoogleQuery(query: String) {
+        try {
+            GoogleSummaryActivity.open(context, query)
+        } catch (ignored: Exception) {
+        }
+    }
+
+    // Same look as the cricket "Google Match Summary" bar.
+    private fun drawGoogleLinkBar(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float) {
+        googleLinkRect.set(left, top, right, bottom)
+        googleLinkBg.color = Color.argb(65, 10, 132, 255)
+        canvas.drawRoundRect(googleLinkRect, 8f * density, 8f * density, googleLinkBg)
+        googleLinkText.typeface = notchSansTypeface
+        googleLinkText.textSize = 9.4f * density
+        googleLinkText.textAlign = Paint.Align.CENTER
+        googleLinkText.color = Color.parseColor("#64D2FF")
+        canvas.drawText("Google Match Summary →", googleLinkRect.centerX(), googleLinkRect.centerY() + 3.2f * density, googleLinkText)
+    }
+
+    // Plain bold text in the same style as the cricket "No live match" line (no shadow).
+    private fun drawPlainCenteredText(canvas: Canvas, text: String, x: Float, centerY: Float, size: Float, color: Int) {
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.color = color
+        p.textSize = size
+        p.typeface = notchSansTypeface
+        p.textAlign = Paint.Align.CENTER
+        val fm = p.fontMetrics
+        canvas.drawText(text, x, centerY - (fm.ascent + fm.descent) / 2f, p)
     }
 
     private fun drawEventColumn(
@@ -647,20 +707,21 @@ class SportsLive(
         x: Float,
         startY: Float,
         lineH: Float,
-        minuteColor: Int
+        minuteColor: Int,
+        maxRows: Int
     ) {
         val minutePaint = Paint(Paint.ANTI_ALIAS_FLAG)
         minutePaint.color = minuteColor
-        minutePaint.textSize = (lineH * 0.90f).coerceAtLeast(13f)
+        minutePaint.textSize = 9.5f * density
         minutePaint.typeface = notchSansTypeface
         minutePaint.setShadowLayer(3f, 0f, 1f, Color.argb(200, 0, 0, 0))
         val namePaint = Paint(Paint.ANTI_ALIAS_FLAG)
         namePaint.color = Color.WHITE
-        namePaint.textSize = (lineH * 0.90f).coerceAtLeast(13f)
-        namePaint.typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+        namePaint.textSize = 9.5f * density
+        namePaint.typeface = notchSansNormal
         namePaint.setShadowLayer(3f, 0f, 1f, Color.argb(200, 0, 0, 0))
         var y = startY
-        for (e in events.take(8)) {
+        for (e in events.take(maxRows)) {
             canvas.drawText(e.minute, x, y, minutePaint)
             var nameX = x + minutePaint.measureText(e.minute) + lineH * 0.45f
             if (e.isYellow || e.isRed) {
