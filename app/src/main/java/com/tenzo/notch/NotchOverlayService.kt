@@ -24,6 +24,7 @@ import android.location.Geocoder
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
@@ -166,7 +167,10 @@ class NotchOverlayService : Service() {
     private var overlayView: AnimatedNotchWeatherView? = null
     private var compactNotice: CompactNoticeOverlay? = null
     private var foregroundNotification: Notification? = null
-    private val pausedSinceByPackage = HashMap<String, Long>()
+    private val lastRealPlayAtByPackage = HashMap<String, Long>()
+    private var lastAudibleAtMs: Long? = null
+    private val audibleGraceMs = 4_000L
+    private var seenMediaPkgs: MutableSet<String>? = null
     private val pausedGraceMs = 60_000L
     private var windowParams: WindowManager.LayoutParams? = null
     private val scope = CoroutineScope(Dispatchers.Main + Job())
@@ -796,24 +800,51 @@ class NotchOverlayService : Service() {
         return Pair(clampedPos, anchorElapsed)
     }
 
-    // A media session counts only while it plays or buffers, or was paused a short time ago.
-    // Stopped or empty sessions are ignored, so the media pill goes away once the music app is closed.
+    // A media session counts only when sound is really coming out. A silent or stuck session
+    // (for example a PDF reader that keeps a "playing" state) is ignored.
+    // A paused session stays for a short time after it last played for real.
     private fun isLiveMediaSession(ctrl: MediaController, nowElapsed: Long): Boolean {
-        val state = ctrl.playbackState?.state ?: return false
-        return when (state) {
+        val pkg = ctrl.packageName
+        if (isMediaAppHidden(pkg)) return false
+        return when (ctrl.playbackState?.state) {
             PlaybackState.STATE_PLAYING, PlaybackState.STATE_BUFFERING -> {
-                pausedSinceByPackage.remove(ctrl.packageName)
-                true
+                val real = isAudibleRecently(nowElapsed)
+                if (real) lastRealPlayAtByPackage[pkg] = nowElapsed
+                real
             }
             PlaybackState.STATE_PAUSED -> {
-                val pausedAt = pausedSinceByPackage.getOrPut(ctrl.packageName) { nowElapsed }
-                nowElapsed - pausedAt <= pausedGraceMs
+                val lastPlay = lastRealPlayAtByPackage[pkg]
+                lastPlay != null && nowElapsed - lastPlay <= pausedGraceMs
             }
-            else -> {
-                pausedSinceByPackage.remove(ctrl.packageName)
-                false
-            }
+            else -> false
         }
+    }
+
+    private fun isAudibleRecently(nowElapsed: Long): Boolean {
+        val at = lastAudibleAtMs ?: return false
+        return nowElapsed - at <= audibleGraceMs
+    }
+
+    // A real track or video has a duration. Sessions without one are used only when nothing better is playing.
+    private fun hasTrackDuration(ctrl: MediaController): Boolean {
+        return (ctrl.metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L) > 0L
+    }
+
+    // Apps the user switched off in the settings screen never show a media pill.
+    private fun isMediaAppHidden(pkg: String): Boolean {
+        val hidden = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+            .getString("media_hidden_pkgs", "") ?: ""
+        return hidden.isNotEmpty() && hidden.split("|").contains(pkg)
+    }
+
+    // Keeps the list of apps that have shown a media session, so the settings screen can switch each one.
+    private fun rememberMediaApp(pkg: String) {
+        val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+        val seen = seenMediaPkgs ?: (prefs.getString("media_seen_pkgs", "") ?: "")
+            .split("|").filter { it.isNotBlank() }.toMutableSet().also { seenMediaPkgs = it }
+        if (pkg.isBlank() || seen.contains(pkg) || seen.size >= 30) return
+        seen.add(pkg)
+        prefs.edit().putString("media_seen_pkgs", seen.joinToString("|")).apply()
     }
 
     private fun pollActiveMediaSession() {
@@ -827,8 +858,13 @@ class NotchOverlayService : Service() {
             val comp = ComponentName(this, NotchNotificationListenerService::class.java)
             val controllers: List<MediaController> = msm.getActiveSessions(comp)
             val nowElapsed = SystemClock.elapsedRealtime()
+            val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            if (audioManager?.isMusicActive == true) lastAudibleAtMs = nowElapsed
+            controllers.forEach { rememberMediaApp(it.packageName) }
             val liveSessions = controllers.filter { isLiveMediaSession(it, nowElapsed) }
-            val chosen = liveSessions.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
+            val chosen = liveSessions.firstOrNull {
+                it.playbackState?.state == PlaybackState.STATE_PLAYING && hasTrackDuration(it)
+            } ?: liveSessions.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
                 ?: liveSessions.firstOrNull()
 
             if (chosen == null) {
