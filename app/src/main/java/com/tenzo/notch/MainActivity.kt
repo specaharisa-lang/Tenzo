@@ -236,12 +236,94 @@ class MainActivity : AppCompatActivity() {
             masterCard.addView(gpsRow)
 
             mainLayout.addView(masterCard)
+
+            // Clean Weather Selection entry on main screen (search is inside More Selection)
+            mainLayout.addView(createSectionHeader("WEATHER SELECTION (UP TO 5 FAVORITES)"))
+            val weatherSelCard = createIosCard()
+            val weatherSelRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val weatherSelCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
+            }
+            weatherSelCol.addView(TextView(this).apply {
+                text = "Weather Mode"
+                textSize = 15f
+                setTextColor(Color.WHITE)
+                paint.isFakeBoldText = true
+            })
+            weatherSelCol.addView(TextView(this).apply {
+                text = "Choose up to 5 cities or countries for Notch; unselect & replace anytime."
+                textSize = 11.5f
+                setTextColor(Color.parseColor("#8E8E93"))
+            })
+            val weatherModeSwitch = IosToggleSwitch(this).apply {
+                isChecked = WeatherStore.isEnabled(prefs)
+                setOnCheckedChangeListener { enabled ->
+                    WeatherStore.setEnabled(prefs, enabled)
+                    broadcastRefreshWeather()
+                    broadcastUpdate()
+                }
+            }
+            weatherSelRow.addView(weatherSelCol)
+            weatherSelRow.addView(weatherModeSwitch)
+            weatherSelCard.addView(weatherSelRow)
+
+            fun favoritesSummary(p: SharedPreferences): String {
+                val favs = WeatherStore.getFavorites(p)
+                return if (favs.isEmpty()) {
+                    "Selected (0/${WeatherStore.MAX_FAVORITES}): None — tap More Selection"
+                } else {
+                    "Selected (${favs.size}/${WeatherStore.MAX_FAVORITES}): " +
+                        favs.joinToString(", ") { it.name }
+                }
+            }
+
+            val favSummaryTv = TextView(this).apply {
+                text = favoritesSummary(prefs)
+                textSize = 12f
+                setTextColor(Color.parseColor("#64D2FF"))
+                setPadding(0, 8, 0, 8)
+            }
+            weatherSelCard.addView(favSummaryTv)
+
+            val weatherMoreRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END
+            }
+            val uiDensity = resources.displayMetrics.density
+            val moreSelectionBtn = Button(this).apply {
+                text = "More Selection"
+                textSize = 12f
+                isAllCaps = false
+                setTextColor(Color.parseColor("#64D2FF"))
+                setPadding((14 * uiDensity).toInt(), 0, (14 * uiDensity).toInt(), 0)
+                background = createPillDrawable("#2C2C2E", 17f)
+                setOnClickListener {
+                    WeatherDialog.open(this@MainActivity, null) {
+                        weatherModeSwitch.isChecked = WeatherStore.isEnabled(prefs)
+                        favSummaryTv.text = favoritesSummary(prefs)
+                        broadcastRefreshWeather()
+                        broadcastUpdate()
+                    }
+                }
+            }
+            weatherMoreRow.addView(
+                moreSelectionBtn,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, (34 * uiDensity).toInt())
+            )
+            weatherSelCard.addView(weatherMoreRow)
+            mainLayout.addView(weatherSelCard)
+
             mainLayout.addView(createSectionHeader("MEDIA PILL APPS"))
             val mediaCard = createIosCard()
             val mediaList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
             mediaAppsContainer = mediaList
             mediaCard.addView(mediaList)
             mainLayout.addView(mediaCard)
+
             mainLayout.addView(createSectionHeader("BACKGROUND SETUP (IMPORTANT)"))
             val setupCard = createIosCard()
             setupCard.addView(TextView(this).apply {
@@ -1634,7 +1716,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // Preset for this phone, chosen by its brand and model.
     private fun presetIndexForPhone(): Int {
         val brand = Build.MANUFACTURER.lowercase(Locale.US)
         val model = Build.MODEL.uppercase(Locale.US)
@@ -1653,7 +1734,6 @@ class MainActivity : AppCompatActivity() {
         else -> intArrayOf(230, 44, 9, 0)
     }
 
-    // Puts the notch in the middle of this phone's status bar. The status bar is taller on some phones (for example Pixel).
     private fun statusBarCenteredTopDp(notchHeightDp: Int): Int {
         val density = resources.displayMetrics.density
         val resId = resources.getIdentifier("status_bar_height", "dimen", "android")
@@ -1661,7 +1741,6 @@ class MainActivity : AppCompatActivity() {
         return ((statusBarDp - notchHeightDp) / 2f).toInt().coerceIn(0, 50)
     }
 
-    // Runs the phone setup again (preset, status bar height and camera check), even if it ran before.
     private fun forceAutoSetupForThisPhone() {
         getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE).edit().remove("device_key_applied").apply()
         autoSetupForThisPhone()
@@ -1669,8 +1748,6 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, "Notch set again for this phone", Toast.LENGTH_SHORT).show()
     }
 
-    // The first time the app runs on a phone (or on a different phone), this phone's preset is applied.
-    // The camera check that runs after it refines the position when the phone reports a cutout.
     private fun autoSetupForThisPhone() {
         val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
         val deviceKey = Build.MANUFACTURER + "|" + Build.MODEL
@@ -1877,7 +1954,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // Shows whether the two things the notch needs are on, so the user can see what is still missing.
     private fun refreshSetupStatusLines() {
         overlayStatusView?.text = if (Settings.canDrawOverlays(this)) {
             "Display over other apps: Allowed"
@@ -1895,7 +1971,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun requestBackgroundLocation() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            // Android 11 and newer: the user picks "Allow all the time" on the app's permission page.
             openAppDetailsSettings()
             return
         }
@@ -1911,7 +1986,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // Lists the apps that have shown a media session. Each switch turns that app's media pill on or off.
     private fun refreshMediaAppsList() {
         val container = mediaAppsContainer ?: return
         val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
