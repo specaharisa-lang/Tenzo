@@ -479,6 +479,23 @@ class SportsLive(
         canvas.drawText(text, x, y - (fm.ascent + fm.descent) / 2f, p)
     }
 
+    // Rounded black container matching the cricket "No live match" card style.
+    private fun drawRoundedBlackEmptyBox(canvas: Canvas, boxRect: RectF, label: String, textSize: Float) {
+        if (boxRect.width() <= 4f || boxRect.height() <= 4f) return
+        val radius = 13f * density
+        val boxBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(225, 10, 12, 18)
+        }
+        val boxStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1.1f * density
+            color = Color.argb(75, 255, 255, 255)
+        }
+        canvas.drawRoundRect(boxRect, radius, radius, boxBg)
+        canvas.drawRoundRect(boxRect, radius, radius, boxStroke)
+        drawPlainCenteredText(canvas, label, boxRect.centerX(), boxRect.centerY(), textSize, Color.WHITE)
+    }
+
     fun drawStrip(canvas: Canvas, rect: RectF) {
         val m = pickMatch(System.currentTimeMillis()) ?: return
         val h = rect.height()
@@ -512,7 +529,14 @@ class SportsLive(
     fun drawScorecard(canvas: Canvas, rect: RectF) {
         val m = pickMatch(System.currentTimeMillis())
         if (m == null) {
-            drawPlainCenteredText(canvas, emptyText(), rect.centerX(), rect.centerY(), (11f * density).coerceIn(10f, rect.height() * 0.33f), Color.WHITE)
+            val inset = 3f * density
+            val box = RectF(rect.left + inset, rect.top + inset, rect.right - inset, rect.bottom - inset)
+            drawRoundedBlackEmptyBox(
+                canvas,
+                box,
+                emptyText(),
+                (11f * density).coerceIn(10f, rect.height() * 0.33f)
+            )
             return
         }
         drawScoreBlocks(canvas, m, rect)
@@ -618,7 +642,6 @@ class SportsLive(
     }
 
     fun drawExpanded(canvas: Canvas, rect: RectF) {
-        // The Google bar sits at the bottom, with the same size and spacing as the cricket card.
         val linkH = 17f * density
         val mainBottom = (rect.bottom - linkH - 4f * density).coerceAtLeast(rect.top + 28f * density)
         drawGoogleLinkBar(canvas, rect.left, mainBottom + 2f * density, rect.right, rect.bottom)
@@ -630,7 +653,7 @@ class SportsLive(
                 followedIds.isEmpty() -> "CHOOSE A TEAM"
                 else -> "No live match"
             }
-            drawPlainCenteredText(canvas, text, rect.centerX(), rect.top + h / 2f, 12f * density, Color.WHITE)
+            drawRoundedBlackEmptyBox(canvas, RectF(rect.left, rect.top, rect.right, mainBottom), text, 12f * density)
             return
         }
         val headH = h * 0.36f
@@ -656,7 +679,6 @@ class SportsLive(
         drawEventColumn(canvas, awayEvents, rect.left + colW * 1.03f, firstRowY, lineH, Color.parseColor("#FFD60A"), rowsFit)
     }
 
-    // Taps on the Google bar open the match summary. Returns true when the tap was used.
     fun handleExpandedTap(x: Float, y: Float): Boolean {
         if (googleLinkRect.width() > 0f && googleLinkRect.contains(x, y)) {
             val m = pickMatch(System.currentTimeMillis())
@@ -678,7 +700,6 @@ class SportsLive(
         }
     }
 
-    // Same look as the cricket "Google Match Summary" bar.
     private fun drawGoogleLinkBar(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float) {
         googleLinkRect.set(left, top, right, bottom)
         googleLinkBg.color = Color.argb(65, 10, 132, 255)
@@ -690,7 +711,6 @@ class SportsLive(
         canvas.drawText("Google Match Summary →", googleLinkRect.centerX(), googleLinkRect.centerY() + 3.2f * density, googleLinkText)
     }
 
-    // Plain bold text in the same style as the cricket "No live match" line (no shadow).
     private fun drawPlainCenteredText(canvas: Canvas, text: String, x: Float, centerY: Float, size: Float, color: Int) {
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
         p.color = color
