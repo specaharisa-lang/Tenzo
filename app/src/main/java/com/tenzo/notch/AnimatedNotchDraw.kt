@@ -1,5 +1,6 @@
 package com.tenzo.notch
 
+import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -377,8 +378,8 @@ internal fun AnimatedNotchWeatherView.drawRealisticMoon(canvas: Canvas, cx: Floa
     cy,
     radius * 2.4f * blurSpread,
     intArrayOf(
-      Color.argb((88 * fade).toInt().coerceIn(0, 255), 210, 224, 248),
-      Color.argb((34 * fade).toInt().coerceIn(0, 255), 165, 188, 228),
+      Color.argb((98 * fade).toInt().coerceIn(0, 255), 215, 228, 252),
+      Color.argb((40 * fade).toInt().coerceIn(0, 255), 165, 188, 228),
       Color.TRANSPARENT
     ),
     floatArrayOf(0f, 0.5f, 1f),
@@ -396,9 +397,9 @@ internal fun AnimatedNotchWeatherView.drawRealisticMoon(canvas: Canvas, cx: Floa
     cy - radius * 0.25f,
     radius * 1.85f,
     intArrayOf(
-      Color.argb((240 * fade).toInt().coerceIn(0, 255), 246, 248, 252),
-      Color.argb((230 * fade).toInt().coerceIn(0, 255), 205, 210, 220),
-      Color.argb((220 * fade).toInt().coerceIn(0, 255), 142, 148, 160)
+      Color.argb((248 * fade).toInt().coerceIn(0, 255), 250, 252, 255),
+      Color.argb((235 * fade).toInt().coerceIn(0, 255), 212, 218, 228),
+      Color.argb((225 * fade).toInt().coerceIn(0, 255), 148, 155, 168)
     ),
     floatArrayOf(0f, 0.58f, 1f),
     Shader.TileMode.CLAMP
@@ -538,7 +539,7 @@ internal fun AnimatedNotchWeatherView.drawTodayTab(
   secondaryTextPaint.textAlign = Paint.Align.LEFT
   secondaryTextPaint.color = Color.parseColor("#E2E8F0")
   val hiLo = "H:${formatTemp(snapshot.highC)} L:${formatTemp(snapshot.lowC)} • Feels ${formatTemp(snapshot.feelsLikeC)}"
-  val infoPrefs = context.getSharedPreferences("tenzo_notch_prefs", android.content.Context.MODE_PRIVATE)
+  val infoPrefs = context.getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
   val infoRoom = (right - (left + tempW + 10f * d)) - 30f * d
   var infoLine = hiLo
   val rainNow = rainEventNow()
@@ -617,52 +618,242 @@ internal fun AnimatedNotchWeatherView.drawTodayTab(
   }
 }
 
+/**
+ * Draws a rich multi-puff realistic cloud bank across the notch/dashboard so clouds
+ * look voluminous, soft-edged, and natural rather than flat circles.
+ */
+internal fun AnimatedNotchWeatherView.drawRichCloudBank(
+  canvas: Canvas,
+  w: Float,
+  h: Float,
+  d: Float,
+  baseColor: Int,
+  highlightColor: Int,
+  shadowColor: Int,
+  layerCount: Int,
+  speedFactor: Float,
+  yOffsetRatio: Float = 0f,
+  scaleMult: Float = 1.0f
+) {
+  val fade = 1f - expandProgress * 0.25f
+  val rBase = min(w, h) * 0.17f * scaleMult
+
+  for (idx in 0 until layerCount) {
+    val span = 1.32f
+    val rawX = ((idx.toFloat() / max(1, layerCount - 1)) * span - 0.16f +
+      sin(phase * 0.35f * speedFactor + idx * 1.45f) * 0.06f +
+      ((phase / (2.0 * PI)).toFloat() * 0.18f * speedFactor * (if (idx % 2 == 0) 1f else -0.75f)))
+    val wrappedX = (((rawX + 0.25f) % 1.50f) + 1.50f) % 1.50f - 0.25f
+    val cx = wrappedX * w
+    val baseYFrac = when (idx % 3) {
+      0 -> 0.30f
+      1 -> 0.56f
+      else -> 0.42f
+    }
+    val cy = h * (baseYFrac + yOffsetRatio) + cos(phase * 0.45f + idx * 1.1f) * (2.2f * d)
+    val cr = rBase * (if (idx % 2 == 0) 1.08f else 0.90f)
+
+    // Soft under-shadow for depth
+    particlePaint.shader = RadialGradient(
+      cx,
+      cy + cr * 0.34f,
+      cr * 1.55f,
+      intArrayOf(
+        Color.argb((Color.alpha(shadowColor) * 0.55f * fade).toInt().coerceIn(0, 255), Color.red(shadowColor), Color.green(shadowColor), Color.blue(shadowColor)),
+        Color.TRANSPARENT
+      ),
+      floatArrayOf(0f, 1f),
+      Shader.TileMode.CLAMP
+    )
+    canvas.drawCircle(cx, cy + cr * 0.34f, cr * 1.55f, particlePaint)
+
+    // Main cloud puffs
+    val puffs = arrayOf(
+      floatArrayOf(-0.75f, 0.16f, 0.68f),
+      floatArrayOf(-0.25f, -0.14f, 0.88f),
+      floatArrayOf(0.28f, -0.10f, 0.82f),
+      floatArrayOf(0.76f, 0.18f, 0.64f),
+      floatArrayOf(0.02f, 0.14f, 0.78f)
+    )
+    for (p in puffs) {
+      val px = cx + p[0] * cr
+      val py = cy + p[1] * cr
+      val pr = p[2] * cr
+      particlePaint.shader = RadialGradient(
+        px - pr * 0.15f,
+        py - pr * 0.25f,
+        pr * 1.18f,
+        intArrayOf(
+          Color.argb((Color.alpha(highlightColor) * fade).toInt().coerceIn(0, 255), Color.red(highlightColor), Color.green(highlightColor), Color.blue(highlightColor)),
+          Color.argb((Color.alpha(baseColor) * fade).toInt().coerceIn(0, 255), Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor)),
+          Color.TRANSPARENT
+        ),
+        floatArrayOf(0f, 0.72f, 1f),
+        Shader.TileMode.CLAMP
+      )
+      canvas.drawCircle(px, py, pr, particlePaint)
+    }
+  }
+  particlePaint.shader = null
+}
+
+/**
+ * Draws realistic angled rain streaks with subtle ground splash ripples.
+ */
+internal fun AnimatedNotchWeatherView.drawRealisticRain(
+  canvas: Canvas,
+  w: Float,
+  h: Float,
+  d: Float,
+  heavy: Boolean
+) {
+  val fade = 1f - expandProgress * 0.22f
+  val streakCount = if (heavy) 34 else 22
+  val baseLen = if (heavy) 13.5f * d else 7.5f * d
+  val tiltX = if (heavy) 3.4f * d else 1.4f * d
+
+  particlePaint.style = Paint.Style.STROKE
+  particlePaint.strokeCap = Paint.Cap.ROUND
+
+  for (i in 0 until streakCount) {
+    val p = particles[i % particles.size]
+    val depth = (p.size / 4.0f).coerceIn(0.35f, 1.0f)
+    val sx = p.x * w
+    val sy = p.y * h
+    val len = baseLen * (0.65f + 0.55f * depth)
+    val dx = tiltX * (0.7f + 0.4f * depth)
+    val dy = len
+
+    val alpha = ((if (heavy) 185f else 125f) * (0.45f + 0.55f * depth) * fade).toInt().coerceIn(15, 235)
+    particlePaint.strokeWidth = ((if (heavy) 1.35f else 0.95f) * (0.65f + 0.45f * depth)) * d
+    particlePaint.color = if (heavy) {
+      Color.argb(alpha, 168, 222, 255)
+    } else {
+      Color.argb(alpha, 192, 234, 255)
+    }
+    canvas.drawLine(sx, sy, sx + dx, sy + dy, particlePaint)
+
+    if (heavy && p.y > 0.84f && depth > 0.55f) {
+      val sp = ((p.y - 0.84f) / 0.21f).coerceIn(0f, 1f)
+      val rx = (2.0f + sp * 5.0f) * d
+      val ry = rx * 0.35f
+      particlePaint.strokeWidth = 0.9f * d
+      particlePaint.color = Color.argb(((1f - sp) * 115f * fade).toInt().coerceIn(0, 160), 205, 238, 255)
+      canvas.drawOval(
+        RectF(sx + dx - rx, h - 3.5f * d - ry, sx + dx + rx, h - 3.5f * d + ry),
+        particlePaint
+      )
+    }
+  }
+  particlePaint.style = Paint.Style.FILL
+}
+
 internal fun AnimatedNotchWeatherView.drawWeatherLayers(canvas: Canvas, w: Float, h: Float, d: Float) {
   val isNight = isNightModeActive()
   val isGolden = isGoldenHourVisual()
   val celestialX = w * 0.17f
   val celestialY = h * 0.50f
-  val celestialR = min(w, h) * 0.30f
+  val celestialR = min(w, h) * 0.31f
 
   when {
-    isGolden -> drawGoldenHourSun(canvas, celestialX, h * 0.62f, celestialR * 1.12f)
-    weatherCondition == "sunny" -> drawSingleLeftSun(canvas, celestialX, celestialY, celestialR)
+    isGolden -> drawGoldenHourSun(canvas, celestialX, h * 0.58f, celestialR * 1.14f)
+    weatherCondition == "sunny" -> drawSingleLeftSun(canvas, celestialX, celestialY, celestialR * 1.06f)
     weatherCondition == "stargazing" -> {
       drawTwinklingStars(canvas, w, h, dense = true)
-      drawRealisticMoon(canvas, celestialX, celestialY, celestialR * 1.12f)
+      drawRealisticMoon(canvas, celestialX, celestialY, celestialR * 1.14f)
     }
     weatherCondition == "partly_cloudy" -> {
+      // Draw sun or moon FIRST so clouds drift IN FRONT of it
       if (isNight) {
         drawTwinklingStars(canvas, w, h, dense = false)
-        drawRealisticMoon(canvas, celestialX, celestialY, celestialR * 1.05f)
+        drawRealisticMoon(canvas, celestialX, celestialY * 0.94f, celestialR * 1.06f)
       } else {
-        drawSingleLeftSun(canvas, celestialX, celestialY * 0.92f, celestialR * 0.94f)
+        drawSingleLeftSun(canvas, celestialX, celestialY * 0.94f, celestialR * 1.02f)
       }
-      drawMovingClouds(canvas, w, h, Color.argb(175, 240, 246, 255))
+      drawRichCloudBank(
+        canvas = canvas,
+        w = w,
+        h = h,
+        d = d,
+        baseColor = if (isNight) Color.argb(175, 118, 134, 164) else Color.argb(210, 238, 244, 252),
+        highlightColor = if (isNight) Color.argb(205, 172, 188, 216) else Color.argb(242, 255, 255, 255),
+        shadowColor = if (isNight) Color.argb(140, 28, 38, 58) else Color.argb(110, 120, 146, 182),
+        layerCount = 4,
+        speedFactor = 0.85f,
+        yOffsetRatio = 0.08f,
+        scaleMult = 0.95f
+      )
     }
     weatherCondition == "night_clear" -> {
       drawTwinklingStars(canvas, w, h, dense = true)
-      drawRealisticMoon(canvas, celestialX, celestialY, celestialR * 1.12f)
+      drawRealisticMoon(canvas, celestialX, celestialY, celestialR * 1.14f)
     }
     weatherCondition == "clouds" || weatherCondition == "grey_sky" -> {
       if (isNight) {
         drawTwinklingStars(canvas, w, h, dense = false)
-        drawRealisticMoon(canvas, celestialX, celestialY * 0.88f, celestialR * 0.88f)
+        drawRealisticMoon(canvas, celestialX, celestialY * 0.86f, celestialR * 0.90f)
       }
-      val cloudTint = if (isNight) Color.argb(150, 140, 155, 180) else Color.argb(190, 215, 224, 236)
-      drawMovingClouds(canvas, w, h, cloudTint)
+      drawRichCloudBank(
+        canvas = canvas,
+        w = w,
+        h = h,
+        d = d,
+        baseColor = if (isNight) Color.argb(185, 92, 108, 136) else Color.argb(215, 198, 210, 226),
+        highlightColor = if (isNight) Color.argb(210, 142, 158, 188) else Color.argb(240, 244, 248, 255),
+        shadowColor = if (isNight) Color.argb(165, 20, 28, 44) else Color.argb(135, 92, 110, 136),
+        layerCount = 7,
+        speedFactor = 1.0f,
+        yOffsetRatio = 0.0f,
+        scaleMult = 1.12f
+      )
     }
     weatherCondition == "rain" -> {
-      drawMovingClouds(canvas, w, h, Color.argb(170, 95, 115, 140))
-      drawRainStreaks(canvas, w, h, d, heavy = true)
+      drawRichCloudBank(
+        canvas = canvas,
+        w = w,
+        h = h,
+        d = d,
+        baseColor = Color.argb(205, 76, 96, 124),
+        highlightColor = Color.argb(225, 126, 148, 178),
+        shadowColor = Color.argb(175, 24, 36, 54),
+        layerCount = 6,
+        speedFactor = 1.1f,
+        yOffsetRatio = -0.06f,
+        scaleMult = 1.05f
+      )
+      drawRealisticRain(canvas, w, h, d, heavy = true)
     }
     weatherCondition == "drizzle" -> {
-      drawMovingClouds(canvas, w, h, Color.argb(155, 130, 150, 175))
-      drawRainStreaks(canvas, w, h, d, heavy = false)
+      drawRichCloudBank(
+        canvas = canvas,
+        w = w,
+        h = h,
+        d = d,
+        baseColor = Color.argb(180, 118, 138, 166),
+        highlightColor = Color.argb(215, 178, 198, 224),
+        shadowColor = Color.argb(120, 58, 76, 102),
+        layerCount = 4,
+        speedFactor = 0.75f,
+        yOffsetRatio = -0.04f,
+        scaleMult = 0.96f
+      )
+      drawRealisticRain(canvas, w, h, d, heavy = false)
     }
     weatherCondition == "thunder" -> {
-      drawMovingClouds(canvas, w, h, Color.argb(195, 65, 72, 95))
-      drawRainStreaks(canvas, w, h, d, heavy = true)
+      drawRichCloudBank(
+        canvas = canvas,
+        w = w,
+        h = h,
+        d = d,
+        baseColor = Color.argb(220, 54, 62, 86),
+        highlightColor = Color.argb(220, 108, 116, 148),
+        shadowColor = Color.argb(195, 16, 18, 32),
+        layerCount = 7,
+        speedFactor = 1.25f,
+        yOffsetRatio = -0.06f,
+        scaleMult = 1.10f
+      )
+      drawRealisticRain(canvas, w, h, d, heavy = true)
       if (lightningAlpha > 0.05f) {
         particlePaint.style = Paint.Style.STROKE
         particlePaint.strokeWidth = 2.4f * d
@@ -684,7 +875,19 @@ internal fun AnimatedNotchWeatherView.drawWeatherLayers(canvas: Canvas, w: Float
       drawMistOrFogLayer(canvas, w, h, d, isDenseFog = true)
     }
     weatherCondition == "windy" -> {
-      drawMovingClouds(canvas, w, h, Color.argb(145, 220, 232, 245))
+      drawRichCloudBank(
+        canvas = canvas,
+        w = w,
+        h = h,
+        d = d,
+        baseColor = Color.argb(175, 204, 220, 238),
+        highlightColor = Color.argb(215, 240, 248, 255),
+        shadowColor = Color.argb(110, 110, 134, 162),
+        layerCount = 4,
+        speedFactor = 1.9f,
+        yOffsetRatio = 0f,
+        scaleMult = 0.95f
+      )
       drawWindRibbons(canvas, w, h, d)
     }
     weatherCondition == "dust" || weatherCondition == "haze" -> {
