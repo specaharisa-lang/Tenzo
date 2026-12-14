@@ -102,6 +102,14 @@ data class WeatherAlertItem(
     val severityColor: Int
 )
 
+data class FavoriteCityWeather(
+    val location: FavoriteWeatherLocation,
+    val tempC: Double,
+    val condition: String,
+    val humidity: Int,
+    val windKmh: Double
+)
+
 data class WeatherSnapshot(
     val areaAndCity: String,
     val condition: String,
@@ -128,7 +136,9 @@ data class WeatherSnapshot(
     val hourly: List<HourlySlot>,
     val minutely: List<MinuteRainPoint>,
     val dailyForecast: List<DailyForecastSlot>,
-    val isFromOfflineCache: Boolean = false
+    val isFromOfflineCache: Boolean = false,
+    val favoriteWeathers: List<FavoriteCityWeather> = emptyList(),
+    val activeFavoriteIndex: Int = 0
 )
 
 data class BatteryTelemetry(
@@ -192,8 +202,6 @@ class NotchOverlayService : Service() {
         }
     }
 
-    // Notifications and the charging notice: when the notch is open the expanded card is used,
-    // when it is closed a short 2 second notice is shown inside the closed notch.
     private fun showNotificationNotice(peek: PeekAlert) {
         if (isNotchOpen()) {
             overlayView?.showPeekAlertOnce(peek)
@@ -202,7 +210,6 @@ class NotchOverlayService : Service() {
         }
     }
 
-    // Size of the closed notch in dp, worked out the same way the notch view does it.
     private fun closedNotchSizeDp(): IntArray {
         val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
         var w = prefs.getInt("notch_width", 225)
@@ -248,7 +255,6 @@ class NotchOverlayService : Service() {
         )
     }
 
-    // Battery percentages are not shown in the notch, including inside other apps' charging notices.
     private fun scrubBatteryPercent(text: String, title: String): String {
         val combined = title + " " + text
         if (!combined.contains("batter", ignoreCase = true) && !combined.contains("charg", ignoreCase = true)) {
@@ -329,12 +335,10 @@ class NotchOverlayService : Service() {
                                 val appLabel = intent.getStringExtra("app_label") ?: "Alert"
                                 val rawTitle = intent.getStringExtra("title") ?: ""
                                 val rawText = scrubBatteryPercent(intent.getStringExtra("text") ?: "", rawTitle)
-                                // Money and security notices: digits are hidden on the notch for privacy.
                                 val maskDigits = category == "money" || category == "security"
                                 val title = if (maskDigits) rawTitle.replace(Regex("[0-9]"), "•") else rawTitle
                                 val text = if (maskDigits) rawText.replace(Regex("[0-9]"), "•") else rawText
                                 val sig = intent.getStringExtra("sig") ?: "$pkg|$title|$text"
-                                // Charging notices change with every percent. Show only one per plug-in.
                                 val isChargingNotice = lastChargingState &&
                                     (title + " " + text).contains("charg", ignoreCase = true)
                                 val suppressed = isChargingNotice && chargeExpandShownForCurrentPlug
@@ -479,8 +483,6 @@ class NotchOverlayService : Service() {
                 x = offsetXPx
                 y = topMarginPx
             }
-            // Let the notch use the camera hole area and do not let the system bars move it,
-            // so it sits in the status bar on every phone.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
                 params.fitInsetsTypes = 0
@@ -686,7 +688,6 @@ class NotchOverlayService : Service() {
         }
     }
 
-    // Button in the notification that opens the notch. It works even when touches on the status bar do not reach the notch.
     private fun openNotchPendingIntent(): PendingIntent {
         val intent = Intent("com.tenzo.notch.EXPAND_NOTCH").setPackage(packageName)
         return PendingIntent.getBroadcast(
@@ -724,8 +725,6 @@ class NotchOverlayService : Service() {
         }
     }
 
-    // Keeps the notch running as a foreground service. The location type lets the weather update
-    // from the phone's location even when the screen is off or another app is open.
     private fun startNotchForeground(notification: Notification) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
@@ -737,7 +736,6 @@ class NotchOverlayService : Service() {
                 return
             } catch (ignored: Exception) {
             }
-            // Some phones refuse the location type while the app is in the background. Try without it.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 try {
                     startForeground(7001, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
@@ -752,8 +750,6 @@ class NotchOverlayService : Service() {
         }
     }
 
-    // Every time the notch starts, the weather goes back to the phone's exact (GPS) location.
-    // A place picked by hand in the notch lasts until the next start. A custom city from settings is kept.
     private fun resetToExactLocation() {
         getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE).edit()
             .remove("quick_loc_name")
@@ -825,9 +821,6 @@ class NotchOverlayService : Service() {
         return Pair(clampedPos, anchorElapsed)
     }
 
-    // A media session counts only when sound is really coming out. A silent or stuck session
-    // (for example a PDF reader that keeps a "playing" state) is ignored.
-    // A paused session stays for a short time after it last played for real.
     private fun isLiveMediaSession(ctrl: MediaController, nowElapsed: Long): Boolean {
         val pkg = ctrl.packageName
         if (isMediaAppHidden(pkg)) return false
@@ -850,19 +843,16 @@ class NotchOverlayService : Service() {
         return nowElapsed - at <= audibleGraceMs
     }
 
-    // A real track or video has a duration. Sessions without one are used only when nothing better is playing.
     private fun hasTrackDuration(ctrl: MediaController): Boolean {
         return (ctrl.metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L) > 0L
     }
 
-    // Apps the user switched off in the settings screen never show a media pill.
     private fun isMediaAppHidden(pkg: String): Boolean {
         val hidden = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
             .getString("media_hidden_pkgs", "") ?: ""
         return hidden.isNotEmpty() && hidden.split("|").contains(pkg)
     }
 
-    // Keeps the list of apps that have shown a media session, so the settings screen can switch each one.
     private fun rememberMediaApp(pkg: String) {
         val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
         val seen = seenMediaPkgs ?: (prefs.getString("media_seen_pkgs", "") ?: "")
@@ -967,7 +957,6 @@ class NotchOverlayService : Service() {
         return Pair(rawAge, phaseLabel)
     }
 
-    // Hilly and mountain ground anywhere in the world: about 700 m above sea level or higher.
     private fun isHighLandslideTerrain(elevationM: Double): Boolean {
         return elevationM >= 700.0
     }
@@ -1153,10 +1142,51 @@ class NotchOverlayService : Service() {
         }
     }
 
+    private fun fetchFavoritesWeather(favs: List<FavoriteWeatherLocation>): List<FavoriteCityWeather> {
+        if (favs.isEmpty()) return emptyList()
+        val result = ArrayList<FavoriteCityWeather>()
+        for (loc in favs.take(WeatherStore.MAX_FAVORITES)) {
+            try {
+                val urlStr =
+                    "https://api.open-meteo.com/v1/forecast?latitude=${loc.lat}&longitude=${loc.lon}" +
+                        "&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m,is_day"
+                val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 5500
+                    readTimeout = 5500
+                }
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                conn.disconnect()
+                val cur = JSONObject(body).optJSONObject("current") ?: continue
+                val tC = cur.optDouble("temperature_2m", 0.0)
+                val hum = cur.optInt("relative_humidity_2m", 0)
+                val wind = cur.optDouble("wind_speed_10m", 0.0)
+                val wCode = cur.optInt("weather_code", 0)
+                val dayFlag = cur.optInt("is_day", 1) == 1
+                result.add(
+                    FavoriteCityWeather(
+                        location = loc,
+                        tempC = tC,
+                        condition = mapWmoCode(code = wCode, isDay = dayFlag, humidity = hum, windKmh = wind),
+                        humidity = hum,
+                        windKmh = wind
+                    )
+                )
+            } catch (_: Exception) {
+            }
+        }
+        return result
+    }
+
     private fun fetchWeatherForecast() {
         scope.launch(Dispatchers.IO) {
             try {
                 val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+                val weatherModeEnabled = WeatherStore.isEnabled(prefs)
+                val favoriteList = if (weatherModeEnabled) WeatherStore.getFavorites(prefs) else emptyList()
+                val activeFavId = WeatherStore.getActiveId(prefs)
+                val activeFavIndex = favoriteList.indexOfFirst { it.id.equals(activeFavId, ignoreCase = true) }.coerceAtLeast(0)
+                val selectedFavorite = favoriteList.getOrNull(activeFavIndex)
+
                 val activeOverrideLat = if (prefs.contains("quick_loc_lat")) prefs.getFloat("quick_loc_lat", 0f).toDouble() else null
                 val activeOverrideLon = if (prefs.contains("quick_loc_lon")) prefs.getFloat("quick_loc_lon", 0f).toDouble() else null
                 val activeOverrideName = prefs.getString("quick_loc_name", null)
@@ -1169,7 +1199,10 @@ class NotchOverlayService : Service() {
                 val targetCoords: Pair<Double, Double>?
                 val locationLabel: String
 
-                if (!activeOverrideName.isNullOrBlank() && activeOverrideLat != null && activeOverrideLon != null && (activeOverrideLat != 0.0 || activeOverrideLon != 0.0)) {
+                if (selectedFavorite != null) {
+                    targetCoords = Pair(selectedFavorite.lat, selectedFavorite.lon)
+                    locationLabel = selectedFavorite.displayLabel()
+                } else if (!activeOverrideName.isNullOrBlank() && activeOverrideLat != null && activeOverrideLon != null && (activeOverrideLat != 0.0 || activeOverrideLon != 0.0)) {
                     targetCoords = Pair(activeOverrideLat, activeOverrideLon)
                     locationLabel = activeOverrideName
                 } else if (useCustomCity && customLat != null && customLon != null && customName.isNotBlank()) {
@@ -1195,6 +1228,8 @@ class NotchOverlayService : Service() {
                         .putFloat("gps_cached_lon", targetCoords.second.toFloat())
                         .apply()
                 }
+
+                val favWeatherList = if (favoriteList.isNotEmpty()) fetchFavoritesWeather(favoriteList) else emptyList()
 
                 val lat = targetCoords.first
                 val lon = targetCoords.second
@@ -1406,7 +1441,9 @@ class NotchOverlayService : Service() {
                     hourly = slots,
                     minutely = minutelyList,
                     dailyForecast = dailyForecast,
-                    isFromOfflineCache = false
+                    isFromOfflineCache = false,
+                    favoriteWeathers = favWeatherList,
+                    activeFavoriteIndex = activeFavIndex
                 )
 
                 saveOfflineWeatherCache(snapshot)
@@ -1565,140 +1602,4 @@ class NotchOverlayService : Service() {
             3 -> if (windKmh >= 38.0) "windy" else "grey_sky"
             45 -> if (humidity >= 88) "mist" else "fog"
             48 -> "fog"
-            51, 53, 55, 56, 57 -> "drizzle"
-            61, 63, 65, 66, 67, 80, 81, 82 -> "rain"
-            71, 73, 75, 77, 85, 86 -> "snow"
-            95, 96, 99 -> "thunder"
-            else -> if (windKmh >= 36.0) "windy" else if (aqiUs >= 180 && humidity < 65) "haze" else "grey_sky"
-        }
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        compactNotice?.remove()
-        if (isReceiverRegistered) {
-            try {
-                unregisterReceiver(receiver)
-            } catch (ignored: Exception) {
-            }
-            isReceiverRegistered = false
-        }
-        try {
-            val tm = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
-            @Suppress("DEPRECATION")
-            tm?.listen(legacyPhoneListener, PhoneStateListener.LISTEN_NONE)
-        } catch (ignored: Exception) {
-        }
-        scope.cancel()
-        overlayView?.stopAnimator()
-        overlayView?.let { v ->
-            try {
-                if (v.isAttachedToWindow) {
-                    windowManager?.removeView(v)
-                }
-            } catch (ignored: Exception) {
-            }
-        }
-        overlayView = null
-    }
-}
-
-class NotchNotificationListenerService : NotificationListenerService() {
-    private val lastSeenBySig = HashMap<String, Long>()
-
-    // Sorts a notification into a category on this phone only. The text is checked and never stored.
-    private fun notificationCategory(pkg: String, notification: Notification?, title: String, text: String): String {
-        val lowerPkg = pkg.lowercase(Locale.US)
-        val lower = (title + " " + text).lowercase(Locale.US)
-        val category = notification?.category
-        return when {
-            category == Notification.CATEGORY_CALL || lowerPkg.contains("dialer") ||
-                lowerPkg.contains("incallui") || lowerPkg == "com.android.phone" ||
-                lower.contains("missed call") || lower.contains("incoming call") -> "calls"
-            lowerPkg.contains("bank") || lowerPkg.contains("wallet") || lowerPkg.contains("pay") ||
-                lower.contains("otp") || lower.contains("one-time") || lower.contains("verification code") ||
-                lower.contains("debited") || lower.contains("credited") || lower.contains("transaction") ||
-                lower.contains("upi") || lower.contains("payment") -> "money"
-            lower.contains("login") || lower.contains("sign-in") || lower.contains("sign in") ||
-                lower.contains("new device") || lower.contains("password") || lower.contains("security") ||
-                lower.contains("suspicious") -> "security"
-            category == Notification.CATEGORY_TRANSPORT || category == Notification.CATEGORY_PROGRESS ||
-                lowerPkg.contains("uber") || lowerPkg.contains("careem") || lowerPkg.contains("foodpanda") ||
-                lowerPkg.contains("talabat") || lowerPkg.contains("swiggy") || lowerPkg.contains("zomato") ||
-                lowerPkg.contains("deliver") || lowerPkg.contains("amazon") || lowerPkg.contains("daraz") ||
-                lowerPkg.contains("doordash") || lowerPkg.contains("instacart") || lower.contains("deliver") ||
-                lower.contains("arriving") || lower.contains("driver") || lower.contains("shipped") ||
-                lower.contains("courier") || lower.contains("rider") -> "deliveries"
-            category == Notification.CATEGORY_MESSAGE || category == Notification.CATEGORY_EMAIL ||
-                lowerPkg.contains("whatsapp") || lowerPkg.contains("messag") || lowerPkg.contains("telegram") ||
-                lowerPkg.contains("messenger") || lowerPkg.contains("gmail") || lowerPkg.contains("outlook") ||
-                lowerPkg.contains("signal") -> "messages"
-            lowerPkg.contains("weather") || lowerPkg.contains("accuweather") || lower.contains("weather") ||
-                lower.contains("flood") || lower.contains("heat") || lower.contains("storm") ||
-                lower.contains("warning") -> "weather"
-            else -> "other"
-        }
-    }
-
-
-    override fun onNotificationPosted(sbn: StatusBarNotification?) {
-        try {
-            val item = sbn ?: return
-            if (item.packageName == packageName) return
-            val extras = item.notification?.extras ?: return
-            val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim() ?: ""
-            val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim() ?: ""
-            if (title.isEmpty() && text.isEmpty()) return
-
-            val sig = "${item.packageName}|${title.lowercase(Locale.US)}|${text.lowercase(Locale.US)}"
-            val now = System.currentTimeMillis()
-            val prevAt = lastSeenBySig[sig] ?: 0L
-            if (now - prevAt < 180_000L) {
-                return
-            }
-            lastSeenBySig[sig] = now
-            if (lastSeenBySig.size > 120) {
-                val cutoff = now - 600_000L
-                lastSeenBySig.entries.removeAll { it.value < cutoff }
-            }
-
-            val appLabel = try {
-                val info = packageManager.getApplicationInfo(item.packageName, 0)
-                packageManager.getApplicationLabel(info).toString()
-            } catch (ignored: Exception) {
-                item.packageName.substringAfterLast(".")
-            }
-
-            sendBroadcast(
-                Intent("com.tenzo.notch.PEEK_NOTIFICATION")
-                    .setPackage(packageName)
-                    .putExtra("pkg", item.packageName)
-                    .putExtra("app_label", appLabel)
-                    .putExtra("title", title)
-                    .putExtra("text", text)
-                    .putExtra("sig", sig)
-                    .putExtra("category", notificationCategory(item.packageName, item.notification, title, text))
-            )
-        } catch (ignored: Exception) {
-        }
-    }
-}
-
-class BootReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context?, intent: Intent?) {
-        try {
-            if (context != null && intent?.action == Intent.ACTION_BOOT_COMPLETED) {
-                val prefs = context.getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
-                if (prefs.getBoolean("overlay_enabled", false)) {
-                    val serviceIntent = Intent(context, NotchOverlayService::class.java)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        context.startForegroundService(serviceIntent)
-                    } else {
-                        context.startService(serviceIntent)
-                    }
-                }
-            }
-        } catch (ignored: Exception) {
-        }
-    }
-}
+            51, 5
