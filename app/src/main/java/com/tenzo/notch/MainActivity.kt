@@ -882,6 +882,7 @@ class MainActivity : AppCompatActivity() {
             cutoutStatusView = cutoutStatus
             cutoutCard.addView(cutoutStatus)
             cutoutCard.addView(createSetupButton("Detect camera position now") { detectCameraPosition(true) })
+            cutoutCard.addView(createSetupButton("Set up again for this phone") { forceAutoSetupForThisPhone() })
             mainLayout.addView(cutoutCard)
             updateCutoutStatus()
             mainLayout.addView(createSectionHeader("PHONE CUTOUT PRESETS"))
@@ -1652,6 +1653,22 @@ class MainActivity : AppCompatActivity() {
         else -> intArrayOf(230, 44, 9, 0)
     }
 
+    // Puts the notch in the middle of this phone's status bar. The status bar is taller on some phones (for example Pixel).
+    private fun statusBarCenteredTopDp(notchHeightDp: Int): Int {
+        val density = resources.displayMetrics.density
+        val resId = resources.getIdentifier("status_bar_height", "dimen", "android")
+        val statusBarDp = if (resId > 0) resources.getDimensionPixelSize(resId) / density else 24f
+        return ((statusBarDp - notchHeightDp) / 2f).toInt().coerceIn(0, 50)
+    }
+
+    // Runs the phone setup again (preset, status bar height and camera check), even if it ran before.
+    private fun forceAutoSetupForThisPhone() {
+        getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE).edit().remove("device_key_applied").apply()
+        autoSetupForThisPhone()
+        detectCameraPosition(true)
+        Toast.makeText(this, "Notch set again for this phone", Toast.LENGTH_SHORT).show()
+    }
+
     // The first time the app runs on a phone (or on a different phone), this phone's preset is applied.
     // The camera check that runs after it refines the position when the phone reports a cutout.
     private fun autoSetupForThisPhone() {
@@ -1660,7 +1677,7 @@ class MainActivity : AppCompatActivity() {
         if (prefs.getString("device_key_applied", "") == deviceKey) return
         val index = presetIndexForPhone()
         val cfg = presetConfig(index)
-        applyCalibration(prefs, index, cfg[0], cfg[1], cfg[2], cfg[3])
+        applyCalibration(prefs, index, cfg[0], cfg[1], statusBarCenteredTopDp(cfg[1]), cfg[3])
         if (presetButtons.isNotEmpty()) updateChipSelection(presetButtons, index)
         prefs.edit()
             .putString("device_key_applied", deviceKey)
