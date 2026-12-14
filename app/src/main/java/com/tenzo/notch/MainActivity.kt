@@ -93,6 +93,9 @@ class MainActivity : AppCompatActivity() {
 
     private val styleButtons = ArrayList<TextView>()
     private val presetButtons = ArrayList<TextView>()
+    private var overlayStatusView: TextView? = null
+    private var locationStatusView: TextView? = null
+    private val backgroundLocationReqCode = 4107
     private var batteryStatusView: TextView? = null
     private var cutoutStatusView: TextView? = null
     private val chargeModeButtons = ArrayList<TextView>()
@@ -235,7 +238,7 @@ class MainActivity : AppCompatActivity() {
             mainLayout.addView(createSectionHeader("BACKGROUND SETUP (IMPORTANT)"))
             val setupCard = createIosCard()
             setupCard.addView(TextView(this).apply {
-                text = "Phone: ${Build.MANUFACTURER} ${Build.MODEL}"
+                text = "Phone: ${Build.MANUFACTURER} ${Build.MODEL} • Android ${Build.VERSION.RELEASE}"
                 textSize = 13f
                 setTextColor(Color.parseColor("#E5E5EA"))
             })
@@ -245,6 +248,18 @@ class MainActivity : AppCompatActivity() {
             }
             batteryStatusView = statusView
             setupCard.addView(statusView)
+            val overlayStatus = TextView(this).apply {
+                textSize = 13f
+                paint.isFakeBoldText = true
+            }
+            overlayStatusView = overlayStatus
+            setupCard.addView(overlayStatus)
+            val locationStatus = TextView(this).apply {
+                textSize = 13f
+                paint.isFakeBoldText = true
+            }
+            locationStatusView = locationStatus
+            setupCard.addView(locationStatus)
             setupCard.addView(TextView(this).apply {
                 text = brandSetupSteps()
                 textSize = 12f
@@ -252,6 +267,7 @@ class MainActivity : AppCompatActivity() {
             })
             setupCard.addView(createSetupButton("Allow unrestricted battery") { requestUnrestrictedBattery() })
             setupCard.addView(createSetupButton("Open autostart settings") { openAutostartSettings() })
+            setupCard.addView(createSetupButton("Allow location all the time") { requestBackgroundLocation() })
             setupCard.addView(createSetupButton("Open app settings") { openAppDetailsSettings() })
             mainLayout.addView(setupCard)
             refreshBatteryStatus()
@@ -1539,6 +1555,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         refreshBatteryStatus()
         autoSetupForThisPhone()
+        refreshSetupStatusLines()
         updateCutoutStatus()
         window.decorView.post {
             val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
@@ -1835,21 +1852,57 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // Shows whether the two things the notch needs are on, so the user can see what is still missing.
+    private fun refreshSetupStatusLines() {
+        overlayStatusView?.text = if (Settings.canDrawOverlays(this)) {
+            "Display over other apps: Allowed"
+        } else {
+            "Display over other apps: NOT allowed. Turn it ON for this app."
+        }
+        val backgroundLocationOn = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
+        locationStatusView?.text = if (backgroundLocationOn) {
+            "Location: Allow all the time (weather updates by itself)."
+        } else {
+            "Location: NOT on 'Allow all the time'. Weather will not update by itself."
+        }
+    }
+
+    private fun requestBackgroundLocation() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // Android 11 and newer: the user picks "Allow all the time" on the app's permission page.
+            openAppDetailsSettings()
+            return
+        }
+        try {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_BACKGROUND_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                ActivityCompat.requestPermissions(
+                    this,
+                    arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION),
+                    backgroundLocationReqCode
+                )
+            }
+        } catch (ignored: Exception) {
+        }
+    }
+
     private fun brandSetupSteps(): String {
         val brand = Build.MANUFACTURER.lowercase(Locale.US)
         return when {
             brand.contains("xiaomi") || brand.contains("redmi") || brand.contains("poco") ->
-                "1) Turn ON Autostart.\n2) Battery saver: No restrictions.\n3) Open Recents and lock this app."
+                "1) Turn ON Autostart.\n2) Battery saver: No restrictions.\n3) Other permissions: Display pop-up windows while running in background: Allow.\n4) Open Recents and lock this app."
             brand.contains("oppo") || brand.contains("realme") || brand.contains("oneplus") ->
-                "1) Turn ON Auto-launch / Startup.\n2) Battery: Allow background activity.\n3) Open Recents and lock this app."
+                "1) Turn ON Auto-launch / Startup.\n2) Battery: Allow background activity.\n3) Floating windows / Display pop-up: Allow.\n4) Open Recents and lock this app."
             brand.contains("vivo") ->
-                "1) Turn ON Autostart.\n2) High background power consumption: allow.\n3) Open Recents and lock this app."
+                "1) Turn ON Autostart.\n2) High background power consumption: allow.\n3) Show on top / background pop-up: Allow.\n4) Open Recents and lock this app."
             brand.contains("huawei") || brand.contains("honor") ->
-                "1) App launch: Manage manually.\n2) Turn ON Auto-launch and Run in background.\n3) Open Recents and lock this app."
+                "1) App launch: Manage manually.\n2) Turn ON Auto-launch and Run in background.\n3) Display over other apps: Allow.\n4) Open Recents and lock this app."
+            brand.contains("infinix") || brand.contains("tecno") || brand.contains("itel") ->
+                "1) Turn ON Auto-launch / Startup.\n2) Battery: No restrictions, allow background activity.\n3) Display pop-up windows and Show on top: Allow.\n4) Open Recents and lock this app."
             brand.contains("samsung") ->
-                "1) Battery: Unrestricted.\n2) Remove this app from Sleeping apps.\n3) Open Recents and lock this app."
+                "1) Battery: Unrestricted.\n2) Remove this app from Sleeping apps.\n3) Display over other apps: Allow.\n4) Open Recents and lock this app."
             else ->
-                "1) Battery: Unrestricted.\n2) Allow background activity.\n3) Open Recents and lock this app."
+                "1) Battery: Unrestricted.\n2) Allow background activity.\n3) Display over other apps and pop-up windows: Allow.\n4) Open Recents and lock this app."
         }
     }
 
