@@ -3,6 +3,7 @@ package com.tenzo.notch
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
@@ -26,12 +27,22 @@ import java.util.concurrent.Executors
 
 object WeatherDialog {
 
+    private fun notifyNotchRefresh(activity: Activity, weatherLive: WeatherLive?, onUpdated: () -> Unit) {
+        weatherLive?.refresh()
+        try {
+            activity.sendBroadcast(
+                Intent("com.tenzo.notch.REFRESH_WEATHER").setPackage(activity.packageName)
+            )
+        } catch (_: Exception) {
+        }
+        onUpdated()
+    }
+
     fun open(activity: Activity, weatherLive: WeatherLive?, onUpdated: () -> Unit = {}) {
         val prefs = activity.getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
         val density = activity.resources.displayMetrics.density
         fun dp(v: Int): Int = (v * density).toInt()
 
-        // Clean main weather selection dialog (no search clutter on main screen)
         val root = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(12))
@@ -44,8 +55,7 @@ object WeatherDialog {
             isChecked = WeatherStore.isEnabled(prefs)
             setOnCheckedChangeListener { _, checked ->
                 WeatherStore.setEnabled(prefs, checked)
-                weatherLive?.refresh()
-                onUpdated()
+                notifyNotchRefresh(activity, weatherLive, onUpdated)
             }
         }
         root.addView(enableSwitch)
@@ -66,14 +76,14 @@ object WeatherDialog {
         fun refreshFavoritesSection() {
             val favs = WeatherStore.getFavorites(prefs)
             val activeId = WeatherStore.getActiveId(prefs)
-            favCounterView.text = "Notch Favorites (${favs.size}/${WeatherStore.MAX_FAVORITES}) • Tap to show in Notch"
+            favCounterView.text = "Notch Favorites (${favs.size}/${WeatherStore.MAX_FAVORITES}) • Tap to set active / manage"
 
             val labels = if (favs.isEmpty()) {
                 listOf("No cities/countries selected yet. Tap More Selection.")
             } else {
                 favs.map { loc ->
                     val activeTag = if (loc.id.equals(activeId, ignoreCase = true)) " [Active]" else ""
-                    "${loc.displayLabel()}$activeTag  •  Unselect"
+                    "${loc.displayLabel()}$activeTag"
                 }
             }
 
@@ -84,7 +94,11 @@ object WeatherDialog {
             ) {
                 override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
                     val view = super.getView(position, convertView, parent) as TextView
-                    view.setBackgroundColor(Color.parseColor("#1E293B"))
+                    val isActive = position in favs.indices &&
+                        favs[position].id.equals(WeatherStore.getActiveId(prefs), ignoreCase = true)
+                    view.setBackgroundColor(
+                        if (isActive) Color.parseColor("#0F2942") else Color.parseColor("#1E293B")
+                    )
                     view.setTextColor(if (favs.isEmpty()) Color.parseColor("#94A3B8") else Color.WHITE)
                     view.textSize = 13f
                     return view
@@ -93,22 +107,26 @@ object WeatherDialog {
         }
         refreshFavoritesSection()
 
-        // Tap selected item to unselect/remove it, or long-tap / use More Selection to replace
         favListView.setOnItemClickListener { _, _, position, _ ->
             val favs = WeatherStore.getFavorites(prefs)
             if (position in favs.indices) {
                 val chosen = favs[position]
                 AlertDialog.Builder(activity, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
                     .setTitle(chosen.name)
-                    .setMessage("Unselect ${chosen.displayLabel()} from Notch favorites?")
-                    .setPositiveButton("Unselect") { _, _ ->
+                    .setMessage("Show ${chosen.displayLabel()} in Notch or unselect it from favorites?")
+                    .setPositiveButton("Set Active") { _, _ ->
+                        WeatherStore.setActiveId(prefs, chosen.id)
+                        refreshFavoritesSection()
+                        notifyNotchRefresh(activity, weatherLive, onUpdated)
+                        Toast.makeText(activity, "Active: ${chosen.name}", Toast.LENGTH_SHORT).show()
+                    }
+                    .setNeutralButton("Unselect") { _, _ ->
                         WeatherStore.removeFavorite(prefs, chosen.id)
                         refreshFavoritesSection()
-                        weatherLive?.refresh()
-                        onUpdated()
+                        notifyNotchRefresh(activity, weatherLive, onUpdated)
                         Toast.makeText(activity, "Unselected ${chosen.name}", Toast.LENGTH_SHORT).show()
                     }
-                    .setNegativeButton("Keep", null)
+                    .setNegativeButton("Cancel", null)
                     .show()
             }
         }
@@ -120,7 +138,7 @@ object WeatherDialog {
         )
 
         val moreSelectionBtn = Button(activity).apply {
-            text = "More Selection"
+            text = "More Selection (Add City / Country)"
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.parseColor("#0A84FF"))
             setOnClickListener {
@@ -141,8 +159,7 @@ object WeatherDialog {
             .setTitle("Weather")
             .setView(root)
             .setPositiveButton("Done") { _, _ ->
-                weatherLive?.refresh()
-                onUpdated()
+                notifyNotchRefresh(activity, weatherLive, onUpdated)
             }
             .show()
     }
@@ -198,7 +215,7 @@ object WeatherDialog {
 
         fun updateStatusLabel() {
             val count = WeatherStore.getFavorites(prefs).size
-            statusTv.text = "Selected: $count / ${WeatherStore.MAX_FAVORITES} (Tap selected item to unselect)"
+            statusTv.text = "Selected: $count / ${WeatherStore.MAX_FAVORITES} (Tap item to select / unselect)"
         }
         updateStatusLabel()
 
@@ -226,14 +243,15 @@ object WeatherDialog {
         resultsList.adapter = adapter
 
         fun syncChecks() {
-            val favKeys = WeatherStore.getFavorites(prefs).map {
+            val favs = WeatherStore.getFavorites(prefs)
+            val favKeys = favs.map {
                 "${it.name.lowercase(Locale.US)}|${it.country.lowercase(Locale.US)}"
             }.toSet()
             for (i in candidates.indices) {
                 val item = candidates[i]
                 val key = "${item.name.lowercase(Locale.US)}|${item.country.lowercase(Locale.US)}"
                 val isFav = favKeys.contains(key) ||
-                    WeatherStore.getFavorites(prefs).any { it.id.equals(item.id, ignoreCase = true) }
+                    favs.any { it.id.equals(item.id, ignoreCase = true) }
                 resultsList.setItemChecked(i, isFav)
             }
             adapter.notifyDataSetChanged()
@@ -252,8 +270,7 @@ object WeatherDialog {
                         if (nowAdded) "Added ${chosen.name}" else "Unselected ${chosen.name}",
                         Toast.LENGTH_SHORT
                     ).show()
-                    weatherLive?.refresh()
-                    onChanged()
+                    notifyNotchRefresh(activity, weatherLive, onChanged)
                 }
                 updateStatusLabel()
                 syncChecks()
@@ -294,8 +311,7 @@ object WeatherDialog {
             .setPositiveButton("Done") { _, _ ->
                 pendingSearch?.let { mainHandler.removeCallbacks(it) }
                 searchExecutor.shutdownNow()
-                weatherLive?.refresh()
-                onChanged()
+                notifyNotchRefresh(activity, weatherLive, onChanged)
             }
             .setOnDismissListener {
                 pendingSearch?.let { mainHandler.removeCallbacks(it) }
