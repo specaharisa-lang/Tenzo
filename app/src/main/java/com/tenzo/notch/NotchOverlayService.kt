@@ -1602,4 +1602,138 @@ class NotchOverlayService : Service() {
             3 -> if (windKmh >= 38.0) "windy" else "grey_sky"
             45 -> if (humidity >= 88) "mist" else "fog"
             48 -> "fog"
-            51, 5
+            51, 53, 55, 56, 57 -> "drizzle"
+            61, 63, 65, 66, 67, 80, 81, 82 -> "rain"
+            71, 73, 75, 77, 85, 86 -> "snow"
+            95, 96, 99 -> "thunder"
+            else -> if (windKmh >= 36.0) "windy" else if (aqiUs >= 180 && humidity < 65) "haze" else "grey_sky"
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        compactNotice?.remove()
+        if (isReceiverRegistered) {
+            try {
+                unregisterReceiver(receiver)
+            } catch (ignored: Exception) {
+            }
+            isReceiverRegistered = false
+        }
+        try {
+            val tm = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+            @Suppress("DEPRECATION")
+            tm?.listen(legacyPhoneListener, PhoneStateListener.LISTEN_NONE)
+        } catch (ignored: Exception) {
+        }
+        scope.cancel()
+        overlayView?.stopAnimator()
+        overlayView?.let { v ->
+            try {
+                if (v.isAttachedToWindow) {
+                    windowManager?.removeView(v)
+                }
+            } catch (ignored: Exception) {
+            }
+        }
+        overlayView = null
+    }
+}
+
+class NotchNotificationListenerService : NotificationListenerService() {
+    private val lastSeenBySig = HashMap<String, Long>()
+
+    private fun notificationCategory(pkg: String, notification: Notification?, title: String, text: String): String {
+        val lowerPkg = pkg.lowercase(Locale.US)
+        val lower = (title + " " + text).lowercase(Locale.US)
+        val category = notification?.category
+        return when {
+            category == Notification.CATEGORY_CALL || lowerPkg.contains("dialer") ||
+                lowerPkg.contains("incallui") || lowerPkg == "com.android.phone" ||
+                lower.contains("missed call") || lower.contains("incoming call") -> "calls"
+            lowerPkg.contains("bank") || lowerPkg.contains("wallet") || lowerPkg.contains("pay") ||
+                lower.contains("otp") || lower.contains("one-time") || lower.contains("verification code") ||
+                lower.contains("debited") || lower.contains("credited") || lower.contains("transaction") ||
+                lower.contains("upi") || lower.contains("payment") -> "money"
+            lower.contains("login") || lower.contains("sign-in") || lower.contains("sign in") ||
+                lower.contains("new device") || lower.contains("password") || lower.contains("security") ||
+                lower.contains("suspicious") -> "security"
+            category == Notification.CATEGORY_TRANSPORT || category == Notification.CATEGORY_PROGRESS ||
+                lowerPkg.contains("uber") || lowerPkg.contains("careem") || lowerPkg.contains("foodpanda") ||
+                lowerPkg.contains("talabat") || lowerPkg.contains("swiggy") || lowerPkg.contains("zomato") ||
+                lowerPkg.contains("deliver") || lowerPkg.contains("amazon") || lowerPkg.contains("daraz") ||
+                lowerPkg.contains("doordash") || lowerPkg.contains("instacart") ||
+                lower.contains("arriving") || lower.contains("driver") || lower.contains("shipped") ||
+                lower.contains("courier") || lower.contains("rider") -> "deliveries"
+            category == Notification.CATEGORY_MESSAGE || category == Notification.CATEGORY_EMAIL ||
+                lowerPkg.contains("whatsapp") || lowerPkg.contains("messag") || lowerPkg.contains("telegram") ||
+                lowerPkg.contains("messenger") || lowerPkg.contains("gmail") || lowerPkg.contains("outlook") ||
+                lowerPkg.contains("signal") -> "messages"
+            lowerPkg.contains("weather") || lowerPkg.contains("accuweather") ||
+                lower.contains("flood") || lower.contains("heat") || lower.contains("storm") ||
+                lower.contains("warning") -> "weather"
+            else -> "other"
+        }
+    }
+
+    override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        try {
+            val item = sbn ?: return
+            if (item.packageName == packageName) return
+            val extras = item.notification?.extras ?: return
+            val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim() ?: ""
+            val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim() ?: ""
+            if (title.isEmpty() && text.isEmpty()) return
+
+            val sig = "${item.packageName}|${title.lowercase(Locale.US)}|${text.lowercase(Locale.US)}"
+            val now = System.currentTimeMillis()
+            val prevAt = lastSeenBySig[sig] ?: 0L
+            if (now - prevAt < 180_000L) {
+                return
+            }
+            lastSeenBySig[sig] = now
+            if (lastSeenBySig.size > 120) {
+                val cutoff = now - 600_000L
+                lastSeenBySig.entries.removeAll { it.value < cutoff }
+            }
+
+            val appLabel = try {
+                val info = packageManager.getApplicationInfo(item.packageName, 0)
+                packageManager.getApplicationLabel(info).toString()
+            } catch (ignored: Exception) {
+                item.packageName.substringAfterLast(".")
+            }
+
+            sendBroadcast(
+                Intent("com.tenzo.notch.PEEK_NOTIFICATION")
+                    .setPackage(packageName)
+                    .putExtra("pkg", item.packageName)
+                    .putExtra("app_label", appLabel)
+                    .putExtra("title", title)
+                    .putExtra("text", text)
+                    .putExtra("sig", sig)
+                    .putExtra("category", notificationCategory(item.packageName, item.notification, title, text))
+            )
+        } catch (ignored: Exception) {
+        }
+    }
+}
+
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context?, intent: Intent?) {
+        try {
+            if (context != null && intent?.action == Intent.ACTION_BOOT_COMPLETED) {
+                val prefs = context.getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+                if (prefs.getBoolean("overlay_enabled", false)) {
+                    val serviceIntent = Intent(context, NotchOverlayService::class.java)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        context.startForegroundService(serviceIntent)
+                    } else {
+                        context.startService(serviceIntent)
+                    }
+                }
+            }
+        } catch (ignored: Exception) {
+        }
+    }
+}
