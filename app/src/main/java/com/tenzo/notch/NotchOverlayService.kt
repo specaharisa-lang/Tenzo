@@ -165,6 +165,9 @@ class NotchOverlayService : Service() {
     private var windowManager: WindowManager? = null
     private var overlayView: AnimatedNotchWeatherView? = null
     private var compactNotice: CompactNoticeOverlay? = null
+    private var foregroundNotification: Notification? = null
+    private val pausedSinceByPackage = HashMap<String, Long>()
+    private val pausedGraceMs = 60_000L
     private var windowParams: WindowManager.LayoutParams? = null
     private val scope = CoroutineScope(Dispatchers.Main + Job())
     private var isReceiverRegistered = false
@@ -306,6 +309,7 @@ class NotchOverlayService : Service() {
                     }
                     Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                         overlayView?.setScreenActive(true)
+                        foregroundNotification?.let { startNotchForeground(it) }
                         fetchWeatherForecast()
                     }
                     Intent.ACTION_CONFIGURATION_CHANGED -> {
@@ -389,6 +393,7 @@ class NotchOverlayService : Service() {
         try {
             windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
             createForegroundNotification()
+            resetToExactLocation()
 
             val filter = IntentFilter().apply {
                 addAction("com.tenzo.notch.UPDATE_CONFIG")
@@ -684,13 +689,48 @@ class NotchOverlayService : Service() {
                 .setOngoing(true)
                 .build()
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                startForeground(7001, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-            } else {
-                startForeground(7001, notification)
-            }
+            foregroundNotification = notification
+            startNotchForeground(notification)
         } catch (ignored: Exception) {
         }
+    }
+
+    // Keeps the notch running as a foreground service. The location type lets the weather update
+    // from the phone's location even when the screen is off or another app is open.
+    private fun startNotchForeground(notification: Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            }
+            try {
+                startForeground(7001, notification, types)
+                return
+            } catch (ignored: Exception) {
+            }
+            // Some phones refuse the location type while the app is in the background. Try without it.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                try {
+                    startForeground(7001, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                    return
+                } catch (ignored: Exception) {
+                }
+            }
+        }
+        try {
+            startForeground(7001, notification)
+        } catch (ignored: Exception) {
+        }
+    }
+
+    // Every time the notch starts, the weather goes back to the phone's exact (GPS) location.
+    // A place picked by hand in the notch lasts until the next start. A custom city from settings is kept.
+    private fun resetToExactLocation() {
+        getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE).edit()
+            .remove("quick_loc_name")
+            .remove("quick_loc_lat")
+            .remove("quick_loc_lon")
+            .apply()
     }
 
     private fun startWeatherAndLiveLoops() {
@@ -756,6 +796,26 @@ class NotchOverlayService : Service() {
         return Pair(clampedPos, anchorElapsed)
     }
 
+    // A media session counts only while it plays or buffers, or was paused a short time ago.
+    // Stopped or empty sessions are ignored, so the media pill goes away once the music app is closed.
+    private fun isLiveMediaSession(ctrl: MediaController, nowElapsed: Long): Boolean {
+        val state = ctrl.playbackState?.state ?: return false
+        return when (state) {
+            PlaybackState.STATE_PLAYING, PlaybackState.STATE_BUFFERING -> {
+                pausedSinceByPackage.remove(ctrl.packageName)
+                true
+            }
+            PlaybackState.STATE_PAUSED -> {
+                val pausedAt = pausedSinceByPackage.getOrPut(ctrl.packageName) { nowElapsed }
+                nowElapsed - pausedAt <= pausedGraceMs
+            }
+            else -> {
+                pausedSinceByPackage.remove(ctrl.packageName)
+                false
+            }
+        }
+    }
+
     private fun pollActiveMediaSession() {
         val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
         if (!prefs.getBoolean("media_pill_enabled", true)) {
@@ -766,10 +826,10 @@ class NotchOverlayService : Service() {
             val msm = getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: return
             val comp = ComponentName(this, NotchNotificationListenerService::class.java)
             val controllers: List<MediaController> = msm.getActiveSessions(comp)
-            val chosen = controllers.firstOrNull { ctrl ->
-                val state = ctrl.playbackState?.state
-                state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_PAUSED || state == PlaybackState.STATE_BUFFERING
-            } ?: controllers.firstOrNull()
+            val nowElapsed = SystemClock.elapsedRealtime()
+            val liveSessions = controllers.filter { isLiveMediaSession(it, nowElapsed) }
+            val chosen = liveSessions.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
+                ?: liveSessions.firstOrNull()
 
             if (chosen == null) {
                 overlayView?.applyMediaState(MediaState(active = false))
