@@ -384,13 +384,8 @@ class CricketLive(
 
     private fun openGoogleQuery(query: String) {
         try {
-            val encoded = URLEncoder.encode(query, "UTF-8")
-            val uri = Uri.parse("https://www.google.com/search?q=$encoded")
-            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
-        } catch (_: Exception) {
+            GoogleSummaryActivity.open(context, query)
+        } catch (ignored: Exception) {
         }
     }
 
