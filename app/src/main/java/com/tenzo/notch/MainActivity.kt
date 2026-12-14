@@ -237,7 +237,6 @@ class MainActivity : AppCompatActivity() {
 
             mainLayout.addView(masterCard)
 
-            // Clean Weather Selection entry on main screen (search is inside More Selection)
             mainLayout.addView(createSectionHeader("WEATHER SELECTION (UP TO 5 FAVORITES)"))
             val weatherSelCard = createIosCard()
             val weatherSelRow = LinearLayout(this).apply {
@@ -621,34 +620,7 @@ class MainActivity : AppCompatActivity() {
             liveCard.addView(accessBtn)
 
             mainLayout.addView(liveCard)
-            mainLayout.addView(createSectionHeader("FAVORITE PLACES (NOTCH)"))
-            val placesCard = createIosCard()
-            for (placeLabel in listOf("Islamabad, PK", "Karachi, PK", "Murree Hills, PK", "London, UK")) {
-                val placeRow = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                }
-                val placeName = TextView(this).apply {
-                    text = placeLabel
-                    textSize = 15f
-                    setTextColor(Color.WHITE)
-                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
-                }
-                val placeSwitch = IosToggleSwitch(this).apply {
-                    val hiddenNow = (prefs.getString("hidden_places", "") ?: "").split("|").filter { it.isNotBlank() }
-                    isChecked = !hiddenNow.contains(placeLabel)
-                    setOnCheckedChangeListener { enabled ->
-                        val current = (prefs.getString("hidden_places", "") ?: "").split("|").filter { it.isNotBlank() }.toMutableSet()
-                        if (enabled) current.remove(placeLabel) else current.add(placeLabel)
-                        prefs.edit().putString("hidden_places", current.joinToString("|")).apply()
-                        broadcastUpdate()
-                    }
-                }
-                placeRow.addView(placeName)
-                placeRow.addView(placeSwitch)
-                placesCard.addView(placeRow)
-            }
-            mainLayout.addView(placesCard)
+
             mainLayout.addView(createSectionHeader("NOTIFICATION TYPES (WHAT THE NOTCH SHOWS)"))
             val typesCard = createIosCard()
             val notifTypes = listOf(
