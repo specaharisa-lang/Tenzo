@@ -116,11 +116,13 @@ class AnimatedNotchWeatherView(
     context,
     onChange = { invalidate() },
     onFocusSports = {
-      activeSwipeMode = 1
-      if (isExpanded) {
-        activeTab = 4
+      if (sports.isEnabled()) {
+        activeSwipeMode = 1
+        if (isExpanded) {
+          activeTab = 4
+        }
+        invalidate()
       }
-      invalidate()
     },
     isScreenActive = { screenActive }
   )
@@ -129,8 +131,10 @@ class AnimatedNotchWeatherView(
     context,
     onChange = { invalidate() },
     onFocusCricket = {
-      activeSwipeMode = 2
-      invalidate()
+      if (cricket.isEnabled()) {
+        activeSwipeMode = 2
+        invalidate()
+      }
     },
     isScreenActive = { screenActive }
   )
@@ -295,6 +299,7 @@ class AnimatedNotchWeatherView(
   }
 
   fun tickLiveActivity() {
+    if (!activeSwipeModes().contains(activeSwipeMode)) activeSwipeMode = 0
     val peek = activePeek
     if (peek != null && System.currentTimeMillis() > peek.expiresAtMs) {
       activePeek = null
@@ -588,8 +593,27 @@ class AnimatedNotchWeatherView(
     setExpandedState(!isExpanded)
   }
 
+  // Swipe steps that are on right now: weather always, football and cricket only when they are switched on.
+  internal fun activeSwipeModes(): IntArray {
+    val modes = ArrayList<Int>()
+    modes.add(0)
+    if (sports.isEnabled()) modes.add(1)
+    if (cricket.isEnabled()) modes.add(2)
+    return modes.toIntArray()
+  }
+
+  // Names of the other swipe steps, shown in the hint line under the title.
+  internal fun swipeHintFor(mode: Int): String {
+    return activeSwipeModes()
+      .filter { it != mode }
+      .joinToString(" • ") { if (it == 0) "Weather" else if (it == 1) "Football" else "Cricket" }
+  }
+
   internal fun cycleSwipeMode(step: Int = 1) {
-    activeSwipeMode = ((activeSwipeMode + step) % 3 + 3) % 3
+    val modes = activeSwipeModes()
+    val current = modes.indexOf(activeSwipeMode).let { if (it < 0) 0 else it }
+    val next = ((current + step) % modes.size + modes.size) % modes.size
+    activeSwipeMode = modes[next]
     extrasOpen = false
     requestLayout()
     invalidate()
@@ -1779,7 +1803,7 @@ class AnimatedNotchWeatherView(
       return
     }
 
-    if (activeSwipeMode == 1 && isSportsVisible()) {
+    if (activeSwipeMode == 1 && sports.isEnabled()) {
       sports.drawScorecard(canvas, RectF(0f, 0f, w, h))
       return
     }
