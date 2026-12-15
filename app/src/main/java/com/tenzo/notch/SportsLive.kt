@@ -16,7 +16,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.Executors
 import kotlin.math.cos
 import kotlin.math.sin
@@ -47,7 +50,8 @@ data class SportsMatch(
     val away: SportsTeam,
     val state: String,
     val clock: String,
-    val events: List<SportsEvent>
+    val events: List<SportsEvent>,
+    val startMs: Long = 0L
 )
 
 data class FollowedTeam(
@@ -116,6 +120,9 @@ object SportsStore {
     }
 }
 
+// Football scores are read every minute.
+private const val FOOTBALL_POLL_MS = 60000L
+
 class SportsLive(
     private val context: Context,
     private val onChange: () -> Unit,
@@ -129,6 +136,7 @@ class SportsLive(
     private var followedIds = HashSet<String>()
     private var pollLeagues: List<String> = emptyList()
     private var matches: List<SportsMatch> = emptyList()
+    private var rowRects: List<RectF> = emptyList()
     private var initialized = false
     private val seenGoalKeys = HashSet<String>()
     private var liveIds = HashSet<String>()
@@ -162,8 +170,7 @@ class SportsLive(
         override fun run() {
             if (!polling) return
             if (isScreenActive()) fetchAll()
-            val live = matches.any { it.state == "in" }
-            mainHandler.postDelayed(this, if (live) 90000L else 300000L)
+            mainHandler.postDelayed(this, FOOTBALL_POLL_MS)
         }
     }
 
@@ -186,6 +193,18 @@ class SportsLive(
             stop()
         }
         onChange()
+    }
+
+    // Manual refresh from the refresh icon: reads the scores at once and starts the 1-minute timer again.
+    fun refreshNow() {
+        if (!isEnabled()) return
+        val list = SportsStore.followed(prefs)
+        followedIds = HashSet(list.map { it.id })
+        pollLeagues = list.flatMap { it.leagues }.distinct()
+        polling = true
+        mainHandler.removeCallbacks(pollRunnable)
+        fetchAll()
+        mainHandler.postDelayed(pollRunnable, FOOTBALL_POLL_MS)
     }
 
     private fun stopPolling() {
@@ -226,44 +245,94 @@ class SportsLive(
         onChange()
     }
 
+    // Reads every match of the followed clubs and nations (the last 3 days and the next 14 days) for each league.
     private fun fetchAll() {
         val leagueList = pollLeagues
         val ids = HashSet(followedIds)
         if (leagueList.isEmpty() || ids.isEmpty()) {
             matches = emptyList()
+            rowRects = emptyList()
             onChange()
             return
         }
+        val range = dateRange()
         try {
             executor.execute {
                 val collected = ArrayList<SportsMatch>()
                 var anyOk = false
                 for (league in leagueList) {
+                    val base = "https://site.api.espn.com/apis/site/v2/sports/soccer/$league/scoreboard"
+                    // The date range brings past and coming matches. If it is refused, the plain list is used.
+                    val body = httpText("$base?dates=$range") ?: httpText(base) ?: continue
+                    anyOk = true
                     try {
-                        val url = URL("https://site.api.espn.com/apis/site/v2/sports/soccer/$league/scoreboard")
-                        val conn = url.openConnection() as HttpURLConnection
-                        conn.connectTimeout = 7000
-                        conn.readTimeout = 7000
-                        conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Android) TenzoNotch")
-                        val body = conn.inputStream.bufferedReader().use { it.readText() }
-                        conn.disconnect()
                         for (m in parseLeague(body)) {
-                            if (m.state == "in" && (ids.contains(m.home.id) || ids.contains(m.away.id))) {
+                            if (ids.contains(m.home.id) || ids.contains(m.away.id)) {
                                 collected.add(m)
                             }
                         }
-                        anyOk = true
                     } catch (ignored: Exception) {
                     }
                 }
                 val ok = anyOk
-                val result: List<SportsMatch> = collected
+                val result: List<SportsMatch> = collected.distinctBy { it.id }
                 mainHandler.post {
                     if (polling && ok) applyMatches(result)
                 }
             }
         } catch (ignored: Exception) {
         }
+    }
+
+    private fun httpText(urlStr: String): String? {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = URL(urlStr).openConnection() as HttpURLConnection
+            conn.connectTimeout = 7000
+            conn.readTimeout = 7000
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Android) TenzoNotch")
+            if (conn.responseCode !in 200..299) {
+                null
+            } else {
+                conn.inputStream.bufferedReader().use { it.readText() }
+            }
+        } catch (ignored: Exception) {
+            null
+        } finally {
+            try {
+                conn?.disconnect()
+            } catch (ignored: Exception) {
+            }
+        }
+    }
+
+    // Date window for the scoreboard: 3 days back to 14 days ahead, written as yyyyMMdd-yyyyMMdd.
+    private fun dateRange(): String {
+        val fmt = SimpleDateFormat("yyyyMMdd", Locale.US)
+        val now = System.currentTimeMillis()
+        val day = 86400000L
+        return fmt.format(Date(now - 3 * day)) + "-" + fmt.format(Date(now + 14 * day))
+    }
+
+    // ESPN kick-off times look like 2026-12-16T15:00Z. Returns milliseconds, or 0 when the time is unknown.
+    private fun parseIsoDate(raw: String): Long {
+        if (raw.isBlank()) return 0L
+        for (pattern in listOf("yyyy-MM-dd'T'HH:mm'Z'", "yyyy-MM-dd'T'HH:mm:ss'Z'")) {
+            try {
+                val fmt = SimpleDateFormat(pattern, Locale.US)
+                fmt.timeZone = TimeZone.getTimeZone("UTC")
+                val parsed = fmt.parse(raw)
+                if (parsed != null) return parsed.time
+            } catch (ignored: Exception) {
+            }
+        }
+        return 0L
+    }
+
+    // Kick-off time in the phone's own time zone, for example "Sat 18:30".
+    private fun startLabel(startMs: Long): String {
+        if (startMs <= 0L) return "Upcoming"
+        return SimpleDateFormat("EEE HH:mm", Locale.getDefault()).format(Date(startMs))
     }
 
     private fun parseLeague(body: String): List<SportsMatch> {
@@ -296,7 +365,8 @@ class SportsLive(
                     parseTeam(ac),
                     state,
                     clock,
-                    parseDetails(comp.optJSONArray("details"))
+                    parseDetails(comp.optJSONArray("details")),
+                    parseIsoDate(ev.optString("date", ""))
                 )
             )
         }
@@ -356,9 +426,9 @@ class SportsLive(
     }
 
     private fun applyMatches(list: List<SportsMatch>) {
-        val activeLiveOnly = list.filter { it.state == "in" }
+        val liveNow = list.filter { it.state == "in" }
         val newLive = HashSet<String>()
-        for (m in activeLiveOnly) {
+        for (m in liveNow) {
             newLive.add(m.id)
             for (e in m.events) {
                 if (!e.isGoal) continue
@@ -370,9 +440,27 @@ class SportsLive(
             }
         }
         liveIds = newLive
-        matches = activeLiveOnly
+        // Live matches first, then coming matches (earliest first), then finished ones (latest first).
+        matches = list.sortedWith(Comparator { a, b ->
+            val ra = stateRank(a.state)
+            val rb = stateRank(b.state)
+            when {
+                ra != rb -> ra - rb
+                ra == 2 -> b.startMs.compareTo(a.startMs)
+                else -> a.startMs.compareTo(b.startMs)
+            }
+        })
         initialized = true
         onChange()
+    }
+
+    private fun stateRank(state: String): Int {
+        return when (state) {
+            "in" -> 0
+            "pre" -> 1
+            "post" -> 2
+            else -> 3
+        }
     }
 
     private fun startBanner(m: SportsMatch, e: SportsEvent, side: Int) {
@@ -479,23 +567,6 @@ class SportsLive(
         canvas.drawText(text, x, y - (fm.ascent + fm.descent) / 2f, p)
     }
 
-    // Rounded black container matching the cricket "No live match" card style.
-    private fun drawRoundedBlackEmptyBox(canvas: Canvas, boxRect: RectF, label: String, textSize: Float) {
-        if (boxRect.width() <= 4f || boxRect.height() <= 4f) return
-        val radius = 13f * density
-        val boxBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(225, 10, 12, 18)
-        }
-        val boxStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 1.1f * density
-            color = Color.argb(75, 255, 255, 255)
-        }
-        canvas.drawRoundRect(boxRect, radius, radius, boxBg)
-        canvas.drawRoundRect(boxRect, radius, radius, boxStroke)
-        drawPlainCenteredText(canvas, label, boxRect.centerX(), boxRect.centerY(), textSize, Color.WHITE)
-    }
-
     fun drawStrip(canvas: Canvas, rect: RectF) {
         val m = pickMatch(System.currentTimeMillis()) ?: return
         val h = rect.height()
@@ -529,14 +600,7 @@ class SportsLive(
     fun drawScorecard(canvas: Canvas, rect: RectF) {
         val m = pickMatch(System.currentTimeMillis())
         if (m == null) {
-            val inset = 3f * density
-            val box = RectF(rect.left + inset, rect.top + inset, rect.right - inset, rect.bottom - inset)
-            drawRoundedBlackEmptyBox(
-                canvas,
-                box,
-                emptyText(),
-                (11f * density).coerceIn(10f, rect.height() * 0.33f)
-            )
+            drawPlainCenteredText(canvas, emptyText(), rect.centerX(), rect.centerY(), (11f * density).coerceIn(10f, rect.height() * 0.33f), Color.WHITE)
             return
         }
         drawScoreBlocks(canvas, m, rect)
@@ -642,43 +706,57 @@ class SportsLive(
     }
 
     fun drawExpanded(canvas: Canvas, rect: RectF) {
+        // The Google bar sits at the bottom, with the same size and spacing as the cricket card.
         val linkH = 17f * density
         val mainBottom = (rect.bottom - linkH - 4f * density).coerceAtLeast(rect.top + 28f * density)
         drawGoogleLinkBar(canvas, rect.left, mainBottom + 2f * density, rect.right, rect.bottom)
-        val h = mainBottom - rect.top
-        val m = pickMatch(System.currentTimeMillis())
-        if (m == null) {
-            val text = when {
-                !isEnabled() -> "SPORTS MODE IS OFF"
-                followedIds.isEmpty() -> "CHOOSE A TEAM"
-                else -> "No live match"
-            }
-            drawRoundedBlackEmptyBox(canvas, RectF(rect.left, rect.top, rect.right, mainBottom), text, 12f * density)
+        val listRect = RectF(rect.left, rect.top, rect.right, mainBottom)
+        val message = when {
+            !isEnabled() -> "SPORTS MODE IS OFF"
+            followedIds.isEmpty() -> "CHOOSE A TEAM"
+            matches.isEmpty() -> "No match found for your teams"
+            else -> ""
+        }
+        if (message.isNotEmpty()) {
+            rowRects = emptyList()
+            drawPlainCenteredText(canvas, message, rect.centerX(), listRect.centerY(), 12f * density, Color.WHITE)
             return
         }
-        val headH = h * 0.36f
-        val logo = (headH * 0.86f).coerceAtLeast(28f)
-        val top = rect.top
-        drawLogo(canvas, m.home, rect.left + rect.width() * 0.14f, top + headH * 0.5f, logo, Color.parseColor("#0A84FF"))
-        drawLogo(canvas, m.away, rect.right - rect.width() * 0.14f, top + headH * 0.5f, logo, Color.parseColor("#FF453A"))
-        drawCenteredText(canvas, "${m.home.score} - ${m.away.score}", rect.centerX(), top + headH * 0.42f, 11f * density, Color.WHITE)
-        val sub = "${m.home.abbr}   ${minuteLabel(m)}   ${m.away.abbr}"
-        drawCenteredText(canvas, sub, rect.centerX(), top + headH * 0.92f, 9f * density, Color.parseColor("#64D2FF"), normal = true)
-        val divY = top + headH + h * 0.02f
-        val linePaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        linePaint.color = Color.argb(110, 255, 255, 255)
-        linePaint.strokeWidth = 1.4f
-        canvas.drawLine(rect.left, divY, rect.right, divY, linePaint)
-        val lineH = 11f * density
-        val firstRowY = divY + lineH * 1.2f
-        val rowsFit = ((mainBottom - firstRowY) / (lineH * 1.28f)).toInt().coerceIn(0, 8)
-        val colW = rect.width() / 2f
-        val homeEvents = m.events.filter { it.teamId == m.home.id }
-        val awayEvents = m.events.filter { it.teamId == m.away.id }
-        drawEventColumn(canvas, homeEvents, rect.left + colW * 0.03f, firstRowY, lineH, Color.parseColor("#64D2FF"), rowsFit)
-        drawEventColumn(canvas, awayEvents, rect.left + colW * 1.03f, firstRowY, lineH, Color.parseColor("#FFD60A"), rowsFit)
+        // Every match of the followed clubs and nations: live first, then coming matches, then finished ones.
+        val rows = matches.map { footballRow(it) }
+        rowRects = SportsRows.draw(canvas, listRect, rows, density, notchSansTypeface, notchSansNormal)
     }
 
+    // One football match as a row: the two clubs, the score or kick-off time in the middle, and the status line.
+    private fun footballRow(m: SportsMatch): SportsRow {
+        val live = m.state == "in"
+        val finished = m.state == "post"
+        return SportsRow(
+            leftName = m.home.abbr.ifBlank { m.home.name.take(3).uppercase(Locale.ENGLISH) },
+            rightName = m.away.abbr.ifBlank { m.away.name.take(3).uppercase(Locale.ENGLISH) },
+            leftSub = "",
+            rightSub = "",
+            centerText = if (m.state == "pre") "vs" else "${m.home.score} - ${m.away.score}",
+            centerIsScore = m.state != "pre",
+            status = when {
+                live -> minuteLabel(m)
+                finished -> "FT"
+                else -> startLabel(m.startMs)
+            },
+            statusColor = when {
+                live -> Color.parseColor("#30D158")
+                finished -> Color.parseColor("#8E8E93")
+                else -> Color.parseColor("#64D2FF")
+            },
+            isLive = live,
+            leftLogo = if (m.home.logoUrl.isBlank()) null else logoFor(m.home.logoUrl),
+            rightLogo = if (m.away.logoUrl.isBlank()) null else logoFor(m.away.logoUrl),
+            leftColor = Color.parseColor("#0A84FF"),
+            rightColor = Color.parseColor("#FF453A")
+        )
+    }
+
+    // Taps on the Google bar open the match summary. A tap on one match row opens the summary of that match.
     fun handleExpandedTap(x: Float, y: Float): Boolean {
         if (googleLinkRect.width() > 0f && googleLinkRect.contains(x, y)) {
             val m = pickMatch(System.currentTimeMillis())
@@ -688,6 +766,12 @@ class SportsLive(
                 val names = SportsStore.followed(prefs).joinToString(" ") { it.name }.ifBlank { "football" }
                 openGoogleQuery("$names live football score summary")
             }
+            return true
+        }
+        val index = rowRects.indexOfFirst { it.contains(x, y) }
+        if (index >= 0 && index < matches.size) {
+            val m = matches[index]
+            openGoogleQuery("${m.home.name} vs ${m.away.name} football match")
             return true
         }
         return false
@@ -700,6 +784,7 @@ class SportsLive(
         }
     }
 
+    // Same look as the cricket "Google Match Summary" bar.
     private fun drawGoogleLinkBar(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float) {
         googleLinkRect.set(left, top, right, bottom)
         googleLinkBg.color = Color.argb(65, 10, 132, 255)
@@ -711,6 +796,7 @@ class SportsLive(
         canvas.drawText("Google Match Summary →", googleLinkRect.centerX(), googleLinkRect.centerY() + 3.2f * density, googleLinkText)
     }
 
+    // Plain bold text in the same style as the cricket "No live match" line (no shadow).
     private fun drawPlainCenteredText(canvas: Canvas, text: String, x: Float, centerY: Float, size: Float, color: Int) {
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
         p.color = color
