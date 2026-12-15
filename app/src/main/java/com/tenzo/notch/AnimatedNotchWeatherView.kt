@@ -147,6 +147,9 @@ class AnimatedNotchWeatherView(
     isScreenActive = { screenActive }
   )
 
+  // Paint for the app logo in the media pill. Filtered scaling keeps the logo smooth.
+  internal val mediaIconPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
   internal var lastGoalTestMs = 0L
   internal var touchStartX = 0f
   internal var touchStartY = 0f
@@ -1856,17 +1859,7 @@ class AnimatedNotchWeatherView(
     if (mediaPillEnabled && mediaState.active) {
       val artSize = (h - 14f * d).coerceAtLeast(16f * d)
       val artRect = RectF(padX, centerY - artSize / 2f, padX + artSize, centerY + artSize / 2f)
-      val thumb = mediaState.artwork ?: mediaState.appIcon
-      if (thumb != null) {
-        val clip = Path().apply { addRoundRect(artRect, 6f * d, 6f * d, Path.Direction.CW) }
-        canvas.save()
-        canvas.clipPath(clip)
-        canvas.drawBitmap(thumb, null, artRect, null)
-        canvas.restore()
-      } else {
-        badgePaint.color = Color.parseColor("#FF2D55")
-        canvas.drawRoundRect(artRect, 6f * d, 6f * d, badgePaint)
-      }
+      drawMediaAppLogo(canvas, artRect, d)
 
       drawMiniEqualizer(canvas, w - padX - 14f * d, centerY, d, mediaState.isPlaying)
 
