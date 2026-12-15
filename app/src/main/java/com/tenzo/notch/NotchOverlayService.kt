@@ -138,7 +138,9 @@ data class WeatherSnapshot(
     val dailyForecast: List<DailyForecastSlot>,
     val isFromOfflineCache: Boolean = false,
     val favoriteWeathers: List<FavoriteCityWeather> = emptyList(),
-    val activeFavoriteIndex: Int = 0
+    val activeFavoriteIndex: Int = 0,
+    val sunriseTodMs: Long = -1L,
+    val sunsetTodMs: Long = -1L
 )
 
 data class BatteryTelemetry(
@@ -1176,7 +1178,7 @@ class NotchOverlayService : Service() {
                 val favoriteList = if (weatherModeEnabled) WeatherStore.getFavorites(prefs) else emptyList()
                 val activeFavId = WeatherStore.getActiveId(prefs)
                 val activeFavIndex = favoriteList.indexOfFirst { it.id.equals(activeFavId, ignoreCase = true) }.coerceAtLeast(0)
-                val selectedFavorite = favoriteList.getOrNull(activeFavIndex)
+                val selectedFavorite = favoriteList.firstOrNull { it.id.equals(activeFavId, ignoreCase = true) }
 
                 val activeOverrideLat = if (prefs.contains("quick_loc_lat")) prefs.getFloat("quick_loc_lat", 0f).toDouble() else null
                 val activeOverrideLon = if (prefs.contains("quick_loc_lon")) prefs.getFloat("quick_loc_lon", 0f).toDouble() else null
@@ -1200,7 +1202,11 @@ class NotchOverlayService : Service() {
                     targetCoords = Pair(customLat, customLon)
                     locationLabel = customName
                 } else {
-                    targetCoords = resolveFreshDeviceCoordinates()
+                    val forceFresh = prefs.getBoolean("gps_force_fresh", false)
+                    targetCoords = resolveFreshDeviceCoordinates(forceFresh)
+                    if (targetCoords != null && forceFresh) {
+                        prefs.edit().putBoolean("gps_force_fresh", false).apply()
+                    }
                     if (targetCoords == null) {
                         val fallback = loadOfflineWeatherCache()
                         withContext(Dispatchers.Main) {
@@ -1212,7 +1218,8 @@ class NotchOverlayService : Service() {
                         }
                         return@launch
                     }
-                    locationLabel = resolveExactAreaAndCity(targetCoords.first, targetCoords.second)
+                    locationLabel = resolveMohallaLabel(targetCoords.first, targetCoords.second)
+                    withContext(Dispatchers.Main) { overlayView?.showResolvedLocation(locationLabel) }
                     prefs.edit()
                         .putString("detected_location_label", locationLabel)
                         .putFloat("gps_cached_lat", targetCoords.first.toFloat())
@@ -1434,7 +1441,9 @@ class NotchOverlayService : Service() {
                     dailyForecast = dailyForecast,
                     isFromOfflineCache = false,
                     favoriteWeathers = favWeatherList,
-                    activeFavoriteIndex = activeFavIndex
+                    activeFavoriteIndex = activeFavIndex,
+                    sunriseTodMs = todMsOfDay(sunriseIso),
+                    sunsetTodMs = todMsOfDay(sunsetIso)
                 )
 
                 saveOfflineWeatherCache(snapshot)
@@ -1456,7 +1465,7 @@ class NotchOverlayService : Service() {
     }
 
     @SuppressLint("MissingPermission")
-    private suspend fun resolveFreshDeviceCoordinates(): Pair<Double, Double>? {
+    private suspend fun resolveFreshDeviceCoordinates(forceFresh: Boolean = false): Pair<Double, Double>? {
         val hasFine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val hasCoarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
         if (!hasFine && !hasCoarse) return null
@@ -1480,7 +1489,7 @@ class NotchOverlayService : Service() {
             }
         }
 
-        val isStale = bestLast == null || (System.currentTimeMillis() - bestLast.time) > 300_000L
+        val isStale = forceFresh || bestLast == null || (System.currentTimeMillis() - bestLast.time) > 300_000L
         if (isStale) {
             val fresh = withContext(Dispatchers.Main) {
                 withTimeoutOrNull(6000L) {
@@ -1530,6 +1539,75 @@ class NotchOverlayService : Service() {
     }
 
     @Suppress("DEPRECATION")
+    // Name of the place where the phone is now, for example "Gulshan-e-Iqbal, Karachi".
+    // The phone's own geocoder is tried first. OpenStreetMap is used when the geocoder knows only the city.
+    private fun resolveMohallaLabel(lat: Double, lon: Double): String {
+        val fromGeocoder = try {
+            geocoderPlaceName(lat, lon)
+        } catch (ignored: Exception) {
+            null
+        }
+        if (fromGeocoder != null && fromGeocoder.contains(",")) return fromGeocoder
+        val fromMap = try {
+            nominatimPlaceName(lat, lon)
+        } catch (ignored: Exception) {
+            null
+        }
+        return fromMap ?: fromGeocoder ?: String.format(Locale.US, "%.2f°, %.2f°", lat, lon)
+    }
+
+    private fun geocoderPlaceName(lat: Double, lon: Double): String? {
+        val list = Geocoder(this, Locale.getDefault()).getFromLocation(lat, lon, 1)
+        if (list.isNullOrEmpty()) return null
+        val addr = list[0]
+        val area = addr.subLocality ?: addr.thoroughfare
+        val city = addr.locality ?: addr.subAdminArea ?: addr.adminArea
+        return when {
+            !area.isNullOrBlank() && !city.isNullOrBlank() && !area.equals(city, ignoreCase = true) -> "$area, $city"
+            !city.isNullOrBlank() -> city
+            !area.isNullOrBlank() -> area
+            else -> null
+        }
+    }
+
+    private fun nominatimPlaceName(lat: Double, lon: Double): String? {
+        val url = URL(
+            "https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&addressdetails=1&accept-language=en" +
+                "&lat=${String.format(Locale.US, "%.6f", lat)}&lon=${String.format(Locale.US, "%.6f", lon)}"
+        )
+        val conn = url.openConnection() as HttpURLConnection
+        try {
+            conn.connectTimeout = 4000
+            conn.readTimeout = 4000
+            conn.setRequestProperty("User-Agent", "LumaDynamicNotch/1.0 (Android)")
+            if (conn.responseCode != 200) return null
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val addr = JSONObject(body).optJSONObject("address") ?: return null
+            val area = listOf("neighbourhood", "suburb", "quarter", "city_district", "residential", "village", "hamlet")
+                .map { addr.optString(it, "") }
+                .firstOrNull { it.isNotBlank() }
+            val city = listOf("city", "town", "municipality", "county", "state_district", "state")
+                .map { addr.optString(it, "") }
+                .firstOrNull { it.isNotBlank() }
+            return when {
+                !area.isNullOrBlank() && !city.isNullOrBlank() && !area.equals(city, ignoreCase = true) -> "$area, $city"
+                !area.isNullOrBlank() -> area
+                !city.isNullOrBlank() -> city
+                else -> null
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    // Time of day in milliseconds since local midnight, for an ISO time such as 2026-12-14T05:12.
+    private fun todMsOfDay(iso: String): Long {
+        val ms = parseLocalDayTimeMs(iso) ?: return -1L
+        val cal = java.util.Calendar.getInstance()
+        cal.timeInMillis = ms
+        return cal.get(java.util.Calendar.HOUR_OF_DAY) * 3_600_000L + cal.get(java.util.Calendar.MINUTE) * 60_000L
+    }
+
     private fun resolveExactAreaAndCity(lat: Double, lon: Double): String {
         return try {
             val geocoder = Geocoder(this, Locale.getDefault())
