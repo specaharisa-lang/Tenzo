@@ -9,14 +9,24 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.Handler
 import android.os.Looper
+import android.text.TextPaint
+import android.text.TextUtils
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
 import java.util.concurrent.Executors
 
-// One forex pair the user can choose. yahooSymbol is the symbol used to read its rate.
-data class ForexPairItem(val key: String, val label: String, val yahooSymbol: String)
+// Kind of a row in the forex list. Gold, silver and oil have their own icons.
+enum class TradeKind { FX, GOLD, SILVER, OIL }
+
+// One row the user can choose from the forex list. yahooSymbol is the symbol used to read its rate.
+data class ForexPairItem(
+    val key: String,
+    val label: String,
+    val yahooSymbol: String,
+    val kind: TradeKind = TradeKind.FX
+)
 
 // One crypto coin the user can choose. id is the CoinGecko id used to read its rate.
 data class CryptoCoinItem(val id: String, val symbol: String, val name: String)
@@ -33,6 +43,7 @@ object TradingStore {
     // Rates are read again every 10 minutes.
     const val REFRESH_MS = 600000L
 
+    // Currency pairs first, then gold, silver and oil. The forex list has the same 5-pick limit.
     val forexCatalog: List<ForexPairItem> = listOf(
         ForexPairItem("EURUSD", "EUR/USD", "EURUSD=X"),
         ForexPairItem("GBPUSD", "GBP/USD", "GBPUSD=X"),
@@ -47,7 +58,11 @@ object TradingStore {
         ForexPairItem("USDINR", "USD/INR", "USDINR=X"),
         ForexPairItem("USDPKR", "USD/PKR", "USDPKR=X"),
         ForexPairItem("USDAED", "USD/AED", "USDAED=X"),
-        ForexPairItem("USDSAR", "USD/SAR", "USDSAR=X")
+        ForexPairItem("USDSAR", "USD/SAR", "USDSAR=X"),
+        ForexPairItem("XAUUSD", "GOLD", "XAUUSD=X", TradeKind.GOLD),
+        ForexPairItem("XAGUSD", "SILVER", "XAGUSD=X", TradeKind.SILVER),
+        ForexPairItem("WTI", "WTI OIL", "CL=F", TradeKind.OIL),
+        ForexPairItem("BRENT", "BRENT OIL", "BZ=F", TradeKind.OIL)
     )
 
     val cryptoCatalog: List<CryptoCoinItem> = listOf(
@@ -80,7 +95,7 @@ object TradingStore {
 
     fun cryptoItem(id: String): CryptoCoinItem? = cryptoCatalog.firstOrNull { it.id == id }
 
-    // Pairs the user saved, or the defaults until the user saves a choice.
+    // Rows the user saved, or the defaults until the user saves a choice.
     fun selectedForexKeys(prefs: SharedPreferences): List<String> {
         if (!prefs.contains(PREF_FOREX)) return defaultForex
         return splitList(prefs.getString(PREF_FOREX, "")).filter { forexItem(it) != null }.take(MAX_PICKS)
@@ -111,7 +126,7 @@ class TradingLive(
     private val sansBold: Typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
     private val sansNormal: Typeface = Typeface.create("sans-serif", Typeface.NORMAL)
 
-    // Keys look like "fx:EURUSD" for forex and "cr:bitcoin" for crypto.
+    // Keys look like "fx:EURUSD" for rows of the forex list and "cr:bitcoin" for crypto rows.
     private val quotes = HashMap<String, TradingQuote>()
     private var polling = false
     private var lastSignature = ""
@@ -119,7 +134,7 @@ class TradingLive(
     private val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val linkPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private val linkRect = RectF()
 
     private val pollRunnable = object : Runnable {
@@ -132,7 +147,7 @@ class TradingLive(
 
     fun isEnabled(): Boolean = prefs.getBoolean(TradingStore.PREF_ENABLED, false)
 
-    // Called when settings change or the service starts.
+    // Called when settings change or the service starts. Starts the 10-minute cycle when the page is switched on.
     fun refresh() {
         if (!isEnabled()) {
             stop()
@@ -146,7 +161,7 @@ class TradingLive(
         if (!polling) {
             polling = true
             mainHandler.removeCallbacks(pollRunnable)
-            // Runs now, and then again every 10 minutes.
+            // Runs now, then again every 10 minutes.
             mainHandler.post(pollRunnable)
         } else if (changed && isScreenActive()) {
             fetchAll()
@@ -171,6 +186,7 @@ class TradingLive(
         return "$forex|$crypto"
     }
 
+    // Reads all chosen rows on a background thread, then puts the results on the screen thread.
     private fun fetchAll() {
         if (!isEnabled()) return
         val forexItems = TradingStore.selectedForexKeys(prefs).mapNotNull { TradingStore.forexItem(it) }
@@ -202,10 +218,10 @@ class TradingLive(
         }
     }
 
-    // Forex rate from Yahoo Finance public chart data. The change is measured from the previous close.
+    // Forex, gold, silver and oil from Yahoo Finance public chart data. The change is measured from the previous close.
     private fun fetchForexQuote(yahooSymbol: String): TradingQuote? {
-        val body = httpGetText("https://query1.finance.yahoo.com/v8/finance/chart/$yahooSymbol?range=1d&interval=1d")
-            ?: return null
+        val url = "https://query1.finance.yahoo.com/v8/finance/chart/$yahooSymbol?range=1d&interval=1d"
+        val body = httpGetText(url) ?: return null
         return try {
             val meta = JSONObject(body)
                 .getJSONObject("chart")
@@ -269,8 +285,8 @@ class TradingLive(
         }
     }
 
-    // Draws the Trading View page: a dark card with forex on the left and crypto on the right,
-    // and a TradingView bar at the bottom, in the same style as the Google bars.
+    // Draws the Trading View page: a dark card with the forex list on the left and crypto on the right,
+    // and a TradingView bar at the bottom in the same style as the Google bars.
     fun drawExpanded(canvas: Canvas, rect: RectF) {
         val d = density
         linkRect.setEmpty()
@@ -288,7 +304,7 @@ class TradingLive(
         val firstRowTop = card.top + pad + headerH
         val rowH = ((card.bottom - pad - firstRowTop - rowGap * (TradingStore.MAX_PICKS - 1)) / TradingStore.MAX_PICKS)
             .coerceIn(14f * d, 30f * d)
-        // Text gets a little smaller when the columns are narrow.
+        // Text and icons get a little smaller when the columns are narrow.
         val scale = (colW / (170f * d)).coerceIn(0.84f, 1f)
 
         val leftX = card.left + pad
@@ -298,7 +314,7 @@ class TradingLive(
 
         val forexKeys = TradingStore.selectedForexKeys(prefs)
         val cryptoIds = TradingStore.selectedCryptoIds(prefs)
-        if (forexKeys.isEmpty()) drawEmptyNote(canvas, "No pairs chosen", leftX, colW, firstRowTop, scale)
+        if (forexKeys.isEmpty()) drawEmptyNote(canvas, "No rows chosen", leftX, colW, firstRowTop, scale)
         if (cryptoIds.isEmpty()) drawEmptyNote(canvas, "No coins chosen", rightX, colW, firstRowTop, scale)
 
         for (i in 0 until TradingStore.MAX_PICKS) {
@@ -306,13 +322,14 @@ class TradingLive(
             if (i < forexKeys.size) {
                 TradingStore.forexItem(forexKeys[i])?.let { item ->
                     val box = RectF(leftX, top, leftX + colW, top + rowH)
-                    drawRow(canvas, box, item.label, quotes["fx:" + item.key], true, scale)
+                    val iconText = if (item.kind == TradeKind.FX) TradingIcons.glyphForPair(item.key) else ""
+                    drawRow(canvas, box, item.label, quotes["fx:" + item.key], item.kind, iconText, rowH, scale)
                 }
             }
             if (i < cryptoIds.size) {
                 TradingStore.cryptoItem(cryptoIds[i])?.let { coin ->
                     val box = RectF(rightX, top, rightX + colW, top + rowH)
-                    drawRow(canvas, box, coin.symbol, quotes["cr:" + coin.id], false, scale)
+                    drawRow(canvas, box, coin.name, quotes["cr:" + coin.id], null, coin.symbol, rowH, scale)
                 }
             }
         }
@@ -320,13 +337,16 @@ class TradingLive(
         drawLinkBar(canvas, rect.left, mainBottom + 2f * d, rect.right, rect.bottom)
     }
 
-    // One pair or coin in its own small transparent box: name on the left, rate and change on the right.
+    // One row in its own small transparent box: icon on the left, name next to it,
+    // and the rate and the change with its arrow on the right.
     private fun drawRow(
         canvas: Canvas,
         box: RectF,
         name: String,
         quote: TradingQuote?,
-        isForex: Boolean,
+        kind: TradeKind?,
+        iconText: String,
+        rowH: Float,
         scale: Float
     ) {
         val d = density
@@ -334,14 +354,14 @@ class TradingLive(
         canvas.drawRoundRect(box, 7f * d, 7f * d, rowPaint)
 
         val inset = 6f * d
+        val gap = 4f * d * scale
         val baseline = box.centerY() + 3.4f * d * scale
 
-        textPaint.typeface = sansBold
-        textPaint.textSize = 9.6f * d * scale
-        textPaint.textAlign = Paint.Align.LEFT
-        textPaint.color = Color.WHITE
-        canvas.drawText(name, box.left + inset, baseline, textPaint)
+        // Icon on the left.
+        val iconSize = (rowH * 0.8f).coerceIn(12f * d, 22f * d) * scale
+        drawIcon(canvas, kind, iconText, box.left + inset + iconSize / 2f, box.centerY(), iconSize)
 
+        // Change with its arrow, on the far right.
         val pct = quote?.changePct
         val changeText: String
         val changeColor: Int
@@ -365,25 +385,56 @@ class TradingLive(
         canvas.drawText(changeText, box.right - inset, baseline, textPaint)
         val changeWidth = textPaint.measureText(changeText)
 
-        val priceText = if (quote == null) "--" else formatPrice(quote.price, isForex)
+        // Rate just left of the change.
+        val priceText = if (quote == null) "--" else formatPrice(quote.price, kind)
         textPaint.typeface = sansNormal
         textPaint.textSize = 9.4f * d * scale
         textPaint.color = Color.parseColor("#E5E5EA")
-        canvas.drawText(priceText, box.right - inset - changeWidth - 6f * d, baseline, textPaint)
+        val priceRight = box.right - inset - changeWidth - 6f * d * scale
+        canvas.drawText(priceText, priceRight, baseline, textPaint)
+        val priceWidth = textPaint.measureText(priceText)
+
+        // Name next to the icon, cut short if it would run into the rate.
+        val nameX = box.left + inset + iconSize + gap
+        val nameMaxWidth = (priceRight - priceWidth - 6f * d * scale) - nameX
+        if (nameMaxWidth > 4f * d) {
+            textPaint.typeface = sansBold
+            textPaint.textSize = 9.6f * d * scale
+            textPaint.textAlign = Paint.Align.LEFT
+            textPaint.color = Color.WHITE
+            val shown = TextUtils.ellipsize(name, textPaint, nameMaxWidth, TextUtils.TruncateAt.END).toString()
+            canvas.drawText(shown, nameX, baseline, textPaint)
+        }
     }
 
-    private fun formatPrice(price: Double, isForex: Boolean): String {
-        if (isForex) {
-            return if (price >= 10.0) {
+    // Gold coin for forex pairs, gold bar for gold, silver bar for silver, oil drop for oil,
+    // and a silver badge with the ticker for crypto.
+    private fun drawIcon(canvas: Canvas, kind: TradeKind?, text: String, cx: Float, cy: Float, size: Float) {
+        val r = size / 2f
+        when (kind) {
+            null -> TradingIcons.drawCryptoBadge(canvas, cx, cy, r, text)
+            TradeKind.FX -> TradingIcons.drawGoldCoin(canvas, cx, cy, r, text)
+            TradeKind.GOLD -> TradingIcons.drawGoldBar(canvas, cx, cy, size)
+            TradeKind.SILVER -> TradingIcons.drawSilverBar(canvas, cx, cy, size)
+            TradeKind.OIL -> TradingIcons.drawOilDrop(canvas, cx, cy, size)
+        }
+    }
+
+    // Number format for a rate: forex pairs need more decimals, commodities use two decimals with grouping,
+    // and crypto prices depend on their size.
+    private fun formatPrice(price: Double, kind: TradeKind?): String {
+        return when (kind) {
+            TradeKind.GOLD, TradeKind.SILVER, TradeKind.OIL -> String.format(Locale.US, "%,.2f", price)
+            TradeKind.FX -> if (price >= 10.0) {
                 String.format(Locale.US, "%.3f", price)
             } else {
                 String.format(Locale.US, "%.5f", price)
             }
-        }
-        return when {
-            price >= 1000.0 -> String.format(Locale.US, "%,.2f", price)
-            price >= 1.0 -> String.format(Locale.US, "%.3f", price)
-            else -> String.format(Locale.US, "%.5f", price)
+            null -> when {
+                price >= 1000.0 -> String.format(Locale.US, "%,.2f", price)
+                price >= 1.0 -> String.format(Locale.US, "%.3f", price)
+                else -> String.format(Locale.US, "%.5f", price)
+            }
         }
     }
 
