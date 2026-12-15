@@ -360,107 +360,48 @@ class MainActivity : AppCompatActivity() {
             mainLayout.addView(setupCard)
             refreshBatteryStatus()
 
-            mainLayout.addView(createSectionHeader("SMART WORLDWIDE CITY SEARCH & FORECAST"))
-            val citySearchCard = createIosCard()
+            // Forecast mode is removed: the notch always follows the phone's own location.
+            prefs.edit().putBoolean("use_custom_city", false).apply()
+            mainLayout.addView(createSectionHeader("CAMERA ALIGNMENT & SIZE"))
+            val dimCard = createIosCard()
 
-            val modeTv = TextView(this).apply {
-                text = buildCityModeText(prefs)
-                textSize = 12.5f
-                setTextColor(Color.parseColor("#64D2FF"))
-                paint.isFakeBoldText = true
-                setPadding(0, 0, 0, 8)
+            val initW = prefs.getInt("notch_width", 225)
+            val wRow = createIosSliderRow("Width (Locked Unexpanded)", 130, 340, initW) { v ->
+                prefs.edit().putInt("notch_width", v).apply()
+                broadcastUpdate()
             }
-            cityModeStatusText = modeTv
-            citySearchCard.addView(modeTv)
+            widthValText = wRow.first
+            widthSeek = wRow.second
+            dimCard.addView(wRow.third)
 
-            val searchInput = EditText(this).apply {
-                hint = "Search any city (e.g. Karachi, Islamabad, London, Tokyo)"
-                setText(if (prefs.getBoolean("use_custom_city", false)) prefs.getString("custom_city_name", "") ?: "" else "")
-                setTextColor(Color.WHITE)
-                setHintTextColor(Color.parseColor("#636366"))
-                textSize = 13.5f
-                background = createPillDrawable("#2C2C2E", 16f)
-                setPadding(22, 16, 22, 16)
-                addTextChangedListener(object : TextWatcher {
-                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                        scheduleCitySearch(s?.toString() ?: "")
-                    }
-                    override fun afterTextChanged(s: Editable?) {}
-                })
+            val initH = prefs.getInt("notch_height", 44)
+            val hRow = createIosSliderRow("Height", 30, 72, initH) { v ->
+                prefs.edit().putInt("notch_height", v).apply()
+                broadcastUpdate()
             }
-            citySearchCard.addView(searchInput)
+            heightValText = hRow.first
+            heightSeek = hRow.second
+            dimCard.addView(hRow.third)
 
-            val actionRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    topMargin = 10
-                }
+            val initTop = prefs.getInt("notch_top_margin", 8)
+            val tRow = createIosSliderRow("Top Position (Y)", 0, 50, initTop) { v ->
+                prefs.edit().putInt("notch_top_margin", v).apply()
+                broadcastUpdate()
             }
+            topMarginValText = tRow.first
+            topMarginSeek = tRow.second
+            dimCard.addView(tRow.third)
 
-            val findCityBtn = TextView(this).apply {
-                text = "Find & Forecast"
-                textSize = 12.5f
-                setTextColor(Color.WHITE)
-                gravity = Gravity.CENTER
-                background = createPillDrawable("#0A84FF", 16f)
-                setPadding(16, 14, 16, 14)
-                paint.isFakeBoldText = true
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f).apply {
-                    rightMargin = 8
-                }
-                setOnClickListener {
-                    val q = searchInput.text.toString().trim()
-                    if (q.length < 2) {
-                        Toast.makeText(this@MainActivity, "Type at least 2 letters", Toast.LENGTH_SHORT).show()
-                    } else {
-                        performSmartCitySearch(q, autoSelectBestIfNeeded = true)
-                    }
-                }
+            val initX = prefs.getInt("notch_offset_x", 0)
+            val xRow = createIosSliderRow("Left / Right Offset (X)", -60, 60, initX) { v ->
+                prefs.edit().putInt("notch_offset_x", v).apply()
+                broadcastUpdate()
             }
+            offsetXValText = xRow.first
+            offsetXSeek = xRow.second
+            dimCard.addView(xRow.third)
 
-            val useGpsBtn = TextView(this).apply {
-                text = "Use GPS"
-                textSize = 12.5f
-                setTextColor(Color.WHITE)
-                gravity = Gravity.CENTER
-                background = createPillDrawable("#2C2C2E", 16f)
-                setPadding(16, 14, 16, 14)
-                paint.isFakeBoldText = true
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f).apply {
-                    leftMargin = 8
-                }
-                setOnClickListener {
-                    prefs.edit().putBoolean("use_custom_city", false).apply()
-                    searchInput.setText("")
-                    suggestionsContainer?.removeAllViews()
-                    refreshLocationStatusUi(prefs)
-                    ensureLocationPermission()
-                    broadcastRefreshWeather()
-                    Toast.makeText(this@MainActivity, "Live GPS forecast active", Toast.LENGTH_SHORT).show()
-                }
-            }
-
-            actionRow.addView(findCityBtn)
-            actionRow.addView(useGpsBtn)
-            citySearchCard.addView(actionRow)
-
-            val sugLayout = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    topMargin = 10
-                }
-            }
-            suggestionsContainer = sugLayout
-            citySearchCard.addView(sugLayout)
-
-            mainLayout.addView(citySearchCard)
+            mainLayout.addView(dimCard)
 
             mainLayout.addView(createSectionHeader("LIVE MEDIA, CALL/TIMER & SMART PEEK"))
             val liveCard = createIosCard()
@@ -981,47 +922,6 @@ class MainActivity : AppCompatActivity() {
             updateChipSelection(presetButtons, savedPreset)
             presetCard.addView(presetGrid)
             mainLayout.addView(presetCard)
-
-            mainLayout.addView(createSectionHeader("CAMERA ALIGNMENT & SIZE"))
-            val dimCard = createIosCard()
-
-            val initW = prefs.getInt("notch_width", 225)
-            val wRow = createIosSliderRow("Width (Locked Unexpanded)", 130, 340, initW) { v ->
-                prefs.edit().putInt("notch_width", v).apply()
-                broadcastUpdate()
-            }
-            widthValText = wRow.first
-            widthSeek = wRow.second
-            dimCard.addView(wRow.third)
-
-            val initH = prefs.getInt("notch_height", 44)
-            val hRow = createIosSliderRow("Height", 30, 72, initH) { v ->
-                prefs.edit().putInt("notch_height", v).apply()
-                broadcastUpdate()
-            }
-            heightValText = hRow.first
-            heightSeek = hRow.second
-            dimCard.addView(hRow.third)
-
-            val initTop = prefs.getInt("notch_top_margin", 8)
-            val tRow = createIosSliderRow("Top Position (Y)", 0, 50, initTop) { v ->
-                prefs.edit().putInt("notch_top_margin", v).apply()
-                broadcastUpdate()
-            }
-            topMarginValText = tRow.first
-            topMarginSeek = tRow.second
-            dimCard.addView(tRow.third)
-
-            val initX = prefs.getInt("notch_offset_x", 0)
-            val xRow = createIosSliderRow("Left / Right Offset (X)", -60, 60, initX) { v ->
-                prefs.edit().putInt("notch_offset_x", v).apply()
-                broadcastUpdate()
-            }
-            offsetXValText = xRow.first
-            offsetXSeek = xRow.second
-            dimCard.addView(xRow.third)
-
-            mainLayout.addView(dimCard)
 
             mainLayout.addView(createSectionHeader("LIVE SPORTS (FOOTBALL SCORES)"))
             val sportsCard = createIosCard()
