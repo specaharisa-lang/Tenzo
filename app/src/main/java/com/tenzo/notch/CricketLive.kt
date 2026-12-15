@@ -465,7 +465,9 @@ class CricketLive(
                     val range = dateRange()
                     for (base in urls) {
                         // The date range brings past and coming matches. If it is refused, the plain list is used.
-                        val body = httpGetText("$base?dates=$range") ?: httpGetText(base) ?: continue
+                        // A time stamp in the address stops any cached copy from being used, so the newest score comes back.
+                        val stamp = System.currentTimeMillis()
+                        val body = httpGetText("$base?dates=$range&t=$stamp") ?: httpGetText("$base?t=$stamp") ?: continue
                         parsed.addAll(parseCricketScoreboard(body))
                     }
                 } catch (_: Exception) {
