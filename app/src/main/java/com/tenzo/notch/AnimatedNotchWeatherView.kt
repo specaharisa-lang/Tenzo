@@ -59,7 +59,7 @@ class AnimatedNotchWeatherView(
   internal var activeTab = 0 // 0=Today, 1=14-Day, 2=Radar/Alerts, 3=Places, 4=Match
   internal var screenActive = true
 
-  // 0 = Weather (Default), 1 = Football, 2 = Cricket
+  // 0 = Weather (Default), 1 = Football, 2 = Cricket, 3 = Trading View
   internal var activeSwipeMode = 0
 
   internal var activePeek: PeekAlert? = null
@@ -138,6 +138,12 @@ class AnimatedNotchWeatherView(
         invalidate()
       }
     },
+    isScreenActive = { screenActive }
+  )
+
+  internal val trading: TradingLive = TradingLive(
+    context,
+    onChange = { invalidate() },
     isScreenActive = { screenActive }
   )
 
@@ -539,6 +545,7 @@ class AnimatedNotchWeatherView(
       }
       sports.refresh()
       cricket.refresh()
+      trading.refresh()
       rebuildQuickPlacesList()
       requestLayout()
       invalidate()
@@ -569,6 +576,7 @@ class AnimatedNotchWeatherView(
     animator = null
     sports.shutdown()
     cricket.shutdown()
+    trading.shutdown()
   }
 
   internal fun setExpandedState(expand: Boolean) {
@@ -597,12 +605,13 @@ class AnimatedNotchWeatherView(
     setExpandedState(!isExpanded)
   }
 
-  // Swipe steps that are on right now: weather always, football and cricket only when they are switched on.
+  // Swipe steps that are on right now: weather always, football, cricket and trading view only when they are switched on.
   internal fun activeSwipeModes(): IntArray {
     val modes = ArrayList<Int>()
     modes.add(0)
     if (sports.isEnabled()) modes.add(1)
     if (cricket.isEnabled()) modes.add(2)
+    if (trading.isEnabled()) modes.add(3)
     return modes.toIntArray()
   }
 
@@ -610,7 +619,7 @@ class AnimatedNotchWeatherView(
   internal fun swipeHintFor(mode: Int): String {
     return activeSwipeModes()
       .filter { it != mode }
-      .joinToString(" • ") { if (it == 0) "Weather" else if (it == 1) "Football" else "Cricket" }
+      .joinToString(" • ") { if (it == 0) "Weather" else if (it == 1) "Football" else if (it == 2) "Cricket" else "Trading" }
   }
 
   internal fun cycleSwipeMode(step: Int = 1) {
@@ -1024,6 +1033,9 @@ class AnimatedNotchWeatherView(
 
         if (isExpanded && expandProgress > 0.85f) {
           if (activeSwipeMode == 2 && cricket.handleExpandedTap(tx, ty)) {
+            return true
+          }
+          if (activeSwipeMode == 3 && trading.handleExpandedTap(tx, ty)) {
             return true
           }
           if ((activeSwipeMode == 1 || (activeSwipeMode == 0 && activeTab == 4)) && sports.handleExpandedTap(tx, ty)) {
