@@ -184,11 +184,11 @@ class NotchOverlayService : Service() {
         const val EXTRA_EXPAND_NOTCH = "expand_notch"
     }
 
-
     private var windowManager: WindowManager? = null
     private var overlayView: AnimatedNotchWeatherView? = null
     private var compactNotice: CompactNoticeOverlay? = null
     private var foregroundNotification: Notification? = null
+    private var springMediaEngine: SpringDynamicMediaEngine? = null
     private val lastRealPlayAtByPackage = HashMap<String, Long>()
     private var lastAudibleAtMs: Long? = null
     private val audibleGraceMs = 4_000L
@@ -214,6 +214,7 @@ class NotchOverlayService : Service() {
     }
 
     private fun showNotificationNotice(peek: PeekAlert) {
+        springMediaEngine?.nudgeInteraction()
         if (isNotchOpen()) {
             overlayView?.showPeekAlertOnce(peek)
         } else {
@@ -221,9 +222,6 @@ class NotchOverlayService : Service() {
         }
     }
 
-    // Transparent strip over the phone's own top bar, right around the notch. A tap on it opens or closes the notch,
-    // so the black top bar next to the notch reacts like the notch itself. It is added before the notch window,
-    // so the notch stays on top of it.
     private var touchStrip: View? = null
     private var touchStripParams: WindowManager.LayoutParams? = null
 
@@ -261,7 +259,6 @@ class NotchOverlayService : Service() {
         touchStripParams = null
     }
 
-    // Height of the phone's own top bar, in pixels.
     private fun statusBarHeightPx(): Int {
         val id = resources.getIdentifier("status_bar_height", "dimen", "android")
         return if (id > 0) {
@@ -376,11 +373,13 @@ class NotchOverlayService : Service() {
                     Intent.ACTION_SCREEN_OFF -> {
                         val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
                         if (prefs.getBoolean("pause_when_screen_off", true)) {
+                            springMediaEngine?.onScreenStateChanged(false)
                             overlayView?.setScreenActive(false)
                         }
                     }
                     Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                         overlayView?.setScreenActive(true)
+                        springMediaEngine?.onScreenStateChanged(true)
                         foregroundNotification?.let { startNotchForeground(it) }
                         fetchWeatherForecast()
                     }
@@ -420,6 +419,7 @@ class NotchOverlayService : Service() {
                         }
                     }
                     "com.tenzo.notch.EXPAND_NOTCH" -> {
+                        springMediaEngine?.setExpandedTarget(true)
                         overlayView?.expandFromOutside()
                     }
                     "com.tenzo.notch.REFRESH_WEATHER" -> {
@@ -459,9 +459,9 @@ class NotchOverlayService : Service() {
         overlayView?.updateCallState(activeCallState, callStartTimeMs)
     }
 
-    // The system restarts the service after it was stopped, so the notch comes back on its own.
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.getBooleanExtra(EXTRA_EXPAND_NOTCH, false) == true) {
+            springMediaEngine?.setExpandedTarget(true)
             overlayView?.expandFromOutside()
         }
         return START_STICKY
@@ -501,6 +501,14 @@ class NotchOverlayService : Service() {
                 fetchWeatherForecast()
             }
             overlayView = view
+
+            val engine = SpringDynamicMediaEngine(
+                context = this,
+                onVisualTick = { overlayView?.invalidate() },
+                isScreenActive = { overlayView?.screenActive == true }
+            ).also { springMediaEngine = it }
+            view.attachSpringMediaEngine(engine)
+            engine.syncActiveMediaSafe()
 
             val cachedSnap = loadOfflineWeatherCache()
             if (cachedSnap != null) {
@@ -751,7 +759,6 @@ class NotchOverlayService : Service() {
                 view.visibility = targetVis
             }
 
-            // The touch strip follows the notch: same side offset, same visibility, width of the closed notch.
             val strip = touchStrip
             val stripParams = touchStripParams
             if (strip != null && stripParams != null) {
@@ -947,6 +954,7 @@ class NotchOverlayService : Service() {
     private fun pollActiveMediaSession() {
         val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
         if (!prefs.getBoolean("media_pill_enabled", true)) {
+            springMediaEngine?.clearMediaState()
             overlayView?.applyMediaState(MediaState(active = false))
             return
         }
@@ -965,6 +973,7 @@ class NotchOverlayService : Service() {
                 ?: liveSessions.firstOrNull()
 
             if (chosen == null) {
+                springMediaEngine?.clearMediaState()
                 overlayView?.applyMediaState(MediaState(active = false))
                 return
             }
@@ -996,25 +1005,30 @@ class NotchOverlayService : Service() {
 
             val (appLabel, appIcon) = resolveAppIconBitmap(chosen.packageName)
 
-            overlayView?.applyMediaState(
-                MediaState(
-                    active = true,
-                    isPlaying = isPlaying,
-                    title = title,
-                    artist = artist,
-                    album = album,
-                    packageName = chosen.packageName,
-                    appLabel = appLabel,
-                    positionMs = anchorPosMs,
-                    durationMs = durationMs,
-                    playbackSpeed = speed,
-                    syncedAtElapsedMs = anchorElapsedMs,
-                    artwork = artBitmap,
-                    appIcon = appIcon
-                ),
-                controller = chosen
+            val state = MediaState(
+                active = true,
+                isPlaying = isPlaying,
+                title = title,
+                artist = artist,
+                album = album,
+                packageName = chosen.packageName,
+                appLabel = appLabel,
+                positionMs = anchorPosMs,
+                durationMs = durationMs,
+                playbackSpeed = speed,
+                syncedAtElapsedMs = anchorElapsedMs,
+                artwork = artBitmap,
+                appIcon = appIcon
             )
+            springMediaEngine?.updateMediaFromBitmap(
+                title = title,
+                artist = artist,
+                isPlaying = isPlaying,
+                artwork = artBitmap
+            )
+            overlayView?.applyMediaState(state, controller = chosen)
         } catch (ignored: SecurityException) {
+            springMediaEngine?.clearMediaState()
             overlayView?.applyMediaState(MediaState(active = false))
         } catch (ignored: Exception) {
         }
@@ -1273,7 +1287,7 @@ class NotchOverlayService : Service() {
                 val activeOverrideLon = if (prefs.contains("quick_loc_lon")) prefs.getFloat("quick_loc_lon", 0f).toDouble() else null
                 val activeOverrideName = prefs.getString("quick_loc_name", null)
 
-                val useCustomCity = false  // searched-city forecast mode is removed
+                val useCustomCity = false
                 val customName = prefs.getString("custom_city_name", "") ?: ""
                 val customLat = prefs.getString("custom_city_lat", "")?.toDoubleOrNull()
                 val customLon = prefs.getString("custom_city_lon", "")?.toDoubleOrNull()
@@ -1628,8 +1642,6 @@ class NotchOverlayService : Service() {
     }
 
     @Suppress("DEPRECATION")
-    // Name of the place where the phone is now, for example "Gulshan-e-Iqbal, Karachi".
-    // The phone's own geocoder is tried first. OpenStreetMap is used when the geocoder knows only the city.
     private fun resolveMohallaLabel(lat: Double, lon: Double): String {
         val fromGeocoder = try {
             geocoderPlaceName(lat, lon)
@@ -1689,7 +1701,6 @@ class NotchOverlayService : Service() {
         }
     }
 
-    // Time of day in milliseconds since local midnight, for an ISO time such as 2026-12-14T05:12.
     private fun todMsOfDay(iso: String): Long {
         val ms = parseLocalDayTimeMs(iso) ?: return -1L
         val cal = java.util.Calendar.getInstance()
@@ -1771,6 +1782,8 @@ class NotchOverlayService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         isRunning = false
+        springMediaEngine?.shutdown()
+        springMediaEngine = null
         removeTouchStrip()
         compactNotice?.remove()
         if (isReceiverRegistered) {
