@@ -112,11 +112,13 @@ class AnimatedNotchWeatherView(
   internal val addPlaceBtnRect = RectF()
   internal var nextAddableCityCursor = 0
 
-  internal val sports = SportsLive(
+  private var sportsOnFlag = false
+  private var cricketOnFlag = false
+  internal val sports: SportsLive = SportsLive(
     context,
     onChange = { invalidate() },
     onFocusSports = {
-      if (sports.isEnabled()) {
+      if (sportsOnFlag) {
         activeSwipeMode = 1
         if (isExpanded) {
           activeTab = 4
@@ -127,11 +129,11 @@ class AnimatedNotchWeatherView(
     isScreenActive = { screenActive }
   )
 
-  internal val cricket = CricketLive(
+  internal val cricket: CricketLive = CricketLive(
     context,
     onChange = { invalidate() },
     onFocusCricket = {
-      if (cricket.isEnabled()) {
+      if (cricketOnFlag) {
         activeSwipeMode = 2
         invalidate()
       }
@@ -299,6 +301,8 @@ class AnimatedNotchWeatherView(
   }
 
   fun tickLiveActivity() {
+    sportsOnFlag = sports.isEnabled()
+    cricketOnFlag = cricket.isEnabled()
     if (!activeSwipeModes().contains(activeSwipeMode)) activeSwipeMode = 0
     val peek = activePeek
     if (peek != null && System.currentTimeMillis() > peek.expiresAtMs) {
