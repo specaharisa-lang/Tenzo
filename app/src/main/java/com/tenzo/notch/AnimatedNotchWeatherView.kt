@@ -38,6 +38,8 @@ class AnimatedNotchWeatherView(
   internal val onRequestRefresh: () -> Unit
 ) : View(context) {
 
+  internal var springMediaEngine: SpringDynamicMediaEngine? = null
+
   internal var baseWidthDp = 225
   internal var baseHeightDp = 44
   internal var topMarginDp = 8
@@ -120,6 +122,7 @@ class AnimatedNotchWeatherView(
     onFocusSports = {
       if (sportsOnFlag) {
         activeSwipeMode = 1
+        springMediaEngine?.setPageIndexTarget(activeSwipeModes().indexOf(1).coerceAtLeast(0).toFloat())
         if (isExpanded) {
           activeTab = 4
         }
@@ -135,6 +138,7 @@ class AnimatedNotchWeatherView(
     onFocusCricket = {
       if (cricketOnFlag) {
         activeSwipeMode = 2
+        springMediaEngine?.setPageIndexTarget(activeSwipeModes().indexOf(2).coerceAtLeast(0).toFloat())
         invalidate()
       }
     },
@@ -147,9 +151,7 @@ class AnimatedNotchWeatherView(
     isScreenActive = { screenActive }
   )
 
-  // Paint for the app logo in the media pill. Filtered scaling keeps the logo smooth.
   internal val mediaIconPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-  // Time when the refresh icon was last tapped. The icon turns once from that moment, so the tap is visible.
   internal var refreshSpinStartMs = 0L
 
   internal var lastGoalTestMs = 0L
@@ -278,6 +280,14 @@ class AnimatedNotchWeatherView(
     startAnimator()
   }
 
+  fun attachSpringMediaEngine(engine: SpringDynamicMediaEngine?) {
+    springMediaEngine = engine
+    val modeIdx = activeSwipeModes().indexOf(activeSwipeMode).coerceAtLeast(0).toFloat()
+    engine?.snapPageIndex(modeIdx)
+    engine?.setExpandedTarget(isExpanded)
+    invalidate()
+  }
+
   internal fun periodicBurstFactor(offsetSec: Float = 0f): Float {
     val sec = (SystemClock.elapsedRealtime() / 1000f) + offsetSec
     val cycleSec = 12.5f
@@ -302,6 +312,7 @@ class AnimatedNotchWeatherView(
 
   fun setScreenActive(active: Boolean) {
     screenActive = active
+    springMediaEngine?.onScreenStateChanged(active)
     if (!active) {
       animator?.pause()
     } else {
@@ -334,7 +345,6 @@ class AnimatedNotchWeatherView(
   private var liveIsDay = true
   private var liveGolden = false
 
-  // Keeps day, night and golden hour visuals in step with the clock, without waiting for the next forecast.
   private fun refreshTimeOfDayIfNeeded() {
     val now = System.currentTimeMillis()
     if (now - lastDayCheckMs < 60_000L) return
@@ -360,7 +370,6 @@ class AnimatedNotchWeatherView(
     invalidate()
   }
 
-  // Called by the service as soon as the place name is known, so the new name shows at once.
   fun showResolvedLocation(label: String) {
     snapshot = snapshot.copy(areaAndCity = label)
     statusNote = ""
@@ -383,6 +392,7 @@ class AnimatedNotchWeatherView(
     }
 
     activePeek = peek
+    springMediaEngine?.nudgeInteraction()
     if (!isExpanded) {
       peekAutoExpanded = true
       setExpandedState(true)
@@ -395,6 +405,16 @@ class AnimatedNotchWeatherView(
   fun applyMediaState(state: MediaState, controller: MediaController? = null) {
     mediaState = state
     activeMediaController = controller
+    if (state.active) {
+      springMediaEngine?.updateMediaFromBitmap(
+        title = state.title,
+        artist = state.artist,
+        isPlaying = state.isPlaying,
+        artwork = state.artwork
+      )
+    } else {
+      springMediaEngine?.clearMediaState()
+    }
     invalidate()
   }
 
@@ -579,6 +599,8 @@ class AnimatedNotchWeatherView(
     expandAnimator?.cancel()
     animator?.cancel()
     animator = null
+    springMediaEngine?.shutdown()
+    springMediaEngine = null
     sports.shutdown()
     cricket.shutdown()
     trading.shutdown()
@@ -587,6 +609,7 @@ class AnimatedNotchWeatherView(
   internal fun setExpandedState(expand: Boolean) {
     if (isExpanded == expand) return
     isExpanded = expand
+    springMediaEngine?.setExpandedTarget(expand)
     if (!expand) {
       peekAutoExpanded = false
       extrasOpen = false
@@ -610,7 +633,6 @@ class AnimatedNotchWeatherView(
     setExpandedState(!isExpanded)
   }
 
-  // Swipe steps that are on right now: weather always, football, cricket and trading view only when they are switched on.
   internal fun activeSwipeModes(): IntArray {
     val modes = ArrayList<Int>()
     modes.add(0)
@@ -620,7 +642,6 @@ class AnimatedNotchWeatherView(
     return modes.toIntArray()
   }
 
-  // Names of the other swipe steps, shown in the hint line under the title.
   internal fun swipeHintFor(mode: Int): String {
     return activeSwipeModes()
       .filter { it != mode }
@@ -632,10 +653,28 @@ class AnimatedNotchWeatherView(
     val current = modes.indexOf(activeSwipeMode).let { if (it < 0) 0 else it }
     val next = ((current + step) % modes.size + modes.size) % modes.size
     activeSwipeMode = modes[next]
+    springMediaEngine?.setPageIndexTarget(next.toFloat())
     extrasOpen = false
     requestLayout()
     invalidate()
   }
+
+  // Baaki methods (updateShootingStars, spawnShootingStar, drawShootingStars, renderFrostedBackground,
+  // formatTemp, formatTempWithUnit, getLiveMediaPositionMs, refreshActivePage, isSportsVisible,
+  // isNightModeActive, isGoldenHourVisual, initParticles, initClouds, updatePhysics,
+  // regenerateLightningBolt, onMeasure, dismissActivePeek, onTouchEvent, selectQuickPlace,
+  // removeQuickPlace, launchAppByPackage, drawSoftMoon, onDraw, drawExpandedTranslucentBlurOverlay,
+  // drawSplitIsland, formatConditionShort, drawMilkyWayBand, drawGoldenHourSun, drawSingleLeftSun,
+  // drawTwinklingStars, cloudSprite, drawMovingClouds, drawRainStreaks, drawHailstones,
+  // drawWindRibbons, drawDustSwirls, drawReadableText, drawMultiLineEllipsizedText,
+  // drawCompactIslandContent, drawMiniEqualizer, drawMiniWeatherGlyph, resolveDailyCondition,
+  // classifyHazardCondition, detectRealHazards, hasSnowSignal, snowGuidanceSummary,
+  // aqiCategoryLabel, uvCategoryLabel, rainEventNow, rainHintText, refreshRainPopup,
+  // currentWarningPeeks, refreshWeatherWarnings, drawWarningPeekCard, drawSingleExpandPeekCard,
+  // showsCelestialBackdrop, moonAgeShort, drawExtrasDots, drawExtrasPanel,
+  // openGoogleWeatherSearch, drawFourteenDayTab, scrubRatioAt, formatMediaTime,
+  // drawOutlineAndBatteryGlow, formatConditionTitle, ellipsizeText)
+  // tumhare paste ke mutabiq niche hain:
 
   internal fun isClearNightSky(): Boolean {
     if (!isNightModeActive()) return false
@@ -758,7 +797,6 @@ class AnimatedNotchWeatherView(
     return if (mediaState.durationMs > 0L) estimated.coerceIn(0L, mediaState.durationMs) else estimated
   }
 
-  // Refresh icon on the football, cricket and trading pages: reads the newest data of the page that is shown.
   internal fun refreshActivePage() {
     when (activeSwipeMode) {
       1 -> sports.refreshNow()
@@ -1083,7 +1121,6 @@ class AnimatedNotchWeatherView(
 
           if (refreshBtnRect.contains(tx, ty)) {
             if (activeSwipeMode != 0) {
-              // Football, cricket and trading pages: the refresh icon reads their newest data at once.
               refreshActivePage()
               return true
             }
@@ -1329,6 +1366,7 @@ class AnimatedNotchWeatherView(
       renderFrostedBackground(canvas, w, h, d, (progress * frostMaxAlpha).toInt())
     }
     drawExpandedTranslucentBlurOverlay(canvas, w, h)
+    springMediaEngine?.drawDynamicTint(canvas, islandRect, radiusDp = radius / d)
     drawShootingStars(canvas, d)
 
     if (expandProgress < 0.35f) {
@@ -1879,7 +1917,12 @@ class AnimatedNotchWeatherView(
       val artRect = RectF(padX, centerY - artSize / 2f, padX + artSize, centerY + artSize / 2f)
       drawMediaAppLogo(canvas, artRect, d)
 
-      drawMiniEqualizer(canvas, w - padX - 14f * d, centerY, d, mediaState.isPlaying)
+      val eqRect = RectF(w - padX - 18f * d, centerY - 6f * d, w - padX, centerY + 6f * d)
+      if (springMediaEngine?.snapshot()?.hasActiveMedia == true) {
+        springMediaEngine?.drawMediaEqualizer(canvas, eqRect, barCount = 4)
+      } else {
+        drawMiniEqualizer(canvas, w - padX - 14f * d, centerY, d, mediaState.isPlaying)
+      }
 
       val textLeft = artRect.right + 7f * d
       val textRight = w - padX - 20f * d
