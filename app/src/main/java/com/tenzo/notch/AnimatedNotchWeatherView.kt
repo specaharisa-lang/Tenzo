@@ -756,6 +756,16 @@ class AnimatedNotchWeatherView(
     return if (mediaState.durationMs > 0L) estimated.coerceIn(0L, mediaState.durationMs) else estimated
   }
 
+  // Refresh icon on the football, cricket and trading pages: reads the newest data of the page that is shown.
+  internal fun refreshActivePage() {
+    when (activeSwipeMode) {
+      1 -> sports.refreshNow()
+      2 -> cricket.refreshNow()
+      3 -> trading.refreshNow()
+    }
+    invalidate()
+  }
+
   internal fun isSportsVisible(): Boolean = sports.isEnabled() && (sports.hasFollowedMatch() || sports.isBannerActive())
 
   internal fun isNightModeActive(): Boolean {
@@ -1069,6 +1079,11 @@ class AnimatedNotchWeatherView(
           }
 
           if (refreshBtnRect.contains(tx, ty)) {
+            if (activeSwipeMode != 0) {
+              // Football, cricket and trading pages: the refresh icon reads their newest data at once.
+              refreshActivePage()
+              return true
+            }
             statusNote = "Syncing current location..."
             invalidate()
             rebuildQuickPlacesList()
