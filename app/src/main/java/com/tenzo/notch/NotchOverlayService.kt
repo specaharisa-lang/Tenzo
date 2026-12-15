@@ -175,6 +175,15 @@ data class PeekAlert(
 )
 
 class NotchOverlayService : Service() {
+    companion object {
+        // Read by NotchActionReceiver to decide whether the service is already running.
+        @Volatile
+        var isRunning = false
+
+        // Extra sent by the "Open notch" notification button.
+        const val EXTRA_EXPAND_NOTCH = "expand_notch"
+    }
+
 
     private var windowManager: WindowManager? = null
     private var overlayView: AnimatedNotchWeatherView? = null
@@ -400,10 +409,19 @@ class NotchOverlayService : Service() {
         overlayView?.updateCallState(activeCallState, callStartTimeMs)
     }
 
+    // The system restarts the service after it was stopped, so the notch comes back on its own.
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.getBooleanExtra(EXTRA_EXPAND_NOTCH, false) == true) {
+            overlayView?.expandFromOutside()
+        }
+        return START_STICKY
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        isRunning = true
         try {
             windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
             createForegroundNotification()
@@ -690,7 +708,7 @@ class NotchOverlayService : Service() {
     }
 
     private fun openNotchPendingIntent(): PendingIntent {
-        val intent = Intent("com.tenzo.notch.EXPAND_NOTCH").setPackage(packageName)
+        val intent = Intent(this, NotchActionReceiver::class.java).setAction(NotchActionReceiver.ACTION_OPEN_NOTCH)
         return PendingIntent.getBroadcast(
             this,
             7002,
@@ -717,6 +735,7 @@ class NotchOverlayService : Service() {
                 .setSmallIcon(android.R.drawable.ic_menu_compass)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setOngoing(true)
+                .setContentIntent(openNotchPendingIntent())
                 .addAction(android.R.drawable.ic_menu_view, "Open notch", openNotchPendingIntent())
                 .build()
 
@@ -783,11 +802,11 @@ class NotchOverlayService : Service() {
         val bmp = try {
             val drawable: Drawable = packageManager.getApplicationIcon(pkg)
             if (drawable is BitmapDrawable && drawable.bitmap != null) {
-                Bitmap.createScaledBitmap(drawable.bitmap, 72, 72, true)
+                Bitmap.createScaledBitmap(drawable.bitmap, 192, 192, true)
             } else {
-                val b = Bitmap.createBitmap(72, 72, Bitmap.Config.ARGB_8888)
+                val b = Bitmap.createBitmap(192, 192, Bitmap.Config.ARGB_8888)
                 val c = Canvas(b)
-                drawable.setBounds(0, 0, 72, 72)
+                drawable.setBounds(0, 0, 192, 192)
                 drawable.draw(c)
                 b
             }
@@ -1681,6 +1700,7 @@ class NotchOverlayService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        isRunning = false
         compactNotice?.remove()
         if (isReceiverRegistered) {
             try {
