@@ -25,7 +25,8 @@ data class ForexPairItem(
     val key: String,
     val label: String,
     val yahooSymbol: String,
-    val kind: TradeKind = TradeKind.FX
+    val kind: TradeKind = TradeKind.FX,
+    val fallbackSymbol: String = ""
 )
 
 // One crypto coin the user can choose. id is the CoinGecko id used to read its rate.
@@ -43,6 +44,15 @@ object TradingStore {
     // Rates are read again every 10 minutes.
     const val REFRESH_MS = 600000L
 
+    // Minutes between two automatic rate updates. The user picks 1, 4 or 10 in More options; the default is 10.
+    const val PREF_REFRESH = "trading_refresh_min"
+    const val DEFAULT_REFRESH_MIN = 10
+
+    fun refreshMinutes(prefs: SharedPreferences): Int {
+        val minutes = prefs.getInt(PREF_REFRESH, DEFAULT_REFRESH_MIN)
+        return if (minutes == 1 || minutes == 4 || minutes == 10) minutes else DEFAULT_REFRESH_MIN
+    }
+
     // Currency pairs first, then gold, silver and oil. The forex list has the same 5-pick limit.
     val forexCatalog: List<ForexPairItem> = listOf(
         ForexPairItem("EURUSD", "EUR/USD", "EURUSD=X"),
@@ -59,8 +69,8 @@ object TradingStore {
         ForexPairItem("USDPKR", "USD/PKR", "USDPKR=X"),
         ForexPairItem("USDAED", "USD/AED", "USDAED=X"),
         ForexPairItem("USDSAR", "USD/SAR", "USDSAR=X"),
-        ForexPairItem("XAUUSD", "GOLD", "XAUUSD=X", TradeKind.GOLD),
-        ForexPairItem("XAGUSD", "SILVER", "XAGUSD=X", TradeKind.SILVER),
+        ForexPairItem("XAUUSD", "GOLD", "GC=F", TradeKind.GOLD, "XAUUSD=X"),
+        ForexPairItem("XAGUSD", "SILVER", "SI=F", TradeKind.SILVER, "XAGUSD=X"),
         ForexPairItem("WTI", "WTI OIL", "CL=F", TradeKind.OIL),
         ForexPairItem("BRENT", "BRENT OIL", "BZ=F", TradeKind.OIL)
     )
@@ -141,9 +151,13 @@ class TradingLive(
         override fun run() {
             if (!polling) return
             if (isScreenActive()) fetchAll()
-            mainHandler.postDelayed(this, TradingStore.REFRESH_MS)
+            mainHandler.postDelayed(this, intervalMs())
         }
     }
+
+    // Milliseconds between two automatic rate updates.
+    private fun intervalMs(): Long = TradingStore.refreshMinutes(prefs) * 60000L
+    private var scheduledIntervalMs = 0L
 
     fun isEnabled(): Boolean = prefs.getBoolean(TradingStore.PREF_ENABLED, false)
 
@@ -161,10 +175,18 @@ class TradingLive(
         if (!polling) {
             polling = true
             mainHandler.removeCallbacks(pollRunnable)
-            // Runs now, then again every 10 minutes.
+            // Runs now, then again at the chosen interval.
             mainHandler.post(pollRunnable)
+            scheduledIntervalMs = intervalMs()
         } else if (changed && isScreenActive()) {
             fetchAll()
+        }
+        // A new interval chosen in More options restarts the timer with the new gap.
+        val newInterval = intervalMs()
+        if (polling && newInterval != scheduledIntervalMs) {
+            scheduledIntervalMs = newInterval
+            mainHandler.removeCallbacks(pollRunnable)
+            mainHandler.postDelayed(pollRunnable, newInterval)
         }
         onChange()
     }
@@ -174,6 +196,16 @@ class TradingLive(
         mainHandler.removeCallbacks(pollRunnable)
         quotes.clear()
         lastSignature = ""
+    }
+
+    // Manual refresh from the refresh icon: reads all rows at once and starts the timer again from now.
+    fun refreshNow() {
+        if (!isEnabled()) return
+        polling = true
+        mainHandler.removeCallbacks(pollRunnable)
+        fetchAll()
+        scheduledIntervalMs = intervalMs()
+        mainHandler.postDelayed(pollRunnable, scheduledIntervalMs)
     }
 
     fun shutdown() {
@@ -200,7 +232,7 @@ class TradingLive(
             executor.execute {
                 val fresh = HashMap<String, TradingQuote>()
                 for (item in forexItems) {
-                    val quote = fetchForexQuote(item.yahooSymbol)
+                    val quote = fetchForexQuote(item.yahooSymbol) ?: (if (item.fallbackSymbol.isNotEmpty()) fetchForexQuote(item.fallbackSymbol) else null)
                     if (quote != null) fresh["fx:" + item.key] = quote
                 }
                 if (cryptoIds.isNotEmpty()) {
