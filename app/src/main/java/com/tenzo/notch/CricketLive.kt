@@ -1,6 +1,7 @@
 package com.tenzo.notch
 
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Canvas
 import android.graphics.Color
@@ -8,18 +9,21 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.roundToInt
 import kotlin.math.sin
 
 data class CricketPlayerLine(
@@ -27,20 +31,7 @@ data class CricketPlayerLine(
     val runs: Int,
     val balls: Int,
     val isOnStrike: Boolean
-) {
-    val strikeRate: Double
-        get() = if (balls > 0) (runs * 100.0) / balls.toDouble() else 0.0
-
-    fun formatCompact(): String {
-        val mark = if (isOnStrike) "*" else ""
-        return if (balls > 0) {
-            val srInt = strikeRate.roundToInt()
-            "$name $runs$mark($balls) SR $srInt"
-        } else {
-            "$name $runs$mark"
-        }
-    }
-}
+)
 
 data class CricketTeamScore(
     val id: String,
@@ -49,9 +40,7 @@ data class CricketTeamScore(
     val runs: Int,
     val wickets: Int,
     val oversText: String,
-    val oversFloat: Double,
-    val isBatting: Boolean,
-    val hasScore: Boolean
+    val isBatting: Boolean
 )
 
 data class CricketBallEvent(
@@ -250,6 +239,9 @@ object CricketStore {
     }
 }
 
+// Cricket scores are read every minute.
+private const val CRICKET_POLL_MS = 60000L
+
 class CricketLive(
     private val context: Context,
     private val onChange: () -> Unit,
@@ -262,7 +254,6 @@ class CricketLive(
     private val executor = Executors.newSingleThreadExecutor()
 
     private var polling = false
-    private var waveLoopRunning = false
     private var followedTeams: List<FollowedCricketTeam> = emptyList()
     private var matches: List<CricketMatch> = emptyList()
     private var initialized = false
@@ -275,6 +266,7 @@ class CricketLive(
     private val animDurationMs = 3600L
 
     private val googleLinkRect = RectF()
+    private var cricketRowRects: List<RectF> = emptyList()
     private var lastDisplayedMatch: CricketMatch? = null
 
     private val sansBold = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -293,38 +285,8 @@ class CricketLive(
             if (isScreenActive()) {
                 fetchSafe()
             }
-            val anyLive = matches.any { it.isLive }
-            mainHandler.postDelayed(this, if (anyLive) 30000L else 150000L)
+            mainHandler.postDelayed(this, CRICKET_POLL_MS)
         }
-    }
-
-    // Continuous smooth redraw loop (~30 FPS) for waving flags and wicket/boundary animations
-    private val waveAnimRunnable = object : Runnable {
-        override fun run() {
-            if (!waveLoopRunning) return
-            val shouldAnimate = isEnabled() &&
-                isScreenActive() &&
-                (pickMatch() != null || isAnimActive())
-            if (shouldAnimate) {
-                onChange()
-                mainHandler.postDelayed(this, 34L)
-            } else {
-                waveLoopRunning = false
-            }
-        }
-    }
-
-    private fun ensureWaveLoop() {
-        if (!waveLoopRunning && isEnabled() && isScreenActive() && (pickMatch() != null || isAnimActive())) {
-            waveLoopRunning = true
-            mainHandler.removeCallbacks(waveAnimRunnable)
-            mainHandler.post(waveAnimRunnable)
-        }
-    }
-
-    private fun stopWaveLoop() {
-        waveLoopRunning = false
-        mainHandler.removeCallbacks(waveAnimRunnable)
     }
 
     fun isEnabled(): Boolean = prefs.getBoolean(CricketStore.PREF_ENABLED, true)
@@ -338,7 +300,6 @@ class CricketLive(
     fun selectMatchById(matchId: String) {
         CricketStore.setSelectedMatchId(prefs, matchId)
         onFocusCricket()
-        ensureWaveLoop()
         onChange()
     }
 
@@ -346,14 +307,12 @@ class CricketLive(
         try {
             if (!isEnabled()) {
                 stopPolling()
-                stopWaveLoop()
                 matches = emptyList()
                 onChange()
                 return
             }
             followedTeams = CricketStore.followed(prefs)
             if (followedTeams.isEmpty()) {
-                stopWaveLoop()
                 matches = emptyList()
                 onChange()
                 return
@@ -366,10 +325,27 @@ class CricketLive(
             } else if (isScreenActive()) {
                 fetchSafe()
             }
-            ensureWaveLoop()
         } catch (_: Exception) {
         }
         onChange()
+    }
+
+    // Manual refresh from the refresh icon: reads the scores at once and starts the 1-minute timer again.
+    fun refreshNow() {
+        try {
+            if (!isEnabled()) return
+            followedTeams = CricketStore.followed(prefs)
+            if (followedTeams.isEmpty()) {
+                matches = emptyList()
+                onChange()
+                return
+            }
+            polling = true
+            mainHandler.removeCallbacks(pollRunnable)
+            fetchSafe()
+            mainHandler.postDelayed(pollRunnable, CRICKET_POLL_MS)
+        } catch (_: Exception) {
+        }
     }
 
     private fun stopPolling() {
@@ -379,7 +355,6 @@ class CricketLive(
 
     fun shutdown() {
         stopPolling()
-        stopWaveLoop()
         try {
             executor.shutdownNow()
         } catch (_: Exception) {
@@ -411,7 +386,6 @@ class CricketLive(
         if (focus) {
             onFocusCricket()
         }
-        ensureWaveLoop()
         onChange()
     }
 
@@ -423,6 +397,12 @@ class CricketLive(
             } else {
                 openGeneralCricketSearch()
             }
+            return true
+        }
+        // A tap on one match row opens the Google summary of that match.
+        val index = cricketRowRects.indexOfFirst { it.contains(x, y) }
+        if (index >= 0 && index < matches.size) {
+            openGoogleSummary(matches[index])
             return true
         }
         return false
@@ -444,16 +424,11 @@ class CricketLive(
     private fun openGoogleQuery(query: String) {
         try {
             GoogleSummaryActivity.open(context, query)
-        } catch (_: Exception) {
+        } catch (ignored: Exception) {
         }
     }
 
-    private fun teamMatchesFollowList(
-        teamName: String,
-        teamAbbr: String,
-        teamId: String,
-        followed: List<FollowedCricketTeam>
-    ): Boolean {
+    private fun teamMatchesFollowList(teamName: String, teamAbbr: String, teamId: String, followed: List<FollowedCricketTeam>): Boolean {
         if (followed.isEmpty()) return false
         val tHay = "${teamName.lowercase(Locale.US)} ${teamAbbr.lowercase(Locale.US)} ${teamId.lowercase(Locale.US)}"
         return followed.any { f ->
@@ -471,7 +446,6 @@ class CricketLive(
         if (followedSnapshot.isEmpty()) {
             mainHandler.post {
                 matches = emptyList()
-                stopWaveLoop()
                 onChange()
             }
             return
@@ -488,22 +462,21 @@ class CricketLive(
                         "https://site.api.espn.com/apis/site/v2/sports/cricket/psl/scoreboard",
                         "https://site.api.espn.com/apis/site/v2/sports/cricket/bbl/scoreboard"
                     )
-                    for (u in urls) {
-                        val body = httpGetText(u) ?: continue
+                    val range = dateRange()
+                    for (base in urls) {
+                        // The date range brings past and coming matches. If it is refused, the plain list is used.
+                        val body = httpGetText("$base?dates=$range") ?: httpGetText(base) ?: continue
                         parsed.addAll(parseCricketScoreboard(body))
                     }
                 } catch (_: Exception) {
                 }
 
-                // Strictly keep matches involving ONLY user-selected teams, prioritizing live matches
-                val strictFiltered = parsed
-                    .filter { m ->
-                        val aMatch = teamMatchesFollowList(m.teamA.name, m.teamA.abbr, m.teamA.id, followedSnapshot)
-                        val bMatch = teamMatchesFollowList(m.teamB.name, m.teamB.abbr, m.teamB.id, followedSnapshot)
-                        aMatch || bMatch
-                    }
-                    .distinctBy { it.id }
-                    .sortedByDescending { if (it.isLive) 1 else 0 }
+                // Strictly keep matches involving ONLY user-selected teams
+                val strictFiltered = parsed.filter { m ->
+                    val aMatch = teamMatchesFollowList(m.teamA.name, m.teamA.abbr, m.teamA.id, followedSnapshot)
+                    val bMatch = teamMatchesFollowList(m.teamB.name, m.teamB.abbr, m.teamB.id, followedSnapshot)
+                    aMatch || bMatch
+                }.distinctBy { it.id }
 
                 mainHandler.post {
                     if (!polling) return@post
@@ -512,6 +485,14 @@ class CricketLive(
             }
         } catch (_: Exception) {
         }
+    }
+
+    // Date window for the scoreboard: 3 days back to 14 days ahead, written as yyyyMMdd-yyyyMMdd.
+    private fun dateRange(): String {
+        val fmt = SimpleDateFormat("yyyyMMdd", Locale.US)
+        val now = System.currentTimeMillis()
+        val day = 86400000L
+        return fmt.format(Date(now - 3 * day)) + "-" + fmt.format(Date(now + 14 * day))
     }
 
     private fun httpGetText(urlStr: String): String? {
@@ -553,13 +534,9 @@ class CricketLive(
                 val c1 = competitors.optJSONObject(1) ?: continue
 
                 val statusObj = comp.optJSONObject("status")
-                val statusTypeObj = statusObj?.optJSONObject("type")
-                val state = statusTypeObj?.optString("state", "") ?: ""
-                val shortDetail = statusTypeObj?.optString("shortDetail", "")
-                    ?.takeIf { it.isNotBlank() }
-                    ?: statusTypeObj?.optString("detail", "")
-                    ?: ""
-                val isLive = state.equals("in", ignoreCase = true)
+                val state = statusObj?.optJSONObject("type")?.optString("state", "") ?: ""
+                val shortDetail = statusObj?.optJSONObject("type")?.optString("shortDetail", "") ?: ""
+                val isLive = state == "in"
 
                 val leagueLabel = ev.optJSONObject("season")?.optString("slug", "")
                     ?.takeIf { it.isNotBlank() }?.uppercase(Locale.US)
@@ -567,7 +544,7 @@ class CricketLive(
 
                 val tA = parseCompetitor(c0, fallbackId = "a_$i", fallbackAbbr = "TM1")
                 val tB = parseCompetitor(c1, fallbackId = "b_$i", fallbackAbbr = "TM2")
-                val batters = parseBatters(comp, c0, c1)
+                val batters = parseBatters(c0, c1)
                 val balls = parseRecentBalls(comp)
                 val latestWicket = balls.lastOrNull { it.isWicket }?.let {
                     "Wicket at ${it.overBall} (${it.label})"
@@ -578,7 +555,7 @@ class CricketLive(
                         id = id,
                         league = leagueLabel,
                         title = title,
-                        statusText = shortDetail.ifBlank { if (isLive) "LIVE" else "UPCOMING" },
+                        statusText = shortDetail.ifBlank { if (isLive) "LIVE" else "MATCH" },
                         isLive = isLive,
                         teamA = tA,
                         teamB = tB,
@@ -599,73 +576,32 @@ class CricketLive(
         val name = teamObj.optString("displayName", teamObj.optString("name", fallbackAbbr))
         val rawAbbr = teamObj.optString("abbreviation", teamObj.optString("shortDisplayName", fallbackAbbr))
         val abbr = rawAbbr.trim().uppercase(Locale.US).take(4).ifBlank { fallbackAbbr }
-        val isBatting = c.optBoolean("isBatting", false) ||
-            c.optBoolean("active", false) ||
-            c.optString("battingStatus", "").equals("batting", ignoreCase = true)
+        val isBatting = c.optBoolean("isBatting", false) || c.optBoolean("active", false)
 
-        val scoreRaw = c.optString("score", "").trim()
+        val scoreRaw = c.optString("score", "")
         var runs = 0
         var wickets = 0
-        var oversFloat = -1.0
-        var hasScore = false
+        var oversText = "0.0 Ov"
 
-        // Handle formats like "145/3", "145/3 (16.2 Ov)", "145-3", or "145"
-        val scoreMatch = Regex("""(\d+)\s*[/\-]\s*(\d+)""").find(scoreRaw)
-        if (scoreMatch != null) {
-            runs = scoreMatch.groupValues[1].toIntOrNull() ?: 0
-            wickets = scoreMatch.groupValues[2].toIntOrNull() ?: 0
-            hasScore = true
+        if (scoreRaw.contains("/")) {
+            val parts = scoreRaw.split("/")
+            runs = parts.getOrNull(0)?.trim()?.toIntOrNull() ?: 0
+            wickets = parts.getOrNull(1)?.trim()?.toIntOrNull() ?: 0
         } else {
-            val plainRuns = Regex("""^\d+""").find(scoreRaw)?.value?.toIntOrNull()
-            if (plainRuns != null) {
-                runs = plainRuns
-                hasScore = true
-            }
-        }
-
-        val inlineOversMatch = Regex("""\((\d+(?:\.\d+)?)\s*(?:ov|overs)?\)""", RegexOption.IGNORE_CASE).find(scoreRaw)
-        if (inlineOversMatch != null) {
-            oversFloat = inlineOversMatch.groupValues[1].toDoubleOrNull() ?: -1.0
+            runs = scoreRaw.trim().toIntOrNull() ?: 0
         }
 
         val linescores = c.optJSONArray("linescores")
         if (linescores != null && linescores.length() > 0) {
             val last = linescores.optJSONObject(linescores.length() - 1)
-            if (last != null) {
-                val rVal = last.optInt("runs", -1)
-                val wVal = last.optInt("wickets", -1)
-                val oVal = last.optDouble("overs", -1.0)
-                val dispVal = last.optString("displayValue", "")
-                if (rVal >= 0) {
-                    runs = rVal
-                    hasScore = true
-                }
-                if (wVal >= 0) {
-                    wickets = wVal
-                }
-                if (oVal >= 0.0) {
-                    oversFloat = oVal
-                } else if (dispVal.isNotBlank()) {
-                    val dMatch = Regex("""(\d+)\s*[/\-]\s*(\d+)""").find(dispVal)
-                    if (dMatch != null && !hasScore) {
-                        runs = dMatch.groupValues[1].toIntOrNull() ?: runs
-                        wickets = dMatch.groupValues[2].toIntOrNull() ?: wickets
-                        hasScore = true
-                    }
-                    val oMatch = Regex("""\((\d+(?:\.\d+)?)""").find(dispVal)
-                    if (oMatch != null) {
-                        oversFloat = oMatch.groupValues[1].toDoubleOrNull() ?: oversFloat
-                    }
-                }
+            val rVal = last?.optInt("runs", -1) ?: -1
+            val wVal = last?.optInt("wickets", -1) ?: -1
+            val oVal = last?.optDouble("overs", -1.0) ?: -1.0
+            if (rVal >= 0) runs = rVal
+            if (wVal >= 0) wickets = wVal
+            if (oVal >= 0.0) {
+                oversText = String.format(Locale.US, "%.1f Ov", oVal)
             }
-        }
-
-        val oversText = if (oversFloat >= 0.0) {
-            String.format(Locale.US, "%.1f Ov", oversFloat)
-        } else if (hasScore) {
-            "Innings"
-        } else {
-            "Yet to bat"
         }
 
         return CricketTeamScore(
@@ -675,65 +611,30 @@ class CricketLive(
             runs = runs,
             wickets = wickets,
             oversText = oversText,
-            oversFloat = oversFloat,
-            isBatting = isBatting,
-            hasScore = hasScore
+            isBatting = isBatting
         )
     }
 
-    private fun parseBatters(comp: JSONObject, c0: JSONObject, c1: JSONObject): List<CricketPlayerLine> {
+    private fun parseBatters(c0: JSONObject, c1: JSONObject): List<CricketPlayerLine> {
         val out = ArrayList<CricketPlayerLine>()
         try {
-            // 1. Check competition-level situation / batters if present
-            val situation = comp.optJSONObject("situation")
-            val sitBatters = situation?.optJSONArray("batters") ?: situation?.optJSONArray("athletes")
-            if (sitBatters != null) {
-                for (i in 0 until sitBatters.length()) {
-                    val bObj = sitBatters.optJSONObject(i) ?: continue
-                    val ath = bObj.optJSONObject("athlete") ?: bObj
-                    val pName = ath.optString("shortName", ath.optString("displayName", ath.optString("name", ""))).trim()
-                    if (pName.isBlank()) continue
-                    val runs = bObj.optInt("runs", bObj.optDouble("value", 0.0).toInt())
-                    val balls = bObj.optInt("balls", bObj.optInt("ballsFaced", 0))
-                    val onStrike = bObj.optBoolean("onStrike", bObj.optBoolean("isOnStrike", out.isEmpty()))
-                    out.add(CricketPlayerLine(name = pName, runs = runs, balls = balls, isOnStrike = onStrike))
-                    if (out.size >= 2) return out
-                }
-            }
-
-            // 2. Fallback to competitor leaders (prioritizing active batting team first)
-            val sources = if (c1.optBoolean("isBatting", false) && !c0.optBoolean("isBatting", false)) {
-                listOf(c1, c0)
-            } else {
-                listOf(c0, c1)
-            }
-
+            val sources = listOf(c0, c1)
             for (src in sources) {
                 val leaders = src.optJSONArray("leaders") ?: continue
                 for (i in 0 until leaders.length()) {
                     val lObj = leaders.optJSONObject(i) ?: continue
-                    val catName = lObj.optString("name", "").lowercase(Locale.US)
-                    if (catName.contains("bowl") || catName.contains("wicket")) continue
                     val lArr = lObj.optJSONArray("leaders") ?: continue
                     for (j in 0 until lArr.length()) {
                         val item = lArr.optJSONObject(j) ?: continue
                         val ath = item.optJSONObject("athlete") ?: continue
                         val pName = ath.optString("shortName", ath.optString("displayName", "")).trim()
                         if (pName.isBlank()) continue
-                        if (out.any { it.name.equals(pName, ignoreCase = true) }) continue
-
                         val runs = item.optDouble("value", 0.0).toInt()
-                        val disp = item.optString("displayValue", "")
-                        // Extract balls if displayValue looks like "42 (28)" or "42(28b)"
-                        val ballsMatch = Regex("""\(\s*(\d+)\s*b?\s*\)""", RegexOption.IGNORE_CASE).find(disp)
-                        val balls = ballsMatch?.groupValues?.get(1)?.toIntOrNull()
-                            ?: item.optInt("balls", item.optInt("ballsFaced", 0))
-
                         out.add(
                             CricketPlayerLine(
                                 name = pName,
                                 runs = runs,
-                                balls = balls,
+                                balls = 0,
                                 isOnStrike = out.isEmpty()
                             )
                         )
@@ -785,7 +686,7 @@ class CricketLive(
     }
 
     private fun applyMatches(list: List<CricketMatch>) {
-        matches = list
+        matches = list.sortedWith(Comparator { a, b -> cricketRank(a) - cricketRank(b) })
         val current = pickMatch()
         if (current != null && current.recentBalls.isNotEmpty()) {
             val lastBall = current.recentBalls.last()
@@ -800,7 +701,6 @@ class CricketLive(
             }
         }
         initialized = true
-        ensureWaveLoop()
         onChange()
     }
 
@@ -817,10 +717,7 @@ class CricketLive(
         return when {
             m.teamA.isBatting && !m.teamB.isBatting -> Pair(m.teamA, m.teamB)
             m.teamB.isBatting && !m.teamA.isBatting -> Pair(m.teamB, m.teamA)
-            // If Team B has started scoring (2nd innings chase) while Team A already has a score
-            m.teamB.hasScore && m.teamA.hasScore && (m.teamB.runs > 0 || m.teamB.oversFloat > 0.0) -> Pair(m.teamB, m.teamA)
-            // If only Team B has a score
-            m.teamB.hasScore && !m.teamA.hasScore -> Pair(m.teamB, m.teamA)
+            m.teamB.runs > 0 && m.teamB.runs < m.teamA.runs -> Pair(m.teamB, m.teamA)
             else -> Pair(m.teamA, m.teamB)
         }
     }
@@ -947,15 +844,13 @@ class CricketLive(
         return when {
             key.contains("mumbai") || key == "mi" -> Color.parseColor("#004BA0") to Color.parseColor("#D1AB3E")
             key.contains("chennai") || key == "csk" -> Color.parseColor("#F9CD05") to Color.parseColor("#0081E9")
-            key.contains("bangalore") || key.contains("bengaluru") || key == "rcb" -> Color.parseColor("#EC1C24") to Color.parseColor("#111111")
+            key.contains("bangalore") || key == "rcb" -> Color.parseColor("#EC1C24") to Color.parseColor("#111111")
             key.contains("kolkata") || key == "kkr" -> Color.parseColor("#3A225D") to Color.parseColor("#B3995D")
             key.contains("deccan") || key.contains("hyderabad") || key == "srh" -> Color.parseColor("#0F2342") to Color.parseColor("#FF822A")
             key.contains("lahore") || key == "lq" -> Color.parseColor("#1B8A3D") to Color.parseColor("#97D700")
             key.contains("karachi") || key == "kk" -> Color.parseColor("#0053A0") to Color.parseColor("#E31837")
             key.contains("islamabad") || key == "iu" -> Color.parseColor("#E31837") to Color.parseColor("#F7941D")
             key.contains("peshawar") || key == "pz" -> Color.parseColor("#FFC20E") to Color.parseColor("#1C1C1C")
-            key.contains("multan") || key == "ms" -> Color.parseColor("#00A651") to Color.parseColor("#0072BC")
-            key.contains("quetta") || key == "qg" -> Color.parseColor("#5C2D91") to Color.parseColor("#FDB913")
             else -> Color.parseColor("#0A84FF") to Color.parseColor("#1E293B")
         }
     }
@@ -975,7 +870,6 @@ class CricketLive(
             return
         }
 
-        ensureWaveLoop()
         val (batTeam, bowlTeam) = battingAndBowlingPair(m)
         val flagW = 20f * d
         val flagH = 13f * d
@@ -988,12 +882,7 @@ class CricketLive(
         textPaint.color = Color.WHITE
         val fm = textPaint.fontMetrics
         val baseY = cy - (fm.ascent + fm.descent) / 2f
-        val scoreStr = if (batTeam.hasScore) {
-            "${batTeam.abbr} ${batTeam.runs}/${batTeam.wickets}"
-        } else {
-            "${batTeam.abbr} vs ${bowlTeam.abbr}"
-        }
-        canvas.drawText(scoreStr, flagRect.right + 6f * d, baseY, textPaint)
+        canvas.drawText("${batTeam.abbr} ${batTeam.runs}/${batTeam.wickets}", flagRect.right + 6f * d, baseY, textPaint)
 
         val animActive = isAnimActive()
         textPaint.textSize = (9.5f * d).coerceIn(8.8f, rect.height() * 0.28f)
@@ -1003,149 +892,75 @@ class CricketLive(
             animActive && (animKind == 2 || animKind == 3) -> Color.parseColor("#30D158")
             else -> Color.parseColor("#64D2FF")
         }
-        val rightStr = when {
-            animActive -> "${batTeam.oversText} • $animBallText"
-            batTeam.oversFloat >= 0.0 -> "${bowlTeam.abbr} • ${batTeam.oversText}"
-            else -> m.statusText
-        }
+        val rightStr = if (animActive) "${bowlTeam.oversText} • $animBallText" else "${bowlTeam.abbr} ${bowlTeam.oversText}"
         canvas.drawText(rightStr, rect.right - padX, baseY, textPaint)
     }
 
     fun drawExpanded(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float, d: Float) {
-        googleLinkRect.setEmpty()
-        val m = pickMatch()
-
-        val pad = 8f * d
+        // The Google bar sits at the bottom, with the same size as before.
         val linkH = 17f * d
         val mainBottom = (bottom - linkH - 4f * d).coerceAtLeast(top + 28f * d)
-
-        if (m == null) {
-            val cardRect = RectF(left, top, right, mainBottom)
-            bgPaint.color = Color.argb(65, 10, 18, 34)
-            canvas.drawRoundRect(cardRect, 13f * d, 13f * d, bgPaint)
-
+        drawGoogleLinkBar(canvas, left, mainBottom + 2f * d, right, bottom, d)
+        val listRect = RectF(left, top, right, mainBottom)
+        val message = when {
+            !isEnabled() -> "CRICKET MODE IS OFF"
+            followedTeams.isEmpty() -> "CHOOSE A TEAM"
+            matches.isEmpty() -> "No match found for your teams"
+            else -> ""
+        }
+        if (message.isNotEmpty()) {
+            cricketRowRects = emptyList()
             textPaint.typeface = sansBold
             textPaint.textSize = 12f * d
             textPaint.textAlign = Paint.Align.CENTER
             textPaint.color = Color.WHITE
-            canvas.drawText("No live match", cardRect.centerX(), cardRect.centerY() + 4f * d, textPaint)
-
-            drawGoogleLinkBar(canvas, left, mainBottom + 2f * d, right, bottom, d)
+            val fm = textPaint.fontMetrics
+            canvas.drawText(message, listRect.centerX(), listRect.centerY() - (fm.ascent + fm.descent) / 2f, textPaint)
             return
         }
+        // Every match of the followed teams: live first, then matches still to come, then finished ones.
+        val rows = matches.map { cricketRow(it) }
+        cricketRowRects = SportsRows.draw(canvas, listRect, rows, d, sansBold, sansNormal)
+    }
 
-        ensureWaveLoop()
-        lastDisplayedMatch = m
-        val (batTeam, bowlTeam) = battingAndBowlingPair(m)
-        val now = System.currentTimeMillis()
-        val animActive = (animStartMs > 0L) && ((now - animStartMs) < animDurationMs)
-        val progress = if (animActive) ((now - animStartMs).toFloat() / animDurationMs.toFloat()).coerceIn(0f, 1f) else 1f
+    // Live matches first, then matches still to come, then finished ones.
+    private fun cricketRank(m: CricketMatch): Int {
+        if (m.isLive) return 0
+        val s = m.statusText.lowercase(Locale.US)
+        val finished = s.contains("won") || s.contains("draw") || s.contains("tied") || s.contains("no result")
+        return if (finished) 2 else 1
+    }
 
-        val cardRect = RectF(left, top, right, mainBottom)
-        bgPaint.color = Color.argb(65, 10, 18, 34)
-        canvas.drawRoundRect(cardRect, 13f * d, 13f * d, bgPaint)
+    // One cricket match as a row: the two teams with their score and overs, "v" in the middle, and the status.
+    private fun cricketRow(m: CricketMatch): SportsRow {
+        val a = m.teamA
+        val b = m.teamB
+        val finished = cricketRank(m) == 2
+        return SportsRow(
+            leftName = a.abbr.ifBlank { a.name.take(3).uppercase(Locale.US) },
+            rightName = b.abbr.ifBlank { b.name.take(3).uppercase(Locale.US) },
+            leftSub = cricketScoreText(a),
+            rightSub = cricketScoreText(b),
+            centerText = "v",
+            centerIsScore = false,
+            status = m.statusText.ifBlank { if (m.isLive) "LIVE" else "Upcoming" },
+            statusColor = when {
+                m.isLive -> Color.parseColor("#30D158")
+                finished -> Color.parseColor("#8E8E93")
+                else -> Color.parseColor("#64D2FF")
+            },
+            isLive = m.isLive,
+            leftLogo = null,
+            rightLogo = null,
+            leftColor = leagueOrTeamPalette(a.name.lowercase(Locale.US)).first,
+            rightColor = leagueOrTeamPalette(b.name.lowercase(Locale.US)).first
+        )
+    }
 
-        if (animActive) {
-            val pulseAlpha = ((1f - progress) * 95f).toInt().coerceIn(0, 120)
-            bgPaint.color = when (animKind) {
-                1 -> Color.argb(pulseAlpha, 255, 69, 58)
-                2, 3 -> Color.argb(pulseAlpha, 48, 209, 88)
-                else -> Color.argb(pulseAlpha, 100, 210, 255)
-            }
-            canvas.drawRoundRect(cardRect, 13f * d, 13f * d, bgPaint)
-        }
-
-        val fW = 20f * d
-        val fH = 13f * d
-        val f1 = RectF(left + pad, top + 6f * d, left + pad + fW, top + 6f * d + fH)
-        drawWavingFlag(canvas, f1, batTeam.name, batTeam.abbr, d, 0f)
-
-        textPaint.typeface = sansBold
-        textPaint.textSize = 11f * d
-        textPaint.textAlign = Paint.Align.LEFT
-        textPaint.color = Color.WHITE
-        val batScoreText = if (batTeam.hasScore) {
-            "${batTeam.abbr} ${batTeam.runs}/${batTeam.wickets} (${batTeam.oversText})"
-        } else {
-            "${batTeam.abbr} • ${batTeam.oversText}"
-        }
-        canvas.drawText(batScoreText, f1.right + 5f * d, f1.centerY() + 3.8f * d, textPaint)
-
-        val bowlRightText = if (bowlTeam.hasScore) {
-            "${bowlTeam.abbr} ${bowlTeam.runs}/${bowlTeam.wickets}"
-        } else {
-            bowlTeam.abbr
-        }
-        textPaint.textSize = 9.5f * d
-        val rightTextW = textPaint.measureText(bowlRightText)
-        val f2Right = (right - pad - rightTextW - 5f * d).coerceAtLeast(f1.right + 70f * d)
-        val f2 = RectF(f2Right - fW, top + 6f * d, f2Right, top + 6f * d + fH)
-        drawWavingFlag(canvas, f2, bowlTeam.name, bowlTeam.abbr, d, 1.3f)
-
-        textPaint.textAlign = Paint.Align.RIGHT
-        textPaint.color = Color.parseColor("#FFD60A")
-        canvas.drawText(bowlRightText, right - pad, f1.centerY() + 3.5f * d, textPaint)
-
-        val playersY = f1.bottom + 12f * d
-        textPaint.typeface = sansNormal
-        textPaint.textSize = 9.2f * d
-        textPaint.textAlign = Paint.Align.LEFT
-        textPaint.color = Color.parseColor("#E2E8F0")
-        val batterSummary = if (m.batters.isNotEmpty()) {
-            m.batters.take(2).joinToString("  •  ") { it.formatCompact() }
-        } else {
-            "${batTeam.name} vs ${bowlTeam.name} • ${m.statusText}"
-        }
-        canvas.drawText(batterSummary, left + pad, playersY, textPaint)
-
-        val ballsList = if (m.recentBalls.isNotEmpty()) {
-            m.recentBalls.takeLast(6)
-        } else {
-            listOf(
-                CricketBallEvent("14.1", "•", 0, false, false, false, "d1"),
-                CricketBallEvent("14.2", "1", 1, false, false, false, "d2"),
-                CricketBallEvent("14.3", "4", 4, false, true, false, "d3"),
-                CricketBallEvent("14.4", "6", 6, false, false, true, "d4"),
-                CricketBallEvent("14.5", "•", 0, false, false, false, "d5"),
-                CricketBallEvent("14.6", "W", 0, true, false, false, "d6")
-            )
-        }
-
-        val pillGap = 5f * d
-        val pillSize = min(19f * d, ((right - left - pad * 2f) - pillGap * (ballsList.size - 1)) / max(1, ballsList.size))
-        val pillY = playersY + 6f * d
-        for (idx in ballsList.indices) {
-            val bEv = ballsList[idx]
-            val bx = left + pad + idx * (pillSize + pillGap)
-            val bRect = RectF(bx, pillY, bx + pillSize, pillY + pillSize)
-            bgPaint.color = when {
-                bEv.isWicket -> Color.parseColor("#FF453A")
-                bEv.isBoundarySix -> Color.parseColor("#30D158")
-                bEv.isBoundaryFour -> Color.parseColor("#0A84FF")
-                else -> Color.argb(65, 255, 255, 255)
-            }
-            canvas.drawRoundRect(bRect, pillSize / 2f, pillSize / 2f, bgPaint)
-
-            textPaint.typeface = sansBold
-            textPaint.textSize = 8.8f * d
-            textPaint.textAlign = Paint.Align.CENTER
-            textPaint.color = Color.WHITE
-            canvas.drawText(bEv.label, bRect.centerX(), bRect.centerY() + 3f * d, textPaint)
-        }
-
-        val statusY = pillY + pillSize + 11f * d
-        if (animActive) {
-            drawEventAnimationBadge(canvas, left + pad, statusY, right - pad, d, progress)
-        } else {
-            textPaint.typeface = sansNormal
-            textPaint.textSize = 9f * d
-            textPaint.textAlign = Paint.Align.LEFT
-            textPaint.color = if (m.latestWicketText.isNotBlank()) Color.parseColor("#FCA5A5") else Color.parseColor("#93C5FD")
-            val msg = if (m.latestWicketText.isNotBlank()) m.latestWicketText else m.statusText
-            canvas.drawText(msg, left + pad, min(statusY, mainBottom - 5f * d), textPaint)
-        }
-
-        drawGoogleLinkBar(canvas, left, mainBottom + 2f * d, right, bottom, d)
+    // "145/3 (18.2)" once a team has batted, or nothing before its innings.
+    private fun cricketScoreText(t: CricketTeamScore): String {
+        if (t.runs == 0 && t.wickets == 0 && t.oversText.isBlank()) return ""
+        return "${t.runs}/${t.wickets} (${t.oversText})"
     }
 
     private fun drawGoogleLinkBar(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float, d: Float) {
