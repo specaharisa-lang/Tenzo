@@ -573,9 +573,9 @@ internal fun AnimatedNotchWeatherView.drawRealisticMoon(canvas: Canvas, cx: Floa
     cy - radius * 0.25f,
     radius * 1.85f,
     intArrayOf(
-      Color.rgb(254, 255, 255),
-      Color.rgb(218, 226, 240),
-      Color.rgb(156, 165, 182)
+      Color.rgb(255, 255, 255),
+      Color.rgb(252, 253, 255),
+      Color.rgb(236, 241, 250)
     ),
     floatArrayOf(0f, 0.58f, 1f),
     Shader.TileMode.CLAMP
@@ -599,8 +599,8 @@ internal fun AnimatedNotchWeatherView.drawRealisticMoon(canvas: Canvas, cx: Floa
       my,
       mr,
       intArrayOf(
-        Color.argb(90, 118, 124, 136),
-        Color.argb(40, 132, 138, 150),
+        Color.argb(52, 118, 124, 136),
+        Color.argb(22, 132, 138, 150),
         Color.TRANSPARENT
       ),
       floatArrayOf(0f, 0.62f, 1f),
@@ -633,9 +633,9 @@ internal fun AnimatedNotchWeatherView.drawRealisticMoon(canvas: Canvas, cx: Floa
       ky - kr * 0.18f,
       kr,
       intArrayOf(
-        Color.argb(115, 92, 98, 110),
-        Color.argb(80, 126, 132, 144),
-        Color.argb(40, 170, 176, 188)
+        Color.argb(70, 92, 98, 110),
+        Color.argb(50, 126, 132, 144),
+        Color.argb(22, 170, 176, 188)
       ),
       floatArrayOf(0f, 0.68f, 1f),
       Shader.TileMode.CLAMP
@@ -655,9 +655,9 @@ internal fun AnimatedNotchWeatherView.drawRealisticMoon(canvas: Canvas, cx: Floa
     cy,
     radius * 1.15f,
     intArrayOf(
-      Color.argb(160, 20, 28, 48),
-      Color.argb(130, 34, 46, 70),
-      Color.argb(0, 34, 46, 70)
+      Color.argb(128, 16, 26, 46),
+      Color.argb(100, 30, 42, 66),
+      Color.argb(0, 30, 42, 66)
     ),
     floatArrayOf(0f, 0.88f, 1f),
     Shader.TileMode.CLAMP
@@ -667,7 +667,7 @@ internal fun AnimatedNotchWeatherView.drawRealisticMoon(canvas: Canvas, cx: Floa
 
   val brightSideX = if (isWaxing) cx + radius * 0.42f else cx - radius * 0.42f
   val brightSideY = cy - radius * 0.20f
-  val shineAlpha = (32f + 50f * slowWave).toInt().coerceIn(0, 255)
+  val shineAlpha = (48f + 60f * slowWave).toInt().coerceIn(0, 255)
   particlePaint.shader = RadialGradient(
     brightSideX,
     brightSideY,
