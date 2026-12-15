@@ -307,6 +307,45 @@ class AnimatedNotchWeatherView(
       invalidate()
     }
     refreshWeatherWarnings()
+    refreshTimeOfDayIfNeeded()
+  }
+
+  private var lastDayCheckMs = 0L
+  private var liveIsDay = true
+  private var liveGolden = false
+
+  // Keeps day, night and golden hour visuals in step with the clock, without waiting for the next forecast.
+  private fun refreshTimeOfDayIfNeeded() {
+    val now = System.currentTimeMillis()
+    if (now - lastDayCheckMs < 60_000L) return
+    lastDayCheckMs = now
+    val sr = snapshot.sunriseTodMs
+    val ss = snapshot.sunsetTodMs
+    if (sr < 0L || ss < 0L || ss <= sr) return
+    val cal = java.util.Calendar.getInstance()
+    val tod = cal.get(java.util.Calendar.HOUR_OF_DAY) * 3_600_000L + cal.get(java.util.Calendar.MINUTE) * 60_000L
+    val isDayNow = tod in sr..ss
+    val goldenNow = (tod in sr..(sr + 45 * 60_000L)) || (tod in (ss - 45 * 60_000L)..ss)
+    if (isDayNow == liveIsDay && goldenNow == liveGolden) return
+    liveIsDay = isDayNow
+    liveGolden = goldenNow
+    snapshot = snapshot.copy(isDay = isDayNow, isGoldenHour = goldenNow)
+    if (forcedWeather.isEmpty()) {
+      val baseCondition = when (snapshot.condition) {
+        "sunny", "night_clear", "stargazing" -> if (isDayNow) "sunny" else "night_clear"
+        else -> snapshot.condition
+      }
+      weatherCondition = resolveAutoWeatherCondition(snapshot.copy(condition = baseCondition))
+    }
+    invalidate()
+  }
+
+  // Called by the service as soon as the place name is known, so the new name shows at once.
+  fun showResolvedLocation(label: String) {
+    snapshot = snapshot.copy(areaAndCity = label)
+    statusNote = ""
+    rebuildQuickPlacesList()
+    invalidate()
   }
 
   fun showPeekAlertOnce(peek: PeekAlert) {
@@ -371,6 +410,7 @@ class AnimatedNotchWeatherView(
 
   fun applyWeatherSnapshot(newSnap: WeatherSnapshot) {
     snapshot = newSnap
+    lastDayCheckMs = 0L
     statusNote = if (newSnap.isFromOfflineCache) "Offline Cache" else ""
     if (forcedWeather.isEmpty()) {
       weatherCondition = resolveAutoWeatherCondition(newSnap)
@@ -1084,7 +1124,9 @@ class AnimatedNotchWeatherView(
         .remove("quick_loc_lat")
         .remove("quick_loc_lon")
         .putBoolean("use_custom_city", false)
+        .putBoolean("gps_force_fresh", true)
         .apply()
+      WeatherStore.setActiveId(prefs, "")
     } else {
       WeatherStore.addOrSelectFromNotchPlace(prefs, item.label, item.lat, item.lon)
     }
