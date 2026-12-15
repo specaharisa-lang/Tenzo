@@ -1184,7 +1184,7 @@ class NotchOverlayService : Service() {
                 val activeOverrideLon = if (prefs.contains("quick_loc_lon")) prefs.getFloat("quick_loc_lon", 0f).toDouble() else null
                 val activeOverrideName = prefs.getString("quick_loc_name", null)
 
-                val useCustomCity = prefs.getBoolean("use_custom_city", false)
+                val useCustomCity = false  // searched-city forecast mode is removed
                 val customName = prefs.getString("custom_city_name", "") ?: ""
                 val customLat = prefs.getString("custom_city_lat", "")?.toDoubleOrNull()
                 val customLon = prefs.getString("custom_city_lon", "")?.toDoubleOrNull()
