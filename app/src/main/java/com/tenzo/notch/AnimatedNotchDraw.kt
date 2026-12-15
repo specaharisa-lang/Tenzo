@@ -1441,14 +1441,7 @@ internal fun AnimatedNotchWeatherView.drawCompactExpandedMediaStrip(
   prevBtnRect.set(playPauseBtnRect.left - btnSize - 4f * d, cy - btnSize / 2f, playPauseBtnRect.left - 4f * d, cy + btnSize / 2f)
   openAppBtnRect.set(left + 6f * d, cy - btnSize / 2f, left + 6f * d + btnSize, cy + btnSize / 2f)
 
-  val thumb = mediaState.artwork ?: mediaState.appIcon
-  if (thumb != null) {
-    val clip = Path().apply { addRoundRect(openAppBtnRect, 6f * d, 6f * d, Path.Direction.CW) }
-    canvas.save()
-    canvas.clipPath(clip)
-    canvas.drawBitmap(thumb, null, openAppBtnRect, null)
-    canvas.restore()
-  }
+  drawMediaAppLogo(canvas, openAppBtnRect, d)
 
   primaryTextPaint.textSize = 10.5f * d
   primaryTextPaint.textAlign = Paint.Align.LEFT
@@ -1734,4 +1727,53 @@ internal fun AnimatedNotchWeatherView.drawMistOrFogLayer(
     canvas.drawCircle(px, py, r, particlePaint)
   }
   particlePaint.shader = null
+}
+
+// Brand colours of common music and video apps. Used for the logo box when the app icon cannot be read.
+private val mediaBrandColors = mapOf(
+  "com.spotify.music" to "#1DB954",
+  "com.google.android.apps.youtube.music" to "#FF0000",
+  "com.google.android.youtube" to "#FF0000",
+  "com.apple.android.music" to "#FA243C",
+  "com.soundcloud.android" to "#FF5500",
+  "com.adobe.reader" to "#E60000",
+  "com.amazon.mp3" to "#00A8E1",
+  "deezer.android.app" to "#A238FF"
+)
+
+// Draws the logo of the app that is playing media in a rounded box. The logo is the app's own icon.
+// If the icon cannot be read, the box gets the app's brand colour (or a colour made from its package name)
+// with the first letter of the app's name.
+internal fun AnimatedNotchWeatherView.drawMediaAppLogo(canvas: Canvas, rect: RectF, d: Float) {
+  val radius = 6f * d
+  val logo = mediaState.appIcon
+  if (logo != null) {
+    val clip = Path().apply { addRoundRect(rect, radius, radius, Path.Direction.CW) }
+    canvas.save()
+    canvas.clipPath(clip)
+    canvas.drawBitmap(logo, null, rect, mediaIconPaint)
+    canvas.restore()
+    return
+  }
+  val pkg = mediaState.packageName
+  val brand = mediaBrandColors[pkg]
+  badgePaint.color = if (brand != null) {
+    Color.parseColor(brand)
+  } else {
+    Color.HSVToColor(floatArrayOf((kotlin.math.abs(pkg.hashCode()) % 360).toFloat(), 0.55f, 0.72f))
+  }
+  canvas.drawRoundRect(rect, radius, radius, badgePaint)
+
+  val letter = mediaState.appLabel.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "\u266B"
+  val savedSize = primaryTextPaint.textSize
+  val savedAlign = primaryTextPaint.textAlign
+  val savedColor = primaryTextPaint.color
+  primaryTextPaint.textSize = rect.height() * 0.46f
+  primaryTextPaint.textAlign = Paint.Align.CENTER
+  primaryTextPaint.color = Color.WHITE
+  val fm = primaryTextPaint.fontMetrics
+  canvas.drawText(letter, rect.centerX(), rect.centerY() - (fm.ascent + fm.descent) / 2f, primaryTextPaint)
+  primaryTextPaint.textSize = savedSize
+  primaryTextPaint.textAlign = savedAlign
+  primaryTextPaint.color = savedColor
 }
