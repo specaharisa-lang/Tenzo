@@ -180,7 +180,7 @@ class SportsLive(
         if (isEnabled()) {
             val list = SportsStore.followed(prefs)
             followedIds = HashSet(list.map { it.id })
-            pollLeagues = list.flatMap { it.leagues }.distinct()
+            pollLeagues = withDomesticCups(list.flatMap { it.leagues }).distinct()
             if (pollLeagues.isEmpty()) {
                 stopPolling()
                 matches = emptyList()
@@ -200,11 +200,31 @@ class SportsLive(
         if (!isEnabled()) return
         val list = SportsStore.followed(prefs)
         followedIds = HashSet(list.map { it.id })
-        pollLeagues = list.flatMap { it.leagues }.distinct()
+        pollLeagues = withDomesticCups(list.flatMap { it.leagues }).distinct()
         polling = true
         mainHandler.removeCallbacks(pollRunnable)
         fetchAll()
         mainHandler.postDelayed(pollRunnable, FOOTBALL_POLL_MS)
+    }
+
+    // Domestic cups and the Europa Conference League are read next to the leagues of the followed clubs,
+    // so their cup matches (for example Copa del Rey) show on the notch too.
+    private fun withDomesticCups(leagues: List<String>): List<String> {
+        val extra = ArrayList<String>()
+        for (league in leagues) {
+            when (league) {
+                "esp.1" -> extra.add("esp.copa_del_rey")
+                "eng.1" -> {
+                    extra.add("eng.fa")
+                    extra.add("eng.league_cup")
+                }
+                "ita.1" -> extra.add("ita.coppa_italia")
+                "ger.1" -> extra.add("ger.dfb_pokal")
+                "fra.1" -> extra.add("fra.coupe_de_france")
+                "uefa.champions", "uefa.europa" -> extra.add("uefa.europa.conf")
+            }
+        }
+        return leagues + extra
     }
 
     private fun stopPolling() {
@@ -263,7 +283,9 @@ class SportsLive(
                 for (league in leagueList) {
                     val base = "https://site.api.espn.com/apis/site/v2/sports/soccer/$league/scoreboard"
                     // The date range brings past and coming matches. If it is refused, the plain list is used.
-                    val body = httpText("$base?dates=$range") ?: httpText(base) ?: continue
+                    // A time stamp in the address stops any cached copy from being used, so the newest score comes back.
+                    val stamp = System.currentTimeMillis()
+                    val body = httpText("$base?dates=$range&t=$stamp") ?: httpText("$base?t=$stamp") ?: continue
                     anyOk = true
                     try {
                         for (m in parseLeague(body)) {
