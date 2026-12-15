@@ -274,7 +274,12 @@ internal fun AnimatedNotchWeatherView.drawExpandedDashboard(canvas: Canvas, w: F
   primaryTextPaint.textSize = 9.2f * d
   primaryTextPaint.textAlign = Paint.Align.CENTER
   primaryTextPaint.color = Color.WHITE
-  canvas.drawText("↻ Sync", refreshBtnRect.centerX(), refreshBtnRect.centerY() + 3.2f * d, primaryTextPaint)
+  if (activeSwipeMode == 0) {
+    canvas.drawText("↻ Sync", refreshBtnRect.centerX(), refreshBtnRect.centerY() + 3.2f * d, primaryTextPaint)
+  } else {
+    // On the football, cricket and trading pages the same button refreshes the page that is shown.
+    drawRefreshArrow(canvas, refreshBtnRect.centerX(), refreshBtnRect.centerY(), 6.2f * d, Color.WHITE)
+  }
 
   badgePaint.color = Color.argb(72, 10, 132, 255)
   canvas.drawRoundRect(settingsBtnRect, 10f * d, 10f * d, badgePaint)
@@ -1776,4 +1781,36 @@ internal fun AnimatedNotchWeatherView.drawMediaAppLogo(canvas: Canvas, rect: Rec
   primaryTextPaint.textSize = savedSize
   primaryTextPaint.textAlign = savedAlign
   primaryTextPaint.color = savedColor
+}
+
+
+// Vector refresh arrow: a circle with a gap and an arrow head at the end of the arc. Drawn as paths, so it stays sharp.
+private fun drawRefreshArrow(canvas: Canvas, cx: Float, cy: Float, r: Float, color: Int) {
+  val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    style = Paint.Style.STROKE
+    strokeWidth = r * 0.3f
+    strokeCap = Paint.Cap.ROUND
+    this.color = color
+  }
+  val oval = RectF(cx - r, cy - r, cx + r, cy + r)
+  canvas.drawArc(oval, -70f, 290f, false, stroke)
+  // The arc ends at 220 degrees and travels clockwise, so the head points along that direction.
+  val angle = Math.toRadians(220.0)
+  val ex = cx + r * Math.cos(angle).toFloat()
+  val ey = cy + r * Math.sin(angle).toFloat()
+  val tx = -Math.sin(angle).toFloat()
+  val ty = Math.cos(angle).toFloat()
+  val nx = Math.cos(angle).toFloat()
+  val ny = Math.sin(angle).toFloat()
+  val head = Path().apply {
+    moveTo(ex + tx * r * 0.62f, ey + ty * r * 0.62f)
+    lineTo(ex + nx * r * 0.55f, ey + ny * r * 0.55f)
+    lineTo(ex - nx * r * 0.55f, ey - ny * r * 0.55f)
+    close()
+  }
+  val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    style = Paint.Style.FILL
+    this.color = color
+  }
+  canvas.drawPath(head, fill)
 }
