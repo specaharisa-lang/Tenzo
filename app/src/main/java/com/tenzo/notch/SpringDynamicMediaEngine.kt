@@ -1,0 +1,353 @@
+package com.tenzo.notch
+
+import android.app.ActivityManager
+import android.app.Notification
+import android.content.ComponentName
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+data class DynamicMediaSnapshot(
+    val hasActiveMedia: Boolean = false,
+    val isPlaying: Boolean = false,
+    val title: String = "",
+    val artist: String = "",
+    val packageName: String = "",
+    val artwork: Bitmap? = null,
+    val palette: MediaAccentPalette = MediaAccentPalette()
+)
+
+class SpringFloat(
+    initialValue: Float = 0f,
+    var stiffness: Float = 270f,
+    var dampingRatio: Float = 0.74f,
+    private val epsilon: Float = 0.002f
+) {
+    var value: Float = initialValue
+        private set
+    var target: Float = initialValue
+        private set
+    var velocity: Float = 0f
+        private set
+
+    fun snapTo(v: Float) {
+        value = v
+        target = v
+        velocity = 0f
+    }
+
+    fun setTarget(newTarget: Float) {
+        target = newTarget
+    }
+
+    fun isSettled(): Boolean {
+        return abs(target - value) <= epsilon && abs(velocity) <= epsilon
+    }
+
+    fun step(dtSeconds: Float): Boolean {
+        val dt = dtSeconds.coerceIn(0.001f, 0.05f)
+        val omega = sqrt(max(1f, stiffness))
+        val damping = 2f * dampingRatio * omega
+
+        val displacement = value - target
+        val accel = (-stiffness * displacement) - (damping * velocity)
+
+        velocity += accel * dt
+        value += velocity * dt
+
+        if (isSettled()) {
+            value = target
+            velocity = 0f
+            return false
+        }
+        return true
+    }
+}
+
+class SpringDynamicMediaEngine(
+    private val context: Context,
+    private val onVisualTick: () -> Unit,
+    private val isScreenActive: () -> Boolean
+) {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val density: Float = context.resources.displayMetrics.density
+
+    val expandSpring = SpringFloat(initialValue = 0f, stiffness = 280f, dampingRatio = 0.72f)
+    val pageSpring = SpringFloat(initialValue = 0f, stiffness = 310f, dampingRatio = 0.78f)
+    val pulseSpring = SpringFloat(initialValue = 0f, stiffness = 220f, dampingRatio = 0.68f)
+
+    private var lastFrameMs: Long = 0L
+    private var animLoopRunning: Boolean = false
+    private var visualizerPhaseSec: Float = 0f
+
+    private var currentSnapshot: DynamicMediaSnapshot = DynamicMediaSnapshot()
+    private var lastArtworkBitmap: Bitmap? = null
+    private var cachedPalette: MediaAccentPalette = MediaAccentPalette()
+
+    private val cardTintPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val eqPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    private val frameRunnable = object : Runnable {
+        override fun run() {
+            animLoopRunning = false
+            if (!isScreenActive()) {
+                lastFrameMs = 0L
+                return
+            }
+
+            val now = SystemClock.uptimeMillis()
+            val dtSec = if (lastFrameMs == 0L) {
+                0.016f
+            } else {
+                ((now - lastFrameMs) / 1000f).coerceIn(0.001f, 0.05f)
+            }
+            lastFrameMs = now
+
+            val movingExpand = expandSpring.step(dtSec)
+            val movingPage = pageSpring.step(dtSec)
+            val movingPulse = pulseSpring.step(dtSec)
+
+            val playingVisualizer = currentSnapshot.hasActiveMedia && currentSnapshot.isPlaying
+            if (playingVisualizer) {
+                visualizerPhaseSec += dtSec
+            }
+
+            onVisualTick()
+
+            if (movingExpand || movingPage || movingPulse || playingVisualizer) {
+                scheduleNextFrame()
+            } else {
+                lastFrameMs = 0L
+            }
+        }
+    }
+
+    fun snapshot(): DynamicMediaSnapshot = currentSnapshot
+
+    fun setExpandedTarget(expanded: Boolean) {
+        expandSpring.setTarget(if (expanded) 1f else 0f)
+        pulseSpring.setTarget(if (expanded) 1f else 0f)
+        ensureAnimLoop()
+    }
+
+    fun setPageIndexTarget(index: Float) {
+        pageSpring.setTarget(index)
+        ensureAnimLoop()
+    }
+
+    fun snapPageIndex(index: Float) {
+        pageSpring.snapTo(index)
+    }
+
+    fun nudgeInteraction() {
+        pulseSpring.setTarget(1f)
+        ensureAnimLoop()
+    }
+
+    fun onScreenStateChanged(active: Boolean) {
+        if (active) {
+            syncActiveMediaSafe()
+            ensureAnimLoop()
+        } else {
+            lastFrameMs = 0L
+            mainHandler.removeCallbacks(frameRunnable)
+            animLoopRunning = false
+        }
+    }
+
+    /**
+     * Safely checks active MediaSessions if permission/service is available.
+     * Never throws if MediaSessionManager is restricted on a device.
+     */
+    fun syncActiveMediaSafe() {
+        try {
+            val manager = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
+                ?: return
+            val listenerComponent = ComponentName(context, NotchNotificationListenerService::class.java)
+            val controllers: List<MediaController> = try {
+                manager.getActiveSessions(listenerComponent)
+            } catch (_: SecurityException) {
+                emptyList()
+            }
+
+            val activeController = controllers.firstOrNull { ctrl ->
+                val state = ctrl.playbackState?.state
+                state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING
+            } ?: controllers.firstOrNull()
+
+            if (activeController == null) {
+                if (currentSnapshot.hasActiveMedia) {
+                    currentSnapshot = DynamicMediaSnapshot(palette = cachedPalette)
+                    onVisualTick()
+                }
+                return
+            }
+
+            val stateCode = activeController.playbackState?.state ?: PlaybackState.STATE_NONE
+            val playing = stateCode == PlaybackState.STATE_PLAYING || stateCode == PlaybackState.STATE_BUFFERING
+            val meta = activeController.metadata
+            val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
+            val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+                ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+                ?: ""
+            val art = meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+                ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+
+            val palette = resolvePalette(art)
+            currentSnapshot = DynamicMediaSnapshot(
+                hasActiveMedia = title.isNotBlank() || artist.isNotBlank() || art != null || playing,
+                isPlaying = playing,
+                title = title,
+                artist = artist,
+                packageName = activeController.packageName.orEmpty(),
+                artwork = art,
+                palette = palette
+            )
+            if (playing) {
+                ensureAnimLoop()
+            } else {
+                onVisualTick()
+            }
+        } catch (_: Exception) {
+            // Keep existing UI completely safe on any OEM quirk.
+        }
+    }
+
+    /**
+     * Optional fallback hook from notification/media updates if a Bitmap is passed directly.
+     */
+    fun updateMediaFromBitmap(
+        title: String,
+        artist: String = "",
+        isPlaying: Boolean = true,
+        artwork: Bitmap? = null
+    ) {
+        val palette = resolvePalette(artwork)
+        currentSnapshot = DynamicMediaSnapshot(
+            hasActiveMedia = true,
+            isPlaying = isPlaying,
+            title = title,
+            artist = artist,
+            artwork = artwork,
+            palette = palette
+        )
+        ensureAnimLoop()
+    }
+
+    fun clearMediaState() {
+        if (currentSnapshot.hasActiveMedia) {
+            currentSnapshot = DynamicMediaSnapshot(palette = cachedPalette)
+            onVisualTick()
+        }
+    }
+
+    /**
+     * Subtle dynamic tint behind cards ONLY when media artwork colors exist.
+     */
+    fun drawDynamicTint(canvas: Canvas, rect: RectF, radiusDp: Float = 13f) {
+        val snap = currentSnapshot
+        if (!snap.hasActiveMedia || !snap.palette.hasArtworkColors) return
+        cardTintPaint.color = snap.palette.tintOverlayColor
+        canvas.drawRoundRect(rect, radiusDp * density, radiusDp * density, cardTintPaint)
+    }
+
+    /**
+     * Draws dynamic visualizer bars when media is active; does nothing when no media is active.
+     */
+    fun drawMediaEqualizer(canvas: Canvas, rect: RectF, barCount: Int = 5) {
+        val snap = currentSnapshot
+        if (!snap.hasActiveMedia) return
+        if (rect.width() <= 0f || rect.height() <= 0f || barCount <= 0) return
+
+        val d = density
+        val gap = max(1.5f * d, rect.width() * 0.08f)
+        val totalGap = gap * (barCount - 1)
+        val barWidth = ((rect.width() - totalGap) / barCount).coerceAtLeast(1.5f * d)
+        val maxH = rect.height()
+        val minH = max(2.5f * d, maxH * 0.22f)
+        val startX = rect.left + (rect.width() - (barWidth * barCount + totalGap)) / 2f
+        val bottomY = rect.bottom
+
+        val p1 = snap.palette.accentColor
+        val p2 = snap.palette.secondaryColor
+
+        for (i in 0 until barCount) {
+            val level = if (snap.isPlaying) {
+                val wave = 0.5f + 0.5f * sin((visualizerPhaseSec * 7.5f) + (i * 1.15f))
+                val pulse = 0.5f + 0.5f * cos((visualizerPhaseSec * 3.8f) - (i * 0.7f))
+                (0.24f + 0.76f * (0.65f * wave + 0.35f * pulse)).coerceIn(0.2f, 1f)
+            } else {
+                val calm = 0.5f + 0.5f * sin(i * (PI.toFloat() / 3f))
+                0.22f + 0.22f * calm
+            }
+            val h = minH + (maxH - minH) * level
+            val left = startX + i * (barWidth + gap)
+            eqPaint.color = if (i % 2 == 0) p1 else p2
+            canvas.drawRoundRect(
+                RectF(left, bottomY - h, left + barWidth, bottomY),
+                barWidth / 2f,
+                barWidth / 2f,
+                eqPaint
+            )
+        }
+    }
+
+    fun shutdown() {
+        mainHandler.removeCallbacks(frameRunnable)
+        animLoopRunning = false
+        lastArtworkBitmap = null
+        currentSnapshot = DynamicMediaSnapshot()
+    }
+
+    private fun resolvePalette(artwork: Bitmap?): MediaAccentPalette {
+        if (artwork == null || artwork.isRecycled) {
+            return MediaAccentPalette()
+        }
+        if (artwork === lastArtworkBitmap) {
+            return cachedPalette
+        }
+        lastArtworkBitmap = artwork
+        cachedPalette = DynamicMediaHelper.extractPalette(artwork)
+        return cachedPalette
+    }
+
+    private fun ensureAnimLoop() {
+        if (!isScreenActive()) return
+        if (!animLoopRunning) {
+            scheduleNextFrame()
+        }
+    }
+
+    private fun scheduleNextFrame() {
+        if (animLoopRunning) return
+        animLoopRunning = true
+        mainHandler.postDelayed(frameRunnable, 16L)
+    }
+
+    @Suppress("DEPRECATION")
+    fun isLowRamDevice(): Boolean {
+        return try {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            am?.isLowRamDevice == true
+        } catch (_: Exception) {
+            false
+        }
+    }
+}
