@@ -6,24 +6,28 @@ import android.content.SharedPreferences
 import android.graphics.Color
 import android.text.Editable
 import android.text.TextWatcher
+import android.view.View
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 
 // The "More options" dialog of the Trading View card. The user picks up to 5 rows from the forex, gold, silver and
-// oil list and up to 5 crypto coins. A search box filters both lists.
+// oil list and up to 5 crypto coins, a search box filters both lists, and a refresh time (1, 4 or 10 minutes) is set.
 object TradingPicker {
 
-    // Short text for the settings card: which rows are chosen.
+    // Short text for the settings card: which rows are chosen and how often they refresh.
     fun summaryText(prefs: SharedPreferences): String {
         val forex = TradingStore.selectedForexKeys(prefs).mapNotNull { TradingStore.forexItem(it)?.label }
         val crypto = TradingStore.selectedCryptoIds(prefs).mapNotNull { TradingStore.cryptoItem(it)?.symbol }
         val forexText = if (forex.isEmpty()) "none" else forex.joinToString(", ")
         val cryptoText = if (crypto.isEmpty()) "none" else crypto.joinToString(", ")
-        return "Forex: $forexText\nCrypto: $cryptoText"
+        val minutes = TradingStore.refreshMinutes(prefs)
+        return "Forex: $forexText\nCrypto: $cryptoText\nRefresh: every $minutes min"
     }
 
     fun show(activity: Activity, prefs: SharedPreferences, onSaved: () -> Unit) {
@@ -37,6 +41,29 @@ object TradingPicker {
         info.textSize = 13f
         info.setTextColor(Color.parseColor("#8E8E93"))
         root.addView(info)
+
+        // How often the forex and crypto rates are read again. They also update by themselves at this time.
+        val refreshLabel = TextView(activity)
+        refreshLabel.text = "Refresh rates every"
+        refreshLabel.textSize = 13f
+        refreshLabel.setTextColor(Color.parseColor("#8E8E93"))
+        refreshLabel.setPadding(0, (8 * density).toInt(), 0, 0)
+        root.addView(refreshLabel)
+
+        val refreshGroup = RadioGroup(activity)
+        refreshGroup.orientation = RadioGroup.HORIZONTAL
+        val currentMinutes = TradingStore.refreshMinutes(prefs)
+        for (minutes in listOf(1, 4, 10)) {
+            val option = RadioButton(activity)
+            option.id = View.generateViewId()
+            option.text = "$minutes min"
+            option.textSize = 13f
+            option.setTextColor(Color.WHITE)
+            option.tag = minutes
+            refreshGroup.addView(option)
+            if (minutes == currentMinutes) refreshGroup.check(option.id)
+        }
+        root.addView(refreshGroup)
 
         val search = EditText(activity)
         search.hint = "Search forex, gold, oil or crypto"
@@ -52,7 +79,7 @@ object TradingPicker {
         listBox.orientation = LinearLayout.VERTICAL
         val scroll = ScrollView(activity)
         scroll.addView(listBox)
-        root.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (340 * density).toInt()))
+        root.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (300 * density).toInt()))
 
         val forexChosen = LinkedHashSet<String>(TradingStore.selectedForexKeys(prefs))
         val cryptoChosen = LinkedHashSet<String>(TradingStore.selectedCryptoIds(prefs))
@@ -135,9 +162,15 @@ object TradingPicker {
             .setTitle("Trading View: choose rows & coins")
             .setView(root)
             .setPositiveButton("Save") { _, _ ->
+                val checkedId = refreshGroup.checkedRadioButtonId
+                val checked = (0 until refreshGroup.childCount)
+                    .map { refreshGroup.getChildAt(it) }
+                    .firstOrNull { it.id == checkedId }
+                val chosenMinutes = (checked?.tag as? Int) ?: TradingStore.DEFAULT_REFRESH_MIN
                 prefs.edit()
                     .putString(TradingStore.PREF_FOREX, forexChosen.joinToString(","))
                     .putString(TradingStore.PREF_CRYPTO, cryptoChosen.joinToString(","))
+                    .putInt(TradingStore.PREF_REFRESH, chosenMinutes)
                     .apply()
                 onSaved()
             }
