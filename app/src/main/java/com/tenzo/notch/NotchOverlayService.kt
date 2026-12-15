@@ -221,6 +221,56 @@ class NotchOverlayService : Service() {
         }
     }
 
+    // Transparent strip over the phone's own top bar, right around the notch. A tap on it opens or closes the notch,
+    // so the black top bar next to the notch reacts like the notch itself. It is added before the notch window,
+    // so the notch stays on top of it.
+    private var touchStrip: View? = null
+    private var touchStripParams: WindowManager.LayoutParams? = null
+
+    private fun addTouchStrip(wm: WindowManager, overlayType: Int, offsetXPx: Int, density: Float) {
+        try {
+            val strip = View(this)
+            strip.setOnClickListener { overlayView?.toggleExpand() }
+            val sp = WindowManager.LayoutParams(
+                ((closedNotchSizeDp()[0] + 48) * density).toInt(),
+                statusBarHeightPx(),
+                overlayType,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                x = offsetXPx
+                y = 0
+            }
+            wm.addView(strip, sp)
+            touchStrip = strip
+            touchStripParams = sp
+        } catch (ignored: Exception) {
+        }
+    }
+
+    private fun removeTouchStrip() {
+        val strip = touchStrip ?: return
+        try {
+            windowManager?.removeView(strip)
+        } catch (ignored: Exception) {
+        }
+        touchStrip = null
+        touchStripParams = null
+    }
+
+    // Height of the phone's own top bar, in pixels.
+    private fun statusBarHeightPx(): Int {
+        val id = resources.getIdentifier("status_bar_height", "dimen", "android")
+        return if (id > 0) {
+            resources.getDimensionPixelSize(id)
+        } else {
+            (24f * resources.displayMetrics.density).toInt()
+        }
+    }
+
     private fun closedNotchSizeDp(): IntArray {
         val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
         var w = prefs.getInt("notch_width", 225)
@@ -510,6 +560,7 @@ class NotchOverlayService : Service() {
             }
             windowParams = params
 
+            windowManager?.let { addTouchStrip(it, overlayType, offsetXPx, density) }
             windowManager?.addView(view, params)
             view.post { updateWindowVisibilityAndPosition() }
             updateWindowVisibilityAndPosition()
@@ -698,6 +749,25 @@ class NotchOverlayService : Service() {
             params.y = targetY
             if (view.visibility != targetVis) {
                 view.visibility = targetVis
+            }
+
+            // The touch strip follows the notch: same side offset, same visibility, width of the closed notch.
+            val strip = touchStrip
+            val stripParams = touchStripParams
+            if (strip != null && stripParams != null) {
+                val stripW = ((closedNotchSizeDp()[0] + 48) * density).toInt()
+                val stripH = statusBarHeightPx()
+                if (stripParams.width != stripW || stripParams.height != stripH || stripParams.x != targetX) {
+                    stripParams.width = stripW
+                    stripParams.height = stripH
+                    stripParams.x = targetX
+                    if (strip.isAttachedToWindow) {
+                        wm.updateViewLayout(strip, stripParams)
+                    }
+                }
+                if (strip.visibility != targetVis) {
+                    strip.visibility = targetVis
+                }
             }
 
             if (layoutChanged && view.isAttachedToWindow) {
@@ -1701,6 +1771,7 @@ class NotchOverlayService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         isRunning = false
+        removeTouchStrip()
         compactNotice?.remove()
         if (isReceiverRegistered) {
             try {
