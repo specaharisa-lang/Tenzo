@@ -180,7 +180,7 @@ class NotchOverlayService : Service() {
         var isRunning = false
 
         const val EXTRA_EXPAND_NOTCH = "expand_notch"
-        private const val PREFS_NAME = "tenzo_notch_prefs"
+        const val PREFS_NAME = "tenzo_notch_prefs"
         private const val NOTIFICATION_ID = 7001
         private const val OPEN_NOTCH_REQUEST_CODE = 7002
         private const val CHANNEL_ID = "tenzo_notch_service"
