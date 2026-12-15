@@ -1,7 +1,6 @@
 package com.tenzo.notch
 
 import android.app.ActivityManager
-import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
 import android.graphics.Bitmap
@@ -23,6 +22,13 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
+
+data class MediaAccentPalette(
+    val accentColor: Int = Color.parseColor("#64D2FF"),
+    val secondaryColor: Int = Color.parseColor("#30D158"),
+    val tintOverlayColor: Int = Color.argb(55, 15, 28, 52),
+    val hasArtworkColors: Boolean = false
+)
 
 data class DynamicMediaSnapshot(
     val hasActiveMedia: Boolean = false,
@@ -78,6 +84,97 @@ class SpringFloat(
             return false
         }
         return true
+    }
+}
+
+object DynamicMediaHelper {
+
+    fun extractPalette(artwork: Bitmap?): MediaAccentPalette {
+        if (artwork == null || artwork.isRecycled || artwork.width <= 0 || artwork.height <= 0) {
+            return MediaAccentPalette()
+        }
+
+        return try {
+            val sampleW = min(16, artwork.width)
+            val sampleH = min(16, artwork.height)
+            val stepX = max(1, artwork.width / sampleW)
+            val stepY = max(1, artwork.height / sampleH)
+
+            var rSum = 0f
+            var gSum = 0f
+            var bSum = 0f
+            var count = 0
+
+            var bestColor = 0
+            var bestScore = -1f
+
+            val hsv = FloatArray(3)
+            for (y in 0 until artwork.height step stepY) {
+                for (x in 0 until artwork.width step stepX) {
+                    val px = artwork.getPixel(x, y)
+                    if (Color.alpha(px) < 40) continue
+                    rSum += Color.red(px)
+                    gSum += Color.green(px)
+                    bSum += Color.blue(px)
+                    count++
+
+                    Color.colorToHSV(px, hsv)
+                    val sat = hsv[1]
+                    val valBright = hsv[2]
+                    val score = sat * 1.4f + (1f - abs(valBright - 0.72f))
+                    if (valBright > 0.22f && score > bestScore) {
+                        bestScore = score
+                        bestColor = px
+                    }
+                }
+            }
+
+            if (count == 0) return MediaAccentPalette()
+
+            val avgR = (rSum / count).toInt().coerceIn(0, 255)
+            val avgG = (gSum / count).toInt().coerceIn(0, 255)
+            val avgB = (bSum / count).toInt().coerceIn(0, 255)
+
+            val primary = if (bestScore > 0.25f) {
+                ensureReadableOnDark(bestColor)
+            } else {
+                ensureReadableOnDark(Color.rgb(avgR, avgG, avgB))
+            }
+
+            val secondary = shiftHueSlightly(primary, 36f)
+            val tintOverlay = Color.argb(
+                68,
+                (avgR * 0.45f).toInt().coerceIn(8, 90),
+                (avgG * 0.45f).toInt().coerceIn(12, 95),
+                (avgB * 0.45f).toInt().coerceIn(18, 110)
+            )
+
+            MediaAccentPalette(
+                accentColor = primary,
+                secondaryColor = secondary,
+                tintOverlayColor = tintOverlay,
+                hasArtworkColors = true
+            )
+        } catch (_: Exception) {
+            MediaAccentPalette()
+        }
+    }
+
+    private fun ensureReadableOnDark(color: Int): Int {
+        val hsv = FloatArray(3)
+        Color.colorToHSV(color, hsv)
+        hsv[1] = hsv[1].coerceIn(0.35f, 0.9f)
+        hsv[2] = hsv[2].coerceIn(0.65f, 1.0f)
+        return Color.HSVToColor(hsv)
+    }
+
+    private fun shiftHueSlightly(color: Int, deltaDeg: Float): Int {
+        val hsv = FloatArray(3)
+        Color.colorToHSV(color, hsv)
+        hsv[0] = (hsv[0] + deltaDeg + 360f) % 360f
+        hsv[1] = hsv[1].coerceIn(0.35f, 0.85f)
+        hsv[2] = hsv[2].coerceIn(0.65f, 1.0f)
+        return Color.HSVToColor(hsv)
     }
 }
 
@@ -172,10 +269,6 @@ class SpringDynamicMediaEngine(
         }
     }
 
-    /**
-     * Safely checks active MediaSessions if permission/service is available.
-     * Never throws if MediaSessionManager is restricted on a device.
-     */
     fun syncActiveMediaSafe() {
         try {
             val manager = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
@@ -226,13 +319,9 @@ class SpringDynamicMediaEngine(
                 onVisualTick()
             }
         } catch (_: Exception) {
-            // Keep existing UI completely safe on any OEM quirk.
         }
     }
 
-    /**
-     * Optional fallback hook from notification/media updates if a Bitmap is passed directly.
-     */
     fun updateMediaFromBitmap(
         title: String,
         artist: String = "",
@@ -258,9 +347,6 @@ class SpringDynamicMediaEngine(
         }
     }
 
-    /**
-     * Subtle dynamic tint behind cards ONLY when media artwork colors exist.
-     */
     fun drawDynamicTint(canvas: Canvas, rect: RectF, radiusDp: Float = 13f) {
         val snap = currentSnapshot
         if (!snap.hasActiveMedia || !snap.palette.hasArtworkColors) return
@@ -268,9 +354,6 @@ class SpringDynamicMediaEngine(
         canvas.drawRoundRect(rect, radiusDp * density, radiusDp * density, cardTintPaint)
     }
 
-    /**
-     * Draws dynamic visualizer bars when media is active; does nothing when no media is active.
-     */
     fun drawMediaEqualizer(canvas: Canvas, rect: RectF, barCount: Int = 5) {
         val snap = currentSnapshot
         if (!snap.hasActiveMedia) return
