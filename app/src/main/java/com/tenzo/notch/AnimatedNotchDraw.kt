@@ -258,9 +258,9 @@ internal fun AnimatedNotchWeatherView.drawExpandedDashboard(canvas: Canvas, w: F
   secondaryTextPaint.textAlign = Paint.Align.LEFT
   secondaryTextPaint.color = Color.parseColor("#CBD5E1")
   val modeHint = when (activeSwipeMode) {
-    1 -> "Swipe for " + swipeHintFor(1)
-    2 -> "Swipe for " + swipeHintFor(2)
-    3 -> "Swipe for " + swipeHintFor(3)
+    1 -> dateFmt.format(Date()) + " • Swipe for " + swipeHintFor(1)
+    2 -> dateFmt.format(Date()) + " • Swipe for " + swipeHintFor(2)
+    3 -> dateFmt.format(Date()) + " • Swipe for " + swipeHintFor(3)
     else -> if (statusNote.isNotBlank()) "${dateFmt.format(Date())} • $statusNote" else dateFmt.format(Date())
   }
   canvas.drawText(ellipsizeText(modeHint, secondaryTextPaint, titleAvailW + 12f * d), pad, pad + 28f * d, secondaryTextPaint)
@@ -278,7 +278,12 @@ internal fun AnimatedNotchWeatherView.drawExpandedDashboard(canvas: Canvas, w: F
     canvas.drawText("↻ Sync", refreshBtnRect.centerX(), refreshBtnRect.centerY() + 3.2f * d, primaryTextPaint)
   } else {
     // On the football, cricket and trading pages the same button refreshes the page that is shown.
-    drawRefreshArrow(canvas, refreshBtnRect.centerX(), refreshBtnRect.centerY(), 6.2f * d, Color.WHITE)
+    // The button turns once when it is tapped, so the person can see that the page was refreshed.
+    val spinElapsed = SystemClock.uptimeMillis() - refreshSpinStartMs
+    val spinning = refreshSpinStartMs > 0L && spinElapsed < 900L
+    if (spinning) postInvalidateOnAnimation()
+    val spinAngle = if (spinning) spinElapsed / 900f * 360f else 0f
+    drawRefreshArrow(canvas, refreshBtnRect.centerX(), refreshBtnRect.centerY(), 6.2f * d, Color.WHITE, spinAngle)
   }
 
   badgePaint.color = Color.argb(72, 10, 132, 255)
@@ -560,40 +565,74 @@ internal fun AnimatedNotchWeatherView.drawRealisticMoon(canvas: Canvas, cx: Floa
   val slowTimeSec = SystemClock.uptimeMillis() / 1000.0
   val slowWave = (0.5 + 0.5 * sin(slowTimeSec * (2.0 * PI / 6.5))).toFloat()
 
+  // The disc, and its sunlit part. The curved edge between the lit and the unlit part is the phase arc.
+  val disc = Path().apply { addCircle(cx, cy, radius, Path.Direction.CW) }
+  val cosPhase = cos(2.0 * PI * frac).toFloat()
+  val terminatorHalfWidth = radius * kotlin.math.abs(cosPhase)
+  val terminator = Path().apply {
+    addOval(RectF(cx - terminatorHalfWidth, cy - radius, cx + terminatorHalfWidth, cy + radius), Path.Direction.CW)
+  }
+  val rightHalf = Path().apply { addRect(cx, cy - radius * 2f, cx + radius * 2f, cy + radius * 2f, Path.Direction.CW) }
+  val leftHalf = Path().apply { addRect(cx - radius * 2f, cy - radius * 2f, cx, cy + radius * 2f, Path.Direction.CW) }
+  val litHalf = if (isWaxing) rightHalf else leftHalf
+  val darkHalf = if (isWaxing) leftHalf else rightHalf
+  val unlit = Path()
+  if (cosPhase >= 0f) {
+    // Crescent and quarter phases: the dark half, plus the part of the terminator that lies on the lit half.
+    val terminatorOnLit = Path()
+    terminatorOnLit.op(terminator, litHalf, Path.Op.INTERSECT)
+    unlit.op(darkHalf, terminatorOnLit, Path.Op.UNION)
+  } else {
+    // Gibbous phases: the dark half, without the part that the terminator ellipse covers.
+    unlit.op(darkHalf, terminator, Path.Op.DIFFERENCE)
+  }
+  val lit = Path()
+  lit.op(disc, unlit, Path.Op.DIFFERENCE)
+  val litCx = cx + (if (isWaxing) 1f else -1f) * radius * 0.3f
+
+  // Soft halo that sits mostly on the sunlit side, so the dark side does not glow like the lit side.
   particlePaint.shader = RadialGradient(
-    cx,
+    litCx,
     cy,
-    radius * 2.15f,
-    intArrayOf(
-      Color.argb(125, 224, 238, 255),
-      Color.argb(48, 170, 196, 238),
-      Color.TRANSPARENT
-    ),
-    floatArrayOf(0f, 0.5f, 1f),
+    radius * 1.8f,
+    intArrayOf(Color.argb(64, 224, 238, 255), Color.argb(20, 170, 196, 238), Color.TRANSPARENT),
+    floatArrayOf(0f, 0.55f, 1f),
     Shader.TileMode.CLAMP
   )
-  canvas.drawCircle(cx, cy, radius * 2.15f, particlePaint)
+  canvas.drawCircle(litCx, cy, radius * 1.8f, particlePaint)
   particlePaint.shader = null
 
-  val moonSave = canvas.save()
-  val moonClip = Path().apply { addCircle(cx, cy, radius, Path.Direction.CW) }
-  canvas.clipPath(moonClip)
+  val discSave = canvas.save()
+  canvas.clipPath(disc)
 
+  // Dark side: a grey radial gradient, like the unlit surface of the real moon.
   particlePaint.shader = RadialGradient(
-    cx + radius * 0.35f,
+    cx - radius * 0.2f,
     cy - radius * 0.25f,
-    radius * 1.85f,
-    intArrayOf(
-      Color.rgb(255, 255, 255),
-      Color.rgb(252, 253, 255),
-      Color.rgb(236, 241, 250)
-    ),
-    floatArrayOf(0f, 0.58f, 1f),
+    radius * 1.45f,
+    intArrayOf(Color.rgb(104, 111, 124), Color.rgb(62, 68, 80), Color.rgb(36, 40, 50)),
+    floatArrayOf(0f, 0.6f, 1f),
     Shader.TileMode.CLAMP
   )
   canvas.drawCircle(cx, cy, radius, particlePaint)
   particlePaint.shader = null
 
+  // Sunlit side: bright white with a soft cream shine that breathes slowly.
+  val litSave = canvas.save()
+  canvas.clipPath(lit)
+  val shineAlpha = (205f + 45f * slowWave).toInt().coerceIn(0, 255)
+  particlePaint.shader = RadialGradient(
+    litCx + radius * 0.1f,
+    cy - radius * 0.2f,
+    radius * 1.25f,
+    intArrayOf(Color.argb(shineAlpha, 255, 253, 242), Color.rgb(247, 249, 253), Color.rgb(224, 231, 242)),
+    floatArrayOf(0f, 0.6f, 1f),
+    Shader.TileMode.CLAMP
+  )
+  canvas.drawCircle(cx, cy, radius, particlePaint)
+  particlePaint.shader = null
+
+  // Maria (dark plains) and craters. They are drawn only on the sunlit side.
   val maria = arrayOf(
     floatArrayOf(0.28f, -0.22f, 0.34f),
     floatArrayOf(0.45f, 0.14f, 0.28f),
@@ -609,11 +648,7 @@ internal fun AnimatedNotchWeatherView.drawRealisticMoon(canvas: Canvas, cx: Floa
       mx,
       my,
       mr,
-      intArrayOf(
-        Color.argb(52, 118, 124, 136),
-        Color.argb(22, 132, 138, 150),
-        Color.TRANSPARENT
-      ),
+      intArrayOf(Color.argb(52, 118, 124, 136), Color.argb(22, 132, 138, 150), Color.TRANSPARENT),
       floatArrayOf(0f, 0.62f, 1f),
       Shader.TileMode.CLAMP
     )
@@ -643,63 +678,29 @@ internal fun AnimatedNotchWeatherView.drawRealisticMoon(canvas: Canvas, cx: Floa
       kx + kr * 0.18f,
       ky - kr * 0.18f,
       kr,
-      intArrayOf(
-        Color.argb(70, 92, 98, 110),
-        Color.argb(50, 126, 132, 144),
-        Color.argb(22, 170, 176, 188)
-      ),
+      intArrayOf(Color.argb(70, 92, 98, 110), Color.argb(50, 126, 132, 144), Color.argb(22, 170, 176, 188)),
       floatArrayOf(0f, 0.68f, 1f),
       Shader.TileMode.CLAMP
     )
     canvas.drawCircle(kx, ky, kr, particlePaint)
     particlePaint.shader = null
   }
+  canvas.restoreToCount(litSave)
 
-  val phaseNorm = if (isWaxing) (frac / 0.5f) else ((1.0f - frac) / 0.5f)
-  val shadowOffset = if (isWaxing) {
-    -radius * (0.22f + 1.35f * phaseNorm)
-  } else {
-    radius * (0.22f + 1.35f * phaseNorm)
-  }
-  particlePaint.shader = RadialGradient(
-    cx + shadowOffset,
-    cy,
-    radius * 1.15f,
-    intArrayOf(
-      Color.argb(128, 16, 26, 46),
-      Color.argb(100, 30, 42, 66),
-      Color.argb(0, 30, 42, 66)
-    ),
-    floatArrayOf(0f, 0.88f, 1f),
-    Shader.TileMode.CLAMP
-  )
-  canvas.drawCircle(cx + shadowOffset, cy, radius * 1.15f, particlePaint)
-  particlePaint.shader = null
-
-  val brightSideX = if (isWaxing) cx + radius * 0.42f else cx - radius * 0.42f
-  val brightSideY = cy - radius * 0.20f
-  val shineAlpha = (48f + 60f * slowWave).toInt().coerceIn(0, 255)
-  particlePaint.shader = RadialGradient(
-    brightSideX,
-    brightSideY,
-    radius * 1.15f,
-    intArrayOf(
-      Color.argb(shineAlpha, 255, 253, 242),
-      Color.argb((shineAlpha * 0.45f).toInt(), 230, 240, 255),
-      Color.TRANSPARENT
-    ),
-    floatArrayOf(0f, 0.62f, 1f),
-    Shader.TileMode.CLAMP
-  )
-  canvas.drawCircle(brightSideX, brightSideY, radius * 1.15f, particlePaint)
-  particlePaint.shader = null
-
+  // Phase arc: a bright edge along the curve where the light ends.
   borderPaint.style = Paint.Style.STROKE
-  borderPaint.strokeWidth = (radius * 0.055f).coerceAtLeast(1f)
-  borderPaint.color = Color.argb(120, 255, 255, 255)
-  canvas.drawCircle(cx, cy, radius - borderPaint.strokeWidth * 0.5f, borderPaint)
+  borderPaint.strokeWidth = (radius * 0.05f).coerceAtLeast(1f)
+  borderPaint.color = Color.argb(190, 255, 255, 255)
+  canvas.drawPath(lit, borderPaint)
 
-  canvas.restoreToCount(moonSave)
+  // Rim of the dark side: a grey edge, so it does not look like the bright edge.
+  val rimSave = canvas.save()
+  canvas.clipPath(unlit)
+  borderPaint.color = Color.argb(110, 150, 158, 172)
+  canvas.drawCircle(cx, cy, radius - borderPaint.strokeWidth * 0.5f, borderPaint)
+  canvas.restoreToCount(rimSave)
+
+  canvas.restoreToCount(discSave)
 }
 
 internal fun AnimatedNotchWeatherView.drawTodayTab(
@@ -1785,7 +1786,9 @@ internal fun AnimatedNotchWeatherView.drawMediaAppLogo(canvas: Canvas, rect: Rec
 
 
 // Vector refresh arrow: a circle with a gap and an arrow head at the end of the arc. Drawn as paths, so it stays sharp.
-private fun drawRefreshArrow(canvas: Canvas, cx: Float, cy: Float, r: Float, color: Int) {
+private fun drawRefreshArrow(canvas: Canvas, cx: Float, cy: Float, r: Float, color: Int, angleDeg: Float) {
+  canvas.save()
+  canvas.rotate(angleDeg, cx, cy)
   val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
     style = Paint.Style.STROKE
     strokeWidth = r * 0.3f
@@ -1813,4 +1816,5 @@ private fun drawRefreshArrow(canvas: Canvas, cx: Float, cy: Float, r: Float, col
     this.color = color
   }
   canvas.drawPath(head, fill)
+  canvas.restore()
 }
