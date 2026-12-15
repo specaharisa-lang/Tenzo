@@ -89,6 +89,8 @@ class SpringFloat(
 
 object DynamicMediaHelper {
 
+    private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
     fun extractPalette(artwork: Bitmap?): MediaAccentPalette {
         if (artwork == null || artwork.isRecycled || artwork.width <= 0 || artwork.height <= 0) {
             return MediaAccentPalette()
@@ -160,6 +162,44 @@ object DynamicMediaHelper {
         }
     }
 
+    fun drawVisualizerBars(
+        canvas: Canvas,
+        rect: RectF,
+        density: Float,
+        palette: MediaAccentPalette,
+        isPlaying: Boolean,
+        phaseSeconds: Float,
+        barCount: Int = 5
+    ) {
+        if (rect.width() <= 0f || rect.height() <= 0f || barCount <= 0) return
+        val d = density
+        val gap = max(1.5f * d, rect.width() * 0.08f)
+        val totalGap = gap * (barCount - 1)
+        val barWidth = ((rect.width() - totalGap) / barCount).coerceAtLeast(1.5f * d)
+        val maxH = rect.height()
+        val minH = max(2.5f * d, maxH * 0.22f)
+
+        val startX = rect.left + (rect.width() - (barWidth * barCount + totalGap)) / 2f
+        val bottomY = rect.bottom
+
+        for (i in 0 until barCount) {
+            val level = if (isPlaying) {
+                val wave = 0.5f + 0.5f * sin((phaseSeconds * 7.5f) + (i * 1.15f))
+                val pulse = 0.5f + 0.5f * cos((phaseSeconds * 3.7f) - (i * 0.7f))
+                (0.25f + 0.75f * (0.65f * wave + 0.35f * pulse)).coerceIn(0.2f, 1f)
+            } else {
+                val calm = 0.5f + 0.5f * sin(i * (PI.toFloat() / 3f))
+                0.22f + 0.22f * calm
+            }
+
+            val h = minH + (maxH - minH) * level
+            val left = startX + i * (barWidth + gap)
+            val top = bottomY - h
+            barPaint.color = if (i % 2 == 0) palette.accentColor else palette.secondaryColor
+            canvas.drawRoundRect(RectF(left, top, left + barWidth, bottomY), barWidth / 2f, barWidth / 2f, barPaint)
+        }
+    }
+
     private fun ensureReadableOnDark(color: Int): Int {
         val hsv = FloatArray(3)
         Color.colorToHSV(color, hsv)
@@ -199,7 +239,6 @@ class SpringDynamicMediaEngine(
     private var cachedPalette: MediaAccentPalette = MediaAccentPalette()
 
     private val cardTintPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val eqPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
     private val frameRunnable = object : Runnable {
         override fun run() {
@@ -357,39 +396,15 @@ class SpringDynamicMediaEngine(
     fun drawMediaEqualizer(canvas: Canvas, rect: RectF, barCount: Int = 5) {
         val snap = currentSnapshot
         if (!snap.hasActiveMedia) return
-        if (rect.width() <= 0f || rect.height() <= 0f || barCount <= 0) return
-
-        val d = density
-        val gap = max(1.5f * d, rect.width() * 0.08f)
-        val totalGap = gap * (barCount - 1)
-        val barWidth = ((rect.width() - totalGap) / barCount).coerceAtLeast(1.5f * d)
-        val maxH = rect.height()
-        val minH = max(2.5f * d, maxH * 0.22f)
-        val startX = rect.left + (rect.width() - (barWidth * barCount + totalGap)) / 2f
-        val bottomY = rect.bottom
-
-        val p1 = snap.palette.accentColor
-        val p2 = snap.palette.secondaryColor
-
-        for (i in 0 until barCount) {
-            val level = if (snap.isPlaying) {
-                val wave = 0.5f + 0.5f * sin((visualizerPhaseSec * 7.5f) + (i * 1.15f))
-                val pulse = 0.5f + 0.5f * cos((visualizerPhaseSec * 3.8f) - (i * 0.7f))
-                (0.24f + 0.76f * (0.65f * wave + 0.35f * pulse)).coerceIn(0.2f, 1f)
-            } else {
-                val calm = 0.5f + 0.5f * sin(i * (PI.toFloat() / 3f))
-                0.22f + 0.22f * calm
-            }
-            val h = minH + (maxH - minH) * level
-            val left = startX + i * (barWidth + gap)
-            eqPaint.color = if (i % 2 == 0) p1 else p2
-            canvas.drawRoundRect(
-                RectF(left, bottomY - h, left + barWidth, bottomY),
-                barWidth / 2f,
-                barWidth / 2f,
-                eqPaint
-            )
-        }
+        DynamicMediaHelper.drawVisualizerBars(
+            canvas = canvas,
+            rect = rect,
+            density = density,
+            palette = snap.palette,
+            isPlaying = snap.isPlaying,
+            phaseSeconds = visualizerPhaseSec,
+            barCount = barCount
+        )
     }
 
     fun shutdown() {
