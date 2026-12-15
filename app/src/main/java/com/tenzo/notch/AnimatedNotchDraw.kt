@@ -257,8 +257,8 @@ internal fun AnimatedNotchWeatherView.drawExpandedDashboard(canvas: Canvas, w: F
   secondaryTextPaint.textAlign = Paint.Align.LEFT
   secondaryTextPaint.color = Color.parseColor("#CBD5E1")
   val modeHint = when (activeSwipeMode) {
-    1 -> "Swipe for Cricket • Weather"
-    2 -> "Swipe for Weather • Football"
+    1 -> "Swipe for " + swipeHintFor(1)
+    2 -> "Swipe for " + swipeHintFor(2)
     else -> if (statusNote.isNotBlank()) "${dateFmt.format(Date())} • $statusNote" else dateFmt.format(Date())
   }
   canvas.drawText(ellipsizeText(modeHint, secondaryTextPaint, titleAvailW + 12f * d), pad, pad + 28f * d, secondaryTextPaint)
