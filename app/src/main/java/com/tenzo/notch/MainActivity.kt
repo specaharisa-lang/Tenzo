@@ -1062,6 +1062,69 @@ class MainActivity : AppCompatActivity() {
             cricketCard.addView(cricketMoreRow)
             mainLayout.addView(cricketCard)
 
+            mainLayout.addView(createSectionHeader("TRADING VIEW (FOREX & CRYPTO)"))
+            val tradingCard = createIosCard()
+            val tradingRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val tradingCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
+            }
+            tradingCol.addView(TextView(this).apply {
+                text = "Trading View: forex & crypto rates"
+                textSize = 15f
+                setTextColor(Color.WHITE)
+                paint.isFakeBoldText = true
+            })
+            tradingCol.addView(TextView(this).apply {
+                text = "5 forex pairs and 5 crypto coins on the notch. Rates update every 10 minutes. Uses internet data."
+                textSize = 11.5f
+                setTextColor(Color.parseColor("#8E8E93"))
+            })
+            val tradingSwitch = IosToggleSwitch(this).apply {
+                isChecked = prefs.getBoolean(TradingStore.PREF_ENABLED, false)
+                setOnCheckedChangeListener { enabled ->
+                    prefs.edit().putBoolean(TradingStore.PREF_ENABLED, enabled).apply()
+                    broadcastUpdate()
+                }
+            }
+            tradingRow.addView(tradingCol)
+            tradingRow.addView(tradingSwitch)
+            tradingCard.addView(tradingRow)
+            val tradingSummary = TextView(this).apply {
+                text = TradingPicker.summaryText(prefs)
+                textSize = 12f
+                setTextColor(Color.parseColor("#64D2FF"))
+            }
+            tradingCard.addView(tradingSummary)
+            val tradingMoreRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END
+            }
+            val tradingDensity = resources.displayMetrics.density
+            val tradingMoreBtn = Button(this).apply {
+                text = "More options"
+                textSize = 12f
+                isAllCaps = false
+                setTextColor(Color.parseColor("#64D2FF"))
+                setPadding((14 * tradingDensity).toInt(), 0, (14 * tradingDensity).toInt(), 0)
+                background = createPillDrawable("#2C2C2E", 17f)
+                setOnClickListener {
+                    TradingPicker.show(this@MainActivity, prefs) {
+                        tradingSummary.text = TradingPicker.summaryText(prefs)
+                        broadcastUpdate()
+                    }
+                }
+            }
+            tradingMoreRow.addView(
+                tradingMoreBtn,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, (34 * tradingDensity).toInt())
+            )
+            tradingCard.addView(tradingMoreRow)
+            mainLayout.addView(tradingCard)
+
             mainLayout.addView(createSectionHeader("EXPANDED NOTCH INFO"))
             val infoCard = createIosCard()
             val infoOptions = listOf(
