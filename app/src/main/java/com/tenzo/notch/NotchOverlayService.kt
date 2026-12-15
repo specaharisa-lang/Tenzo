@@ -17,7 +17,6 @@ import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
@@ -61,6 +60,7 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.coroutines.resume
@@ -176,12 +176,14 @@ data class PeekAlert(
 
 class NotchOverlayService : Service() {
     companion object {
-        // Read by NotchActionReceiver to decide whether the service is already running.
         @Volatile
         var isRunning = false
 
-        // Extra sent by the "Open notch" notification button.
         const val EXTRA_EXPAND_NOTCH = "expand_notch"
+        private const val PREFS_NAME = "tenzo_notch_prefs"
+        private const val NOTIFICATION_ID = 7001
+        private const val OPEN_NOTCH_REQUEST_CODE = 7002
+        private const val CHANNEL_ID = "tenzo_notch_service"
     }
 
     private var windowManager: WindowManager? = null
@@ -206,119 +208,14 @@ class NotchOverlayService : Service() {
     private var chargeSessionCounter: Long = 0L
     private var chargeExpandShownForCurrentPlug: Boolean = false
 
+    private var touchStrip: View? = null
+    private var touchStripParams: WindowManager.LayoutParams? = null
+
     @Suppress("DEPRECATION")
     private val legacyPhoneListener = object : PhoneStateListener() {
         override fun onCallStateChanged(state: Int, phoneNumber: String?) {
             handleCallStateChange(state)
         }
-    }
-
-    private fun showNotificationNotice(peek: PeekAlert) {
-        springMediaEngine?.nudgeInteraction()
-        if (isNotchOpen()) {
-            overlayView?.showPeekAlertOnce(peek)
-        } else {
-            showCompactNotice(peek.appLabel, peek.title)
-        }
-    }
-
-    private var touchStrip: View? = null
-    private var touchStripParams: WindowManager.LayoutParams? = null
-
-    private fun addTouchStrip(wm: WindowManager, overlayType: Int, offsetXPx: Int, density: Float) {
-        try {
-            val strip = View(this)
-            strip.setOnClickListener { overlayView?.toggleExpand() }
-            val sp = WindowManager.LayoutParams(
-                ((closedNotchSizeDp()[0] + 48) * density).toInt(),
-                statusBarHeightPx(),
-                overlayType,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT
-            ).apply {
-                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                x = offsetXPx
-                y = 0
-            }
-            wm.addView(strip, sp)
-            touchStrip = strip
-            touchStripParams = sp
-        } catch (ignored: Exception) {
-        }
-    }
-
-    private fun removeTouchStrip() {
-        val strip = touchStrip ?: return
-        try {
-            windowManager?.removeView(strip)
-        } catch (ignored: Exception) {
-        }
-        touchStrip = null
-        touchStripParams = null
-    }
-
-    private fun statusBarHeightPx(): Int {
-        val id = resources.getIdentifier("status_bar_height", "dimen", "android")
-        return if (id > 0) {
-            resources.getDimensionPixelSize(id)
-        } else {
-            (24f * resources.displayMetrics.density).toInt()
-        }
-    }
-
-    private fun closedNotchSizeDp(): IntArray {
-        val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
-        var w = prefs.getInt("notch_width", 225)
-        var h = prefs.getInt("notch_height", 44)
-        if (prefs.getInt("notch_style", 0) == 3) {
-            w = (w * 0.84f).toInt().coerceAtLeast(130)
-            h = (h * 0.82f).toInt().coerceAtLeast(28)
-        }
-        return intArrayOf(w, h)
-    }
-
-    private fun isNotchOpen(): Boolean {
-        val view = overlayView ?: return false
-        val density = resources.displayMetrics.density
-        val closedHeight = closedNotchSizeDp()[1] * density
-        return view.height > closedHeight * 1.6f
-    }
-
-    private fun showCompactNotice(appLabel: String, title: String) {
-        val view = overlayView ?: return
-        val params = windowParams ?: return
-        if (view.visibility != View.VISIBLE) return
-        val size = closedNotchSizeDp()
-        val density = resources.displayMetrics.density
-        val notice = compactNotice ?: CompactNoticeOverlay(this).also { compactNotice = it }
-        notice.show(appLabel, title, (size[0] * density).toInt(), (size[1] * density).toInt(), params.x, params.y, 2000L)
-    }
-
-    private fun triggerSinglePlugExpandIfNeeded(pct: Int) {
-        if (chargeExpandShownForCurrentPlug) return
-        chargeExpandShownForCurrentPlug = true
-        chargeSessionCounter++
-        val now = System.currentTimeMillis()
-        showNotificationNotice(
-            PeekAlert(
-                packageName = packageName,
-                appLabel = "Battery",
-                title = "Charging Connected",
-                text = "Charging started",
-                signature = "charge_plug_session|$chargeSessionCounter",
-                expiresAtMs = now + 4500L
-            )
-        )
-    }
-
-    private fun scrubBatteryPercent(text: String, title: String): String {
-        val combined = title + " " + text
-        if (!combined.contains("batter", ignoreCase = true) && !combined.contains("charg", ignoreCase = true)) {
-            return text
-        }
-        return text.replace(Regex("\\d{1,3}\\s*%"), "").replace(Regex("\\s{2,}"), " ").trim()
     }
 
     private val receiver = object : BroadcastReceiver() {
@@ -354,6 +251,7 @@ class NotchOverlayService : Service() {
                             triggerSinglePlugExpandIfNeeded(pct)
                         }
                     }
+
                     Intent.ACTION_POWER_CONNECTED -> {
                         val currentPct = if (lastBatteryPct >= 0) lastBatteryPct else 0
                         lastChargingState = true
@@ -362,6 +260,7 @@ class NotchOverlayService : Service() {
                         )
                         triggerSinglePlugExpandIfNeeded(currentPct)
                     }
+
                     Intent.ACTION_POWER_DISCONNECTED -> {
                         val currentPct = if (lastBatteryPct >= 0) lastBatteryPct else 0
                         lastChargingState = false
@@ -370,24 +269,28 @@ class NotchOverlayService : Service() {
                             BatteryTelemetry(percentage = currentPct, isCharging = false)
                         )
                     }
+
                     Intent.ACTION_SCREEN_OFF -> {
-                        val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+                        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                         if (prefs.getBoolean("pause_when_screen_off", true)) {
                             springMediaEngine?.onScreenStateChanged(false)
                             overlayView?.setScreenActive(false)
                         }
                     }
+
                     Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                         overlayView?.setScreenActive(true)
                         springMediaEngine?.onScreenStateChanged(true)
                         foregroundNotification?.let { startNotchForeground(it) }
                         fetchWeatherForecast()
                     }
+
                     Intent.ACTION_CONFIGURATION_CHANGED -> {
                         updateWindowVisibilityAndPosition()
                     }
+
                     "com.tenzo.notch.PEEK_NOTIFICATION" -> {
-                        val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+                        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                         if (prefs.getBoolean("smart_peek_enabled", true)) {
                             val pkg = intent.getStringExtra("pkg") ?: ""
                             val category = intent.getStringExtra("category") ?: "other"
@@ -418,23 +321,139 @@ class NotchOverlayService : Service() {
                             }
                         }
                     }
+
                     "com.tenzo.notch.EXPAND_NOTCH" -> {
                         springMediaEngine?.setExpandedTarget(true)
                         overlayView?.expandFromOutside()
                     }
+
                     "com.tenzo.notch.REFRESH_WEATHER" -> {
                         updateWindowVisibilityAndPosition()
                         overlayView?.loadPrefsAndUpdate()
                         fetchWeatherForecast()
                     }
+
                     else -> {
                         updateWindowVisibilityAndPosition()
                         overlayView?.loadPrefsAndUpdate()
                     }
                 }
-            } catch (ignored: Exception) {
+            } catch (_: Exception) {
             }
         }
+    }
+
+    private fun showNotificationNotice(peek: PeekAlert) {
+        springMediaEngine?.nudgeInteraction()
+        if (isNotchOpen()) {
+            overlayView?.showPeekAlertOnce(peek)
+        } else {
+            showCompactNotice(peek.appLabel, peek.title)
+        }
+    }
+
+    private fun addTouchStrip(wm: WindowManager, overlayType: Int, offsetXPx: Int, density: Float) {
+        try {
+            val strip = View(this)
+            strip.setOnClickListener { overlayView?.toggleExpand() }
+            val sp = WindowManager.LayoutParams(
+                ((closedNotchSizeDp()[0] + 48) * density).toInt(),
+                statusBarHeightPx(),
+                overlayType,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                x = offsetXPx
+                y = 0
+            }
+            wm.addView(strip, sp)
+            touchStrip = strip
+            touchStripParams = sp
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun removeTouchStrip() {
+        val strip = touchStrip ?: return
+        try {
+            windowManager?.removeView(strip)
+        } catch (_: Exception) {
+        }
+        touchStrip = null
+        touchStripParams = null
+    }
+
+    private fun statusBarHeightPx(): Int {
+        val id = resources.getIdentifier("status_bar_height", "dimen", "android")
+        return if (id > 0) {
+            resources.getDimensionPixelSize(id)
+        } else {
+            (24f * resources.displayMetrics.density).toInt()
+        }
+    }
+
+    private fun closedNotchSizeDp(): IntArray {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        var w = prefs.getInt("notch_width", 225)
+        var h = prefs.getInt("notch_height", 44)
+        if (prefs.getInt("notch_style", 0) == 3) {
+            w = (w * 0.84f).toInt().coerceAtLeast(130)
+            h = (h * 0.82f).toInt().coerceAtLeast(28)
+        }
+        return intArrayOf(w, h)
+    }
+
+    private fun isNotchOpen(): Boolean {
+        val view = overlayView ?: return false
+        val density = resources.displayMetrics.density
+        val closedHeight = closedNotchSizeDp()[1] * density
+        return view.height > closedHeight * 1.6f
+    }
+
+    private fun showCompactNotice(appLabel: String, title: String) {
+        val view = overlayView ?: return
+        val params = windowParams ?: return
+        if (view.visibility != View.VISIBLE) return
+        val size = closedNotchSizeDp()
+        val density = resources.displayMetrics.density
+        val notice = compactNotice ?: CompactNoticeOverlay(this).also { compactNotice = it }
+        notice.show(
+            appLabel = appLabel,
+            title = title,
+            widthPx = (size[0] * density).toInt(),
+            heightPx = (size[1] * density).toInt(),
+            xPx = params.x,
+            yPx = params.y,
+            durationMs = 2000L
+        )
+    }
+
+    private fun triggerSinglePlugExpandIfNeeded(pct: Int) {
+        if (chargeExpandShownForCurrentPlug) return
+        chargeExpandShownForCurrentPlug = true
+        chargeSessionCounter++
+        val now = System.currentTimeMillis()
+        showNotificationNotice(
+            PeekAlert(
+                packageName = packageName,
+                appLabel = "Battery",
+                title = "Charging Connected",
+                text = "Charging started",
+                signature = "charge_plug_session|$chargeSessionCounter",
+                expiresAtMs = now + 4500L
+            )
+        )
+    }
+
+    private fun scrubBatteryPercent(text: String, title: String): String {
+        val combined = "$title $text"
+        if (!combined.contains("batter", ignoreCase = true) && !combined.contains("charg", ignoreCase = true)) {
+            return text
+        }
+        return text.replace(Regex("\\d{1,3}\\s*%"), "").replace(Regex("\\s{2,}"), " ").trim()
     }
 
     private fun isPackageAllowedForPeek(pkg: String, rawFilter: String): Boolean {
@@ -452,6 +471,7 @@ class NotchOverlayService : Service() {
             TelephonyManager.CALL_STATE_OFFHOOK -> {
                 if (callStartTimeMs == null) callStartTimeMs = System.currentTimeMillis()
             }
+
             TelephonyManager.CALL_STATE_IDLE -> {
                 callStartTimeMs = null
             }
@@ -542,7 +562,7 @@ class NotchOverlayService : Service() {
                 WindowManager.LayoutParams.TYPE_SYSTEM_ALERT
             }
 
-            val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+            val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val density = resources.displayMetrics.density
             val topMarginPx = (prefs.getInt("notch_top_margin", 8) * density).toInt()
             val offsetXPx = (prefs.getInt("notch_offset_x", 0) * density).toInt()
@@ -573,14 +593,14 @@ class NotchOverlayService : Service() {
             view.post { updateWindowVisibilityAndPosition() }
             updateWindowVisibilityAndPosition()
             startWeatherAndLiveLoops()
-        } catch (ignored: Exception) {
+        } catch (_: Exception) {
             stopSelf()
         }
     }
 
     private fun saveOfflineWeatherCache(snap: WeatherSnapshot) {
         try {
-            val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+            val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val root = JSONObject().apply {
                 put("areaAndCity", snap.areaAndCity)
                 put("condition", snap.condition)
@@ -634,13 +654,13 @@ class NotchOverlayService : Service() {
                 put("dailyForecast", dArr)
             }
             prefs.edit().putString("offline_weather_cache_json", root.toString()).apply()
-        } catch (ignored: Exception) {
+        } catch (_: Exception) {
         }
     }
 
     private fun loadOfflineWeatherCache(): WeatherSnapshot? {
         return try {
-            val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+            val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val raw = prefs.getString("offline_weather_cache_json", null) ?: return null
             val obj = JSONObject(raw)
             val hourlyList = ArrayList<HourlySlot>()
@@ -705,7 +725,7 @@ class NotchOverlayService : Service() {
                 dailyForecast = dailyList,
                 isFromOfflineCache = true
             )
-        } catch (ignored: Exception) {
+        } catch (_: Exception) {
             null
         }
     }
@@ -726,7 +746,7 @@ class NotchOverlayService : Service() {
                 @Suppress("DEPRECATION")
                 tm.listen(legacyPhoneListener, PhoneStateListener.LISTEN_CALL_STATE)
             }
-        } catch (ignored: Exception) {
+        } catch (_: Exception) {
         }
     }
 
@@ -735,7 +755,7 @@ class NotchOverlayService : Service() {
         val view = overlayView ?: return
         val params = windowParams ?: return
         try {
-            val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+            val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val density = resources.displayMetrics.density
             val targetW = WindowManager.LayoutParams.WRAP_CONTENT
             val targetH = WindowManager.LayoutParams.WRAP_CONTENT
@@ -780,7 +800,7 @@ class NotchOverlayService : Service() {
             if (layoutChanged && view.isAttachedToWindow) {
                 wm.updateViewLayout(view, params)
             }
-        } catch (ignored: Exception) {
+        } catch (_: Exception) {
         }
     }
 
@@ -788,25 +808,24 @@ class NotchOverlayService : Service() {
         val intent = Intent(this, NotchActionReceiver::class.java).setAction(NotchActionReceiver.ACTION_OPEN_NOTCH)
         return PendingIntent.getBroadcast(
             this,
-            7002,
+            OPEN_NOTCH_REQUEST_CODE,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
     }
 
     private fun createForegroundNotification() {
-        val channelId = "tenzo_notch_service"
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val channel = NotificationChannel(
-                    channelId,
+                    CHANNEL_ID,
                     "LumaDynamicNotch Weather Island",
                     NotificationManager.IMPORTANCE_LOW
                 )
                 val manager = getSystemService(NotificationManager::class.java)
                 manager?.createNotificationChannel(channel)
             }
-            val notification: Notification = NotificationCompat.Builder(this, channelId)
+            val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
                 .setContentTitle("LumaDynamicNotch • Pro Weather Island")
                 .setContentText("Single-Plug Charge Peek & Soft Expanded Blur")
                 .setSmallIcon(android.R.drawable.ic_menu_compass)
@@ -818,7 +837,7 @@ class NotchOverlayService : Service() {
 
             foregroundNotification = notification
             startNotchForeground(notification)
-        } catch (ignored: Exception) {
+        } catch (_: Exception) {
         }
     }
 
@@ -829,21 +848,21 @@ class NotchOverlayService : Service() {
                 types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
             }
             try {
-                startForeground(7001, notification, types)
+                startForeground(NOTIFICATION_ID, notification, types)
                 return
-            } catch (ignored: Exception) {
+            } catch (_: Exception) {
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 try {
-                    startForeground(7001, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                    startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
                     return
-                } catch (ignored: Exception) {
+                } catch (_: Exception) {
                 }
             }
         }
         try {
-            startForeground(7001, notification)
-        } catch (ignored: Exception) {
+            startForeground(NOTIFICATION_ID, notification)
+        } catch (_: Exception) {
         }
     }
 
@@ -851,14 +870,14 @@ class NotchOverlayService : Service() {
         scope.launch {
             while (isActive) {
                 fetchWeatherForecast()
-                delay(300_000)
+                delay(300_000L)
             }
         }
         scope.launch {
             while (isActive) {
                 pollActiveMediaSession()
                 overlayView?.tickLiveActivity()
-                delay(650)
+                delay(650L)
             }
         }
     }
@@ -868,7 +887,7 @@ class NotchOverlayService : Service() {
         val appLabel = try {
             val info = packageManager.getApplicationInfo(pkg, 0)
             packageManager.getApplicationLabel(info).toString()
-        } catch (ignored: Exception) {
+        } catch (_: Exception) {
             pkg.substringAfterLast(".").replaceFirstChar { it.uppercase() }
         }
 
@@ -887,7 +906,7 @@ class NotchOverlayService : Service() {
                 drawable.draw(c)
                 b
             }
-        } catch (ignored: Exception) {
+        } catch (_: Exception) {
             null
         }
         appIconCache[pkg] = bmp
@@ -919,10 +938,12 @@ class NotchOverlayService : Service() {
                 if (real) lastRealPlayAtByPackage[pkg] = nowElapsed
                 real
             }
+
             PlaybackState.STATE_PAUSED -> {
                 val lastPlay = lastRealPlayAtByPackage[pkg]
                 lastPlay != null && nowElapsed - lastPlay <= pausedGraceMs
             }
+
             else -> false
         }
     }
@@ -937,13 +958,13 @@ class NotchOverlayService : Service() {
     }
 
     private fun isMediaAppHidden(pkg: String): Boolean {
-        val hidden = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+        val hidden = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getString("media_hidden_pkgs", "") ?: ""
         return hidden.isNotEmpty() && hidden.split("|").contains(pkg)
     }
 
     private fun rememberMediaApp(pkg: String) {
-        val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val seen = seenMediaPkgs ?: (prefs.getString("media_seen_pkgs", "") ?: "")
             .split("|").filter { it.isNotBlank() }.toMutableSet().also { seenMediaPkgs = it }
         if (pkg.isBlank() || seen.contains(pkg) || seen.size >= 30) return
@@ -952,7 +973,7 @@ class NotchOverlayService : Service() {
     }
 
     private fun pollActiveMediaSession() {
-        val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         if (!prefs.getBoolean("media_pill_enabled", true)) {
             springMediaEngine?.clearMediaState()
             overlayView?.applyMediaState(MediaState(active = false))
@@ -1027,10 +1048,10 @@ class NotchOverlayService : Service() {
                 artwork = artBitmap
             )
             overlayView?.applyMediaState(state, controller = chosen)
-        } catch (ignored: SecurityException) {
+        } catch (_: SecurityException) {
             springMediaEngine?.clearMediaState()
             overlayView?.applyMediaState(MediaState(active = false))
-        } catch (ignored: Exception) {
+        } catch (_: Exception) {
         }
     }
 
@@ -1053,14 +1074,9 @@ class NotchOverlayService : Service() {
         return Pair(rawAge, phaseLabel)
     }
 
-    private fun isHighLandslideTerrain(elevationM: Double): Boolean {
-        return elevationM >= 700.0
-    }
+    private fun isHighLandslideTerrain(elevationM: Double): Boolean = elevationM >= 700.0
 
     private fun buildWeatherAlerts(
-        locationLabel: String,
-        lat: Double,
-        lon: Double,
         tempC: Double,
         feelsC: Double,
         highC: Double,
@@ -1081,7 +1097,7 @@ class NotchOverlayService : Service() {
                     code = "STORM",
                     title = "Thunderstorm Warning",
                     detail = "Lightning & gusty outflow risk nearby",
-                    severityColor = Color.parseColor("#FF453A")
+                    severityColor = android.graphics.Color.parseColor("#FF453A")
                 )
             )
         }
@@ -1094,7 +1110,7 @@ class NotchOverlayService : Service() {
                     code = "FLOOD",
                     title = "Flood & Flash Flood Alert",
                     detail = "Heavy rain ${String.format(Locale.US, "%.0f", precipSumMm)}mm • Avoid low-lying & nullah routes",
-                    severityColor = Color.parseColor("#FF2D55")
+                    severityColor = android.graphics.Color.parseColor("#FF2D55")
                 )
             )
         } else if (isModerateFloodRisk) {
@@ -1103,7 +1119,7 @@ class NotchOverlayService : Service() {
                     code = "FLOOD",
                     title = "Urban / River Flood Watch",
                     detail = "Rainfall ${String.format(Locale.US, "%.0f", precipSumMm)}mm • Waterlogging & drainage overflow risk",
-                    severityColor = Color.parseColor("#FF9F0A")
+                    severityColor = android.graphics.Color.parseColor("#FF9F0A")
                 )
             )
         }
@@ -1120,7 +1136,7 @@ class NotchOverlayService : Service() {
                     } else {
                         "Heavy rain + wind slope instability risk"
                     },
-                    severityColor = Color.parseColor("#FF6B00")
+                    severityColor = android.graphics.Color.parseColor("#FF6B00")
                 )
             )
         }
@@ -1131,7 +1147,7 @@ class NotchOverlayService : Service() {
                     code = "HEAT",
                     title = "Extreme Heatwave Alert",
                     detail = "Feels ${feelsC.toInt()}°C • High ${highC.toInt()}°C • Stay hydrated",
-                    severityColor = Color.parseColor("#FF6B00")
+                    severityColor = android.graphics.Color.parseColor("#FF6B00")
                 )
             )
         } else if (tempC >= 35.0 || feelsC >= 37.0) {
@@ -1140,7 +1156,7 @@ class NotchOverlayService : Service() {
                     code = "WARM",
                     title = "Heat Advisory",
                     detail = "Elevated heat stress • Feels ${feelsC.toInt()}°C",
-                    severityColor = Color.parseColor("#FF9F0A")
+                    severityColor = android.graphics.Color.parseColor("#FF9F0A")
                 )
             )
         }
@@ -1151,7 +1167,7 @@ class NotchOverlayService : Service() {
                     code = "WIND",
                     title = "High Wind Warning",
                     detail = "Strong gusts up to ${windKmh.toInt()} km/h",
-                    severityColor = Color.parseColor("#64D2FF")
+                    severityColor = android.graphics.Color.parseColor("#64D2FF")
                 )
             )
         }
@@ -1162,7 +1178,7 @@ class NotchOverlayService : Service() {
                     code = "UV",
                     title = "High UV Radiation Alert",
                     detail = "UV Index ${uvIndex.toInt()} • Sun protection advised",
-                    severityColor = Color.parseColor("#FFD60A")
+                    severityColor = android.graphics.Color.parseColor("#FFD60A")
                 )
             )
         }
@@ -1173,7 +1189,7 @@ class NotchOverlayService : Service() {
                     code = "AQI",
                     title = "Unhealthy Air Quality",
                     detail = "US AQI $aqiUs • Limit prolonged outdoor exertion",
-                    severityColor = Color.parseColor("#FF453A")
+                    severityColor = android.graphics.Color.parseColor("#FF453A")
                 )
             )
         } else if (precipChance >= 75 && !isSevereFlood && !isModerateFloodRisk) {
@@ -1182,7 +1198,7 @@ class NotchOverlayService : Service() {
                     code = "RAIN",
                     title = "Heavy Rain Advisory",
                     detail = "Precipitation chance ${precipChance}% • ${String.format(Locale.US, "%.0f", precipSumMm)}mm",
-                    severityColor = Color.parseColor("#0A84FF")
+                    severityColor = android.graphics.Color.parseColor("#0A84FF")
                 )
             )
         }
@@ -1194,7 +1210,7 @@ class NotchOverlayService : Service() {
         return try {
             val clean = if (isoString.length >= 16) isoString.substring(0, 16) else isoString
             SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.getDefault()).parse(clean)?.time
-        } catch (ignored: Exception) {
+        } catch (_: Exception) {
             null
         }
     }
@@ -1233,6 +1249,7 @@ class NotchOverlayService : Service() {
                 if (firstDry != null) "Raining now • eases in ~${firstDry.minuteOffset}m"
                 else "Active rain across next 60m"
             }
+
             firstWet != null -> "Rain possible in ~${firstWet.minuteOffset}m (${firstWet.precipProb}%)"
             else -> "Clear / Dry for next 60m"
         }
@@ -1242,16 +1259,16 @@ class NotchOverlayService : Service() {
         if (favs.isEmpty()) return emptyList()
         val result = ArrayList<FavoriteCityWeather>()
         for (loc in favs.take(WeatherStore.MAX_FAVORITES)) {
+            var conn: HttpURLConnection? = null
             try {
                 val urlStr =
                     "https://api.open-meteo.com/v1/forecast?latitude=${loc.lat}&longitude=${loc.lon}" +
                         "&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m,is_day"
-                val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 5500
                     readTimeout = 5500
                 }
                 val body = conn.inputStream.bufferedReader().use { it.readText() }
-                conn.disconnect()
                 val cur = JSONObject(body).optJSONObject("current") ?: continue
                 val tC = cur.optDouble("temperature_2m", 0.0)
                 val hum = cur.optInt("relative_humidity_2m", 0)
@@ -1268,6 +1285,11 @@ class NotchOverlayService : Service() {
                     )
                 )
             } catch (_: Exception) {
+            } finally {
+                try {
+                    conn?.disconnect()
+                } catch (_: Exception) {
+                }
             }
         }
         return result
@@ -1276,7 +1298,7 @@ class NotchOverlayService : Service() {
     private fun fetchWeatherForecast() {
         scope.launch(Dispatchers.IO) {
             try {
-                val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+                val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 val weatherModeEnabled = WeatherStore.isEnabled(prefs)
                 val favoriteList = if (weatherModeEnabled) WeatherStore.getFavorites(prefs) else emptyList()
                 val activeFavId = WeatherStore.getActiveId(prefs)
@@ -1287,11 +1309,6 @@ class NotchOverlayService : Service() {
                 val activeOverrideLon = if (prefs.contains("quick_loc_lon")) prefs.getFloat("quick_loc_lon", 0f).toDouble() else null
                 val activeOverrideName = prefs.getString("quick_loc_name", null)
 
-                val useCustomCity = false
-                val customName = prefs.getString("custom_city_name", "") ?: ""
-                val customLat = prefs.getString("custom_city_lat", "")?.toDoubleOrNull()
-                val customLon = prefs.getString("custom_city_lon", "")?.toDoubleOrNull()
-
                 val targetCoords: Pair<Double, Double>?
                 val locationLabel: String
 
@@ -1301,9 +1318,6 @@ class NotchOverlayService : Service() {
                 } else if (!activeOverrideName.isNullOrBlank() && activeOverrideLat != null && activeOverrideLon != null && (activeOverrideLat != 0.0 || activeOverrideLon != 0.0)) {
                     targetCoords = Pair(activeOverrideLat, activeOverrideLon)
                     locationLabel = activeOverrideName
-                } else if (useCustomCity && customLat != null && customLon != null && customName.isNotBlank()) {
-                    targetCoords = Pair(customLat, customLon)
-                    locationLabel = customName
                 } else {
                     val forceFresh = prefs.getBoolean("gps_force_fresh", false)
                     targetCoords = resolveFreshDeviceCoordinates(forceFresh)
@@ -1343,24 +1357,36 @@ class NotchOverlayService : Service() {
                         "&daily=temperature_2m_max,temperature_2m_min,weather_code,sunrise,sunset,precipitation_probability_max,precipitation_sum" +
                         "&timezone=auto&forecast_days=14"
 
-                val conn = (URL(weatherUrl).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 8500
-                    readTimeout = 8500
+                var conn: HttpURLConnection? = null
+                val root = try {
+                    conn = (URL(weatherUrl).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 8500
+                        readTimeout = 8500
+                    }
+                    JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                } finally {
+                    try {
+                        conn?.disconnect()
+                    } catch (_: Exception) {
+                    }
                 }
-                val root = JSONObject(conn.inputStream.bufferedReader().readText())
-                conn.disconnect()
 
                 var aqiUs = 42
+                var aqiConn: HttpURLConnection? = null
                 try {
                     val aqiUrl = "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=$lat&longitude=$lon&current=us_aqi"
-                    val aqiConn = (URL(aqiUrl).openConnection() as HttpURLConnection).apply {
+                    aqiConn = (URL(aqiUrl).openConnection() as HttpURLConnection).apply {
                         connectTimeout = 4000
                         readTimeout = 4000
                     }
-                    val aqiRoot = JSONObject(aqiConn.inputStream.bufferedReader().readText())
-                    aqiConn.disconnect()
-                    aqiUs = aqiRoot.getJSONObject("current").optInt("us_aqi", 42)
-                } catch (ignored: Exception) {
+                    val aqiRoot = JSONObject(aqiConn.inputStream.bufferedReader().use { it.readText() })
+                    aqiUs = aqiRoot.optJSONObject("current")?.optInt("us_aqi", 42) ?: 42
+                } catch (_: Exception) {
+                } finally {
+                    try {
+                        aqiConn?.disconnect()
+                    } catch (_: Exception) {
+                    }
                 }
 
                 val current = root.getJSONObject("current")
@@ -1397,15 +1423,13 @@ class NotchOverlayService : Service() {
                 val dailyForecast = ArrayList<DailyForecastSlot>()
                 val dayCount = minOf(14, dailyMaxArr.length())
                 for (d in 0 until dayCount) {
-                    val dLabel = if (d == 0) {
-                        "Today"
-                    } else if (d == 1) {
-                        "Tom"
-                    } else {
-                        try {
+                    val dLabel = when (d) {
+                        0 -> "Today"
+                        1 -> "Tom"
+                        else -> try {
                             val parsed = dayFmtIn.parse(dailyTimeArr?.optString(d, "") ?: "")
                             if (parsed != null) dayFmtOut.format(parsed) else "D${d + 1}"
-                        } catch (ignored: Exception) {
+                        } catch (_: Exception) {
                             "D${d + 1}"
                         }
                     }
@@ -1492,9 +1516,6 @@ class NotchOverlayService : Service() {
 
                 val (lunarAge, moonPhaseName) = computeLunarAgeAndPhase()
                 val alerts = buildWeatherAlerts(
-                    locationLabel = locationLabel,
-                    lat = lat,
-                    lon = lon,
                     tempC = tempC,
                     feelsC = feelsC,
                     highC = highC,
@@ -1554,7 +1575,7 @@ class NotchOverlayService : Service() {
                 withContext(Dispatchers.Main) {
                     overlayView?.applyWeatherSnapshot(snapshot)
                 }
-            } catch (ignored: Exception) {
+            } catch (_: Exception) {
                 val cached = loadOfflineWeatherCache()
                 withContext(Dispatchers.Main) {
                     if (cached != null) {
@@ -1584,7 +1605,7 @@ class NotchOverlayService : Service() {
         for (p in providers) {
             val loc = try {
                 lm.getLastKnownLocation(p)
-            } catch (ignored: Exception) {
+            } catch (_: Exception) {
                 null
             }
             if (loc != null && (bestLast == null || loc.time > bestLast.time)) {
@@ -1610,24 +1631,30 @@ class NotchOverlayService : Service() {
                             override fun onLocationChanged(location: Location) {
                                 try {
                                     lm.removeUpdates(this)
-                                } catch (ignored: Exception) {
+                                } catch (_: Exception) {
                                 }
                                 if (cont.isActive) cont.resume(location)
                             }
+
                             @Deprecated("Deprecated in Java")
-                            override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
-                            override fun onProviderEnabled(provider: String) {}
-                            override fun onProviderDisabled(provider: String) {}
+                            override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {
+                            }
+
+                            override fun onProviderEnabled(provider: String) {
+                            }
+
+                            override fun onProviderDisabled(provider: String) {
+                            }
                         }
                         try {
                             lm.requestLocationUpdates(activeProvider, 0L, 0f, listener, Looper.getMainLooper())
                             cont.invokeOnCancellation {
                                 try {
                                     lm.removeUpdates(listener)
-                                } catch (ignored: Exception) {
+                                } catch (_: Exception) {
                                 }
                             }
-                        } catch (ignored: Exception) {
+                        } catch (_: Exception) {
                             if (cont.isActive) cont.resume(null)
                         }
                     }
@@ -1645,18 +1672,19 @@ class NotchOverlayService : Service() {
     private fun resolveMohallaLabel(lat: Double, lon: Double): String {
         val fromGeocoder = try {
             geocoderPlaceName(lat, lon)
-        } catch (ignored: Exception) {
+        } catch (_: Exception) {
             null
         }
         if (fromGeocoder != null && fromGeocoder.contains(",")) return fromGeocoder
         val fromMap = try {
             nominatimPlaceName(lat, lon)
-        } catch (ignored: Exception) {
+        } catch (_: Exception) {
             null
         }
         return fromMap ?: fromGeocoder ?: String.format(Locale.US, "%.2f°, %.2f°", lat, lon)
     }
 
+    @Suppress("DEPRECATION")
     private fun geocoderPlaceName(lat: Double, lon: Double): String? {
         val list = Geocoder(this, Locale.getDefault()).getFromLocation(lat, lon, 1)
         if (list.isNullOrEmpty()) return null
@@ -1672,12 +1700,13 @@ class NotchOverlayService : Service() {
     }
 
     private fun nominatimPlaceName(lat: Double, lon: Double): String? {
-        val url = URL(
-            "https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&addressdetails=1&accept-language=en" +
-                "&lat=${String.format(Locale.US, "%.6f", lat)}&lon=${String.format(Locale.US, "%.6f", lon)}"
-        )
-        val conn = url.openConnection() as HttpURLConnection
-        try {
+        var conn: HttpURLConnection? = null
+        return try {
+            val url = URL(
+                "https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&addressdetails=1&accept-language=en" +
+                    "&lat=${String.format(Locale.US, "%.6f", lat)}&lon=${String.format(Locale.US, "%.6f", lon)}"
+            )
+            conn = url.openConnection() as HttpURLConnection
             conn.connectTimeout = 4000
             conn.readTimeout = 4000
             conn.setRequestProperty("User-Agent", "LumaDynamicNotch/1.0 (Android)")
@@ -1690,44 +1719,25 @@ class NotchOverlayService : Service() {
             val city = listOf("city", "town", "municipality", "county", "state_district", "state")
                 .map { addr.optString(it, "") }
                 .firstOrNull { it.isNotBlank() }
-            return when {
+            when {
                 !area.isNullOrBlank() && !city.isNullOrBlank() && !area.equals(city, ignoreCase = true) -> "$area, $city"
                 !area.isNullOrBlank() -> area
                 !city.isNullOrBlank() -> city
                 else -> null
             }
         } finally {
-            conn.disconnect()
+            try {
+                conn?.disconnect()
+            } catch (_: Exception) {
+            }
         }
     }
 
     private fun todMsOfDay(iso: String): Long {
         val ms = parseLocalDayTimeMs(iso) ?: return -1L
-        val cal = java.util.Calendar.getInstance()
+        val cal = Calendar.getInstance()
         cal.timeInMillis = ms
-        return cal.get(java.util.Calendar.HOUR_OF_DAY) * 3_600_000L + cal.get(java.util.Calendar.MINUTE) * 60_000L
-    }
-
-    private fun resolveExactAreaAndCity(lat: Double, lon: Double): String {
-        return try {
-            val geocoder = Geocoder(this, Locale.getDefault())
-            val list = geocoder.getFromLocation(lat, lon, 1)
-            if (!list.isNullOrEmpty()) {
-                val addr = list[0]
-                val area = addr.subLocality ?: addr.thoroughfare ?: addr.subAdminArea
-                val city = addr.locality ?: addr.adminArea ?: addr.countryName
-                when {
-                    !area.isNullOrBlank() && !city.isNullOrBlank() && !area.equals(city, ignoreCase = true) -> "$area, $city"
-                    !city.isNullOrBlank() -> city
-                    !area.isNullOrBlank() -> area
-                    else -> String.format(Locale.US, "%.2f°, %.2f°", lat, lon)
-                }
-            } else {
-                String.format(Locale.US, "%.2f°, %.2f°", lat, lon)
-            }
-        } catch (ignored: Exception) {
-            String.format(Locale.US, "%.2f°, %.2f°", lat, lon)
-        }
+        return cal.get(Calendar.HOUR_OF_DAY) * 3_600_000L + cal.get(Calendar.MINUTE) * 60_000L
     }
 
     private fun checkIsGoldenHour(sunriseIso: String, sunsetIso: String): Boolean {
@@ -1737,7 +1747,7 @@ class NotchOverlayService : Service() {
             val ss = parseLocalDayTimeMs(sunsetIso) ?: return false
             val windowMs = 45 * 60 * 1000L
             abs(now - sr) <= windowMs || abs(now - ss) <= windowMs
-        } catch (ignored: Exception) {
+        } catch (_: Exception) {
             false
         }
     }
@@ -1761,6 +1771,7 @@ class NotchOverlayService : Service() {
             } else {
                 "night_clear"
             }
+
             2 -> if (windKmh >= 36.0) {
                 "windy"
             } else if (cloudCover >= 75) {
@@ -1768,6 +1779,7 @@ class NotchOverlayService : Service() {
             } else {
                 "partly_cloudy"
             }
+
             3 -> if (windKmh >= 38.0) "windy" else "grey_sky"
             45 -> if (humidity >= 88) "mist" else "fog"
             48 -> "fog"
@@ -1789,7 +1801,7 @@ class NotchOverlayService : Service() {
         if (isReceiverRegistered) {
             try {
                 unregisterReceiver(receiver)
-            } catch (ignored: Exception) {
+            } catch (_: Exception) {
             }
             isReceiverRegistered = false
         }
@@ -1797,7 +1809,7 @@ class NotchOverlayService : Service() {
             val tm = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
             @Suppress("DEPRECATION")
             tm?.listen(legacyPhoneListener, PhoneStateListener.LISTEN_NONE)
-        } catch (ignored: Exception) {
+        } catch (_: Exception) {
         }
         scope.cancel()
         overlayView?.stopAnimator()
@@ -1806,7 +1818,7 @@ class NotchOverlayService : Service() {
                 if (v.isAttachedToWindow) {
                     windowManager?.removeView(v)
                 }
-            } catch (ignored: Exception) {
+            } catch (_: Exception) {
             }
         }
         overlayView = null
@@ -1818,19 +1830,22 @@ class NotchNotificationListenerService : NotificationListenerService() {
 
     private fun notificationCategory(pkg: String, notification: Notification?, title: String, text: String): String {
         val lowerPkg = pkg.lowercase(Locale.US)
-        val lower = (title + " " + text).lowercase(Locale.US)
+        val lower = "$title $text".lowercase(Locale.US)
         val category = notification?.category
         return when {
             category == Notification.CATEGORY_CALL || lowerPkg.contains("dialer") ||
                 lowerPkg.contains("incallui") || lowerPkg == "com.android.phone" ||
                 lower.contains("missed call") || lower.contains("incoming call") -> "calls"
+
             lowerPkg.contains("bank") || lowerPkg.contains("wallet") || lowerPkg.contains("pay") ||
                 lower.contains("otp") || lower.contains("one-time") || lower.contains("verification code") ||
                 lower.contains("debited") || lower.contains("credited") || lower.contains("transaction") ||
                 lower.contains("upi") || lower.contains("payment") -> "money"
+
             lower.contains("login") || lower.contains("sign-in") || lower.contains("sign in") ||
                 lower.contains("new device") || lower.contains("password") || lower.contains("security") ||
                 lower.contains("suspicious") -> "security"
+
             category == Notification.CATEGORY_TRANSPORT || category == Notification.CATEGORY_PROGRESS ||
                 lowerPkg.contains("uber") || lowerPkg.contains("careem") || lowerPkg.contains("foodpanda") ||
                 lowerPkg.contains("talabat") || lowerPkg.contains("swiggy") || lowerPkg.contains("zomato") ||
@@ -1838,13 +1853,16 @@ class NotchNotificationListenerService : NotificationListenerService() {
                 lowerPkg.contains("doordash") || lowerPkg.contains("instacart") ||
                 lower.contains("arriving") || lower.contains("driver") || lower.contains("shipped") ||
                 lower.contains("courier") || lower.contains("rider") -> "deliveries"
+
             category == Notification.CATEGORY_MESSAGE || category == Notification.CATEGORY_EMAIL ||
                 lowerPkg.contains("whatsapp") || lowerPkg.contains("messag") || lowerPkg.contains("telegram") ||
                 lowerPkg.contains("messenger") || lowerPkg.contains("gmail") || lowerPkg.contains("outlook") ||
                 lowerPkg.contains("signal") -> "messages"
+
             lowerPkg.contains("weather") || lowerPkg.contains("accuweather") ||
                 lower.contains("flood") || lower.contains("heat") || lower.contains("storm") ||
                 lower.contains("warning") -> "weather"
+
             else -> "other"
         }
     }
@@ -1873,7 +1891,7 @@ class NotchNotificationListenerService : NotificationListenerService() {
             val appLabel = try {
                 val info = packageManager.getApplicationInfo(item.packageName, 0)
                 packageManager.getApplicationLabel(info).toString()
-            } catch (ignored: Exception) {
+            } catch (_: Exception) {
                 item.packageName.substringAfterLast(".")
             }
 
@@ -1887,7 +1905,7 @@ class NotchNotificationListenerService : NotificationListenerService() {
                     .putExtra("sig", sig)
                     .putExtra("category", notificationCategory(item.packageName, item.notification, title, text))
             )
-        } catch (ignored: Exception) {
+        } catch (_: Exception) {
         }
     }
 }
@@ -1896,7 +1914,7 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context?, intent: Intent?) {
         try {
             if (context != null && intent?.action == Intent.ACTION_BOOT_COMPLETED) {
-                val prefs = context.getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
+                val prefs = context.getSharedPreferences(NotchOverlayService.PREFS_NAME, Context.MODE_PRIVATE)
                 if (prefs.getBoolean("overlay_enabled", false)) {
                     val serviceIntent = Intent(context, NotchOverlayService::class.java)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -1906,7 +1924,7 @@ class BootReceiver : BroadcastReceiver() {
                     }
                 }
             }
-        } catch (ignored: Exception) {
+        } catch (_: Exception) {
         }
     }
 }
