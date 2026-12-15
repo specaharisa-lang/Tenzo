@@ -248,6 +248,7 @@ internal fun AnimatedNotchWeatherView.drawExpandedDashboard(canvas: Canvas, w: F
   val headerTitle = when (activeSwipeMode) {
     1 -> "Football Live"
     2 -> "Cricket Live"
+    3 -> "Trading View"
     else -> snapshot.areaAndCity
   }
   canvas.drawText(ellipsizeText(headerTitle, primaryTextPaint, titleAvailW), pad, pad + 14f * d, primaryTextPaint)
@@ -259,6 +260,7 @@ internal fun AnimatedNotchWeatherView.drawExpandedDashboard(canvas: Canvas, w: F
   val modeHint = when (activeSwipeMode) {
     1 -> "Swipe for " + swipeHintFor(1)
     2 -> "Swipe for " + swipeHintFor(2)
+    3 -> "Swipe for " + swipeHintFor(3)
     else -> if (statusNote.isNotBlank()) "${dateFmt.format(Date())} • $statusNote" else dateFmt.format(Date())
   }
   canvas.drawText(ellipsizeText(modeHint, secondaryTextPaint, titleAvailW + 12f * d), pad, pad + 28f * d, secondaryTextPaint)
@@ -306,6 +308,10 @@ internal fun AnimatedNotchWeatherView.drawExpandedDashboard(canvas: Canvas, w: F
     2 -> {
       val cTop = pad + 35f * d
       cricket.drawExpanded(canvas, pad, cTop, w - pad, contentBottom, d)
+    }
+    3 -> {
+      val tTop = pad + 35f * d
+      trading.drawExpanded(canvas, RectF(pad, tTop, w - pad, contentBottom))
     }
     else -> {
       val showSportsTab = sports.isEnabled()
