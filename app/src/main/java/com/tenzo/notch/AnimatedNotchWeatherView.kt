@@ -149,6 +149,8 @@ class AnimatedNotchWeatherView(
 
   // Paint for the app logo in the media pill. Filtered scaling keeps the logo smooth.
   internal val mediaIconPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+  // Time when the refresh icon was last tapped. The icon turns once from that moment, so the tap is visible.
+  internal var refreshSpinStartMs = 0L
 
   internal var lastGoalTestMs = 0L
   internal var touchStartX = 0f
@@ -763,6 +765,7 @@ class AnimatedNotchWeatherView(
       2 -> cricket.refreshNow()
       3 -> trading.refreshNow()
     }
+    refreshSpinStartMs = SystemClock.uptimeMillis()
     invalidate()
   }
 
