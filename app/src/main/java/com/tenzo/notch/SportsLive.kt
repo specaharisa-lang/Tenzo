@@ -65,6 +65,16 @@ data class FollowedTeam(
 object SportsStore {
     const val PREF_FOLLOWED = "sports_followed"
     const val PREF_CATALOG = "sports_catalog"
+    const val PREF_SELECTED_MATCH = "sports_selected_match"
+
+    // The match the user picked from the list. Empty when no match is picked.
+    fun getSelectedMatchId(prefs: SharedPreferences): String {
+        return prefs.getString(PREF_SELECTED_MATCH, "") ?: ""
+    }
+
+    fun setSelectedMatchId(prefs: SharedPreferences, matchId: String) {
+        prefs.edit().putString(PREF_SELECTED_MATCH, matchId).apply()
+    }
 
     fun toJson(list: List<FollowedTeam>): String {
         val arr = JSONArray()
@@ -163,6 +173,7 @@ class SportsLive(
     private val notchSansNormal: Typeface = Typeface.create("sans-serif", Typeface.NORMAL)
     private val density: Float = context.resources.displayMetrics.density
     private val googleLinkRect = RectF()
+    private val footballBackRect = RectF()
     private val googleLinkBg = Paint(Paint.ANTI_ALIAS_FLAG)
     private val googleLinkText = Paint(Paint.ANTI_ALIAS_FLAG)
 
@@ -604,7 +615,7 @@ class SportsLive(
     }
 
     fun drawCompactText(canvas: Canvas, rect: RectF, padX: Float) {
-        val m = pickMatch(System.currentTimeMillis()) ?: return
+        val m = displayMatch(System.currentTimeMillis()) ?: return
         val h = rect.height()
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
         p.color = Color.WHITE
@@ -620,7 +631,7 @@ class SportsLive(
     }
 
     fun drawScorecard(canvas: Canvas, rect: RectF) {
-        val m = pickMatch(System.currentTimeMillis())
+        val m = displayMatch(System.currentTimeMillis())
         if (m == null) {
             drawPlainCenteredText(canvas, emptyText(), rect.centerX(), rect.centerY(), (11f * density).coerceIn(10f, rect.height() * 0.33f), Color.WHITE)
             return
@@ -744,9 +755,90 @@ class SportsLive(
             drawPlainCenteredText(canvas, message, rect.centerX(), listRect.centerY(), 12f * density, Color.WHITE)
             return
         }
-        // Every match of the followed clubs and nations: live first, then coming matches, then finished ones.
+        // A picked match shows only its own summary. Otherwise every match of the followed clubs is listed.
+        val picked = selectedMatch()
+        if (picked != null) {
+            rowRects = emptyList()
+            drawFootballSummary(canvas, listRect, picked)
+            return
+        }
         val rows = matches.map { footballRow(it) }
         rowRects = SportsRows.draw(canvas, listRect, rows, density, notchSansTypeface, notchSansNormal)
+    }
+
+    // The match the user picked from the list. Null when no match is picked.
+    private fun selectedMatch(): SportsMatch? {
+        val id = SportsStore.getSelectedMatchId(prefs)
+        if (id.isBlank()) return null
+        return matches.firstOrNull { it.id == id }
+    }
+
+    // The picked match when there is one, otherwise the live match that is shown by default.
+    private fun displayMatch(now: Long): SportsMatch? = selectedMatch() ?: pickMatch(now)
+
+    // The picked match only: score and status at the top, then the goals and cards of both clubs.
+    private fun drawFootballSummary(canvas: Canvas, rect: RectF, m: SportsMatch) {
+        val d = density
+        // Back control at the top left: returns to the list of all matches.
+        footballBackRect.set(rect.left, rect.top, rect.left + 100f * d, rect.top + 16f * d)
+        val backPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        backPaint.color = Color.parseColor("#64D2FF")
+        backPaint.textSize = 9.4f * d
+        backPaint.typeface = notchSansTypeface
+        canvas.drawText("\u2039 All matches", rect.left + 2f * d, rect.top + 11f * d, backPaint)
+
+        // Header: both club logos, the score in the middle, and the status line under it.
+        val headTop = rect.top + 18f * d
+        val headH = ((rect.bottom - headTop) * 0.38f).coerceIn(36f * d, 54f * d)
+        val logoSize = (headH * 0.6f).coerceAtLeast(20f * d)
+        val midY = headTop + headH * 0.42f
+        drawLogo(canvas, m.home, rect.left + rect.width() * 0.16f, midY, logoSize, Color.parseColor("#0A84FF"))
+        drawLogo(canvas, m.away, rect.right - rect.width() * 0.16f, midY, logoSize, Color.parseColor("#FF453A"))
+        val scoreText = if (m.state == "pre") "vs" else "${m.home.score} - ${m.away.score}"
+        drawCenteredText(canvas, scoreText, rect.centerX(), midY, 15f * d, Color.WHITE)
+        val statusText = when (m.state) {
+            "in" -> minuteLabel(m)
+            "post" -> "FT"
+            else -> startLabel(m.startMs)
+        }
+        drawCenteredText(
+            canvas,
+            "${m.home.abbr}   $statusText   ${m.away.abbr}",
+            rect.centerX(),
+            headTop + headH * 0.9f,
+            9f * d,
+            Color.parseColor("#64D2FF"),
+            normal = true
+        )
+
+        // Divider, then the goals and cards of each club in two columns.
+        val divY = headTop + headH + 2f * d
+        val linePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        linePaint.color = Color.argb(110, 255, 255, 255)
+        linePaint.strokeWidth = 1.4f
+        canvas.drawLine(rect.left, divY, rect.right, divY, linePaint)
+        val lineH = 11f * d
+        val firstRowY = divY + lineH * 1.2f
+        val rowsFit = ((rect.bottom - firstRowY) / (lineH * 1.28f)).toInt().coerceIn(0, 8)
+        val colW = rect.width() / 2f
+        drawEventColumn(
+            canvas,
+            m.events.filter { it.teamId == m.home.id },
+            rect.left + colW * 0.03f,
+            firstRowY,
+            lineH,
+            Color.parseColor("#64D2FF"),
+            rowsFit
+        )
+        drawEventColumn(
+            canvas,
+            m.events.filter { it.teamId == m.away.id },
+            rect.left + colW * 1.03f,
+            firstRowY,
+            lineH,
+            Color.parseColor("#FFD60A"),
+            rowsFit
+        )
     }
 
     // One football match as a row: the two clubs, the score or kick-off time in the middle, and the status line.
@@ -778,10 +870,11 @@ class SportsLive(
         )
     }
 
-    // Taps on the Google bar open the match summary. A tap on one match row opens the summary of that match.
+    // Taps on the Google bar open the match summary. A tap on a row picks that match, and the back control
+    // returns to the list of all matches.
     fun handleExpandedTap(x: Float, y: Float): Boolean {
         if (googleLinkRect.width() > 0f && googleLinkRect.contains(x, y)) {
-            val m = pickMatch(System.currentTimeMillis())
+            val m = displayMatch(System.currentTimeMillis())
             if (m != null) {
                 openGoogleQuery("${m.home.name} vs ${m.away.name} football live score summary")
             } else {
@@ -790,10 +883,15 @@ class SportsLive(
             }
             return true
         }
+        if (selectedMatch() != null && footballBackRect.width() > 0f && footballBackRect.contains(x, y)) {
+            SportsStore.setSelectedMatchId(prefs, "")
+            onChange()
+            return true
+        }
         val index = rowRects.indexOfFirst { it.contains(x, y) }
-        if (index >= 0 && index < matches.size) {
-            val m = matches[index]
-            openGoogleQuery("${m.home.name} vs ${m.away.name} football match")
+        if (selectedMatch() == null && index >= 0 && index < matches.size) {
+            SportsStore.setSelectedMatchId(prefs, matches[index].id)
+            onChange()
             return true
         }
         return false
