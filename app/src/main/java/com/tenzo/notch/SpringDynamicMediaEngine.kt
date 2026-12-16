@@ -279,7 +279,6 @@ class SpringDynamicMediaEngine(
 
     fun setExpandedTarget(expanded: Boolean) {
         expandSpring.setTarget(if (expanded) 1f else 0f)
-        pulseSpring.setTarget(if (expanded) 1f else 0f)
         ensureAnimLoop()
     }
 
@@ -293,7 +292,19 @@ class SpringDynamicMediaEngine(
     }
 
     fun nudgeInteraction() {
+        pulseOnTouch()
+    }
+
+    /** One tap: the pulse springs up and comes back down, which the view draws as a short squeeze. */
+    fun pulseOnTouch() {
         pulseSpring.setTarget(1f)
+        ensureAnimLoop()
+        mainHandler.removeCallbacks(pulseReleaseRunnable)
+        mainHandler.postDelayed(pulseReleaseRunnable, 140L)
+    }
+
+    private val pulseReleaseRunnable = Runnable {
+        pulseSpring.setTarget(0f)
         ensureAnimLoop()
     }
 
@@ -409,6 +420,7 @@ class SpringDynamicMediaEngine(
 
     fun shutdown() {
         mainHandler.removeCallbacks(frameRunnable)
+        mainHandler.removeCallbacks(pulseReleaseRunnable)
         animLoopRunning = false
         lastArtworkBitmap = null
         currentSnapshot = DynamicMediaSnapshot()
