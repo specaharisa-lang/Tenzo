@@ -524,7 +524,7 @@ class NotchOverlayService : Service() {
 
             val engine = SpringDynamicMediaEngine(
                 context = this,
-                onVisualTick = { overlayView?.invalidate() },
+                onVisualTick = { overlayView?.onSpringTick() },
                 isScreenActive = { overlayView?.screenActive == true }
             ).also { springMediaEngine = it }
             view.attachSpringMediaEngine(engine)
