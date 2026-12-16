@@ -63,6 +63,7 @@ class AnimatedNotchWeatherView(
 
   // 0 = Weather (Default), 1 = Football, 2 = Cricket, 3 = Trading View
   internal var activeSwipeMode = 0
+  internal var notchThemeIndex = 0
 
   internal var activePeek: PeekAlert? = null
   internal var peekAutoExpanded = false
@@ -161,7 +162,7 @@ class AnimatedNotchWeatherView(
   internal var scrubbing = false
   internal var scrubRatio = 0f
   internal val extrasDotsRect = RectF()
-  internal val compactBackdropAlpha = 180
+  internal val compactBackdropAlpha = 214
   internal val extrasGoogleRect = RectF()
   internal val extrasGooglePaint = Paint(Paint.ANTI_ALIAS_FLAG)
   internal val extrasGoogleTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -283,12 +284,6 @@ class AnimatedNotchWeatherView(
   fun attachSpringMediaEngine(engine: SpringDynamicMediaEngine?) {
     springMediaEngine = engine
     val modeIdx = activeSwipeModes().indexOf(activeSwipeMode).coerceAtLeast(0).toFloat()
-    engine?.let {
-      // Bounce settings: a lower damping ratio lets the notch and the pages overshoot a little before they settle.
-      it.expandSpring.dampingRatio = 0.58f
-      it.pageSpring.dampingRatio = 0.60f
-      it.expandSpring.snapTo(expandProgress)
-    }
     engine?.snapPageIndex(modeIdx)
     engine?.setExpandedTarget(isExpanded)
     invalidate()
@@ -561,6 +556,8 @@ class AnimatedNotchWeatherView(
       chargeLimit80Enabled = prefs.getBoolean("charge_limit_80", false)
       mediaPillEnabled = prefs.getBoolean("media_pill_enabled", true)
       liveActivityEnabled = prefs.getBoolean("live_activity_enabled", true)
+      notchThemeIndex = prefs.getInt("notch_theme", 0)
+      NotchLiveHub.enabled = prefs.getBoolean(NotchLiveHub.PREF_ENABLED, true)
       smartPeekEnabled = prefs.getBoolean("smart_peek_enabled", true)
       forcedWeather = prefs.getString("forced_weather", "") ?: ""
 
@@ -621,14 +618,6 @@ class AnimatedNotchWeatherView(
       extrasOpen = false
       radarDragging = false
     }
-    if (springMediaEngine != null) {
-      // With the spring engine, expandProgress is moved by onSpringTick() with a bounce, not by the animator.
-      expandAnimator?.cancel()
-      expandAnimator = null
-      requestLayout()
-      invalidate()
-      return
-    }
     expandAnimator?.cancel()
     val target = if (isExpanded) 1f else 0f
     expandAnimator = ValueAnimator.ofFloat(expandProgress, target).apply {
@@ -643,20 +632,6 @@ class AnimatedNotchWeatherView(
     }
   }
 
-  // Called by the spring engine on every animation frame. The expansion follows the spring, so the notch
-  // overshoots a little and then settles (the bounce).
-  internal fun onSpringTick() {
-    val engine = springMediaEngine
-    if (engine != null) {
-      val springValue = engine.expandSpring.value
-      if (springValue != expandProgress) {
-        expandProgress = springValue
-        requestLayout()
-      }
-    }
-    invalidate()
-  }
-
   internal fun toggleExpand() {
     setExpandedState(!isExpanded)
   }
@@ -667,13 +642,14 @@ class AnimatedNotchWeatherView(
     if (sports.isEnabled()) modes.add(1)
     if (cricket.isEnabled()) modes.add(2)
     if (trading.isEnabled()) modes.add(3)
+    if (NotchLiveHub.snapshot().isNotEmpty()) modes.add(4)
     return modes.toIntArray()
   }
 
   internal fun swipeHintFor(mode: Int): String {
     return activeSwipeModes()
       .filter { it != mode }
-      .joinToString(" • ") { if (it == 0) "Weather" else if (it == 1) "Football" else if (it == 2) "Cricket" else "Trading" }
+      .joinToString(" • ") { if (it == 0) "Weather" else if (it == 1) "Football" else if (it == 2) "Cricket" else if (it == 3) "Trading" else "Live" }
   }
 
   internal fun cycleSwipeMode(step: Int = 1) {
@@ -681,8 +657,6 @@ class AnimatedNotchWeatherView(
     val current = modes.indexOf(activeSwipeMode).let { if (it < 0) 0 else it }
     val next = ((current + step) % modes.size + modes.size) % modes.size
     activeSwipeMode = modes[next]
-    // The page slides in from the page it came from: the spring starts at the old page and moves to the new one.
-    springMediaEngine?.snapPageIndex(current.toFloat())
     springMediaEngine?.setPageIndexTarget(next.toFloat())
     extrasOpen = false
     requestLayout()
@@ -1020,6 +994,10 @@ class AnimatedNotchWeatherView(
         touchStartX = tx
         touchStartY = ty
         touchMoved = false
+        if (islandRect.contains(tx, ty)) {
+          springMediaEngine?.pulseOnTouch()
+          performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
+        }
         radarDragging = false
         val density = resources.displayMetrics.density
         scrubbing = isExpanded && expandProgress > 0.85f && mediaPillEnabled && mediaState.active &&
@@ -1120,6 +1098,9 @@ class AnimatedNotchWeatherView(
             return true
           }
           if (activeSwipeMode == 3 && trading.handleExpandedTap(tx, ty)) {
+            return true
+          }
+          if (activeSwipeMode == 4 && handleLiveTap(tx, ty)) {
             return true
           }
           if ((activeSwipeMode == 1 || (activeSwipeMode == 0 && activeTab == 4)) && sports.handleExpandedTap(tx, ty)) {
@@ -1334,12 +1315,31 @@ class AnimatedNotchWeatherView(
     canvas.restoreToCount(saveIdx)
   }
 
+  private val liveHubListener: () -> Unit = { invalidate() }
+
+  override fun onAttachedToWindow() {
+    super.onAttachedToWindow()
+    NotchLiveHub.addListener(liveHubListener)
+  }
+
+  override fun onDetachedFromWindow() {
+    NotchLiveHub.removeListener(liveHubListener)
+    super.onDetachedFromWindow()
+  }
+
   override fun onDraw(canvas: Canvas) {
     super.onDraw(canvas)
 
     val w = width.toFloat()
     val h = height.toFloat()
     if (w <= 4f || h <= 4f) return
+
+    // Touch pulse: a short spring squeeze of the whole notch after each tap.
+    val pulseNow = springMediaEngine?.pulseSpring?.value ?: 0f
+    if (pulseNow > 0.002f) {
+      val pulseScale = 1f + 0.035f * pulseNow
+      canvas.scale(pulseScale, pulseScale, w / 2f, h / 2f)
+    }
 
     val d = resources.displayMetrics.density
     val pad = 3f * d
@@ -1918,11 +1918,6 @@ class AnimatedNotchWeatherView(
       return
     }
 
-    if (activeSwipeMode == 3 && trading.isEnabled()) {
-      trading.drawCompact(canvas, RectF(0f, 0f, w, h), d)
-      return
-    }
-
     if (liveActivityEnabled && callState == TelephonyManager.CALL_STATE_OFFHOOK) {
       val elapsedSec = ((System.currentTimeMillis() - (callStartTimeMs ?: System.currentTimeMillis())) / 1000L).toInt()
       val mins = elapsedSec / 60
@@ -1938,6 +1933,12 @@ class AnimatedNotchWeatherView(
 
       primaryTextPaint.textAlign = Paint.Align.RIGHT
       drawReadableText(canvas, formatTemp(snapshot.tempC), w - padX, centerY - (fm.ascent + fm.descent) / 2f, primaryTextPaint)
+      return
+    }
+
+    val liveNow = NotchLiveHub.snapshot()
+    if (liveNow.isNotEmpty() && activeSwipeMode != 1 && activeSwipeMode != 2) {
+      drawLiveCompactPill(canvas, w, h, d, liveNow.first(), liveNow.size)
       return
     }
 
