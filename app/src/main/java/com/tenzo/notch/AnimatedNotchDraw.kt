@@ -249,6 +249,7 @@ internal fun AnimatedNotchWeatherView.drawExpandedDashboard(canvas: Canvas, w: F
     1 -> "Football Live"
     2 -> "Cricket Live"
     3 -> "Trading View"
+    4 -> "Live Activities"
     else -> snapshot.areaAndCity
   }
   canvas.drawText(ellipsizeText(headerTitle, primaryTextPaint, titleAvailW), pad, pad + 14f * d, primaryTextPaint)
@@ -261,6 +262,7 @@ internal fun AnimatedNotchWeatherView.drawExpandedDashboard(canvas: Canvas, w: F
     1 -> dateFmt.format(Date()) + " • Swipe for " + swipeHintFor(1)
     2 -> dateFmt.format(Date()) + " • Swipe for " + swipeHintFor(2)
     3 -> dateFmt.format(Date()) + " • Swipe for " + swipeHintFor(3)
+    4 -> dateFmt.format(Date()) + " • Swipe for " + swipeHintFor(4)
     else -> if (statusNote.isNotBlank()) "${dateFmt.format(Date())} • $statusNote" else dateFmt.format(Date())
   }
   canvas.drawText(ellipsizeText(modeHint, secondaryTextPaint, titleAvailW + 12f * d), pad, pad + 28f * d, secondaryTextPaint)
@@ -310,12 +312,6 @@ internal fun AnimatedNotchWeatherView.drawExpandedDashboard(canvas: Canvas, w: F
   val stripReserve = (if (hasMedia) 36f * d else 0f) + (if (hasSportsStrip) 32f * d else 0f)
   val contentBottom = h - pad - stripReserve
 
-  // The page content slides in with the page spring: it starts offset towards the side it came from
-  // and settles with a small bounce.
-  val pageIndexNow = activeSwipeModes().indexOf(activeSwipeMode).coerceAtLeast(0).toFloat()
-  val pageSpringValue = springMediaEngine?.pageSpring?.value ?: pageIndexNow
-  canvas.save()
-  canvas.translate((pageSpringValue - pageIndexNow) * w * 0.22f, 0f)
   when (activeSwipeMode) {
     1 -> {
       val fTop = pad + 35f * d
@@ -328,6 +324,9 @@ internal fun AnimatedNotchWeatherView.drawExpandedDashboard(canvas: Canvas, w: F
     3 -> {
       val tTop = pad + 35f * d
       trading.drawExpanded(canvas, RectF(pad, tTop, w - pad, contentBottom))
+    }
+    4 -> {
+      drawLiveActivityPage(canvas, w, h, d, pad, pad + 35f * d, contentBottom)
     }
     else -> {
       val showSportsTab = sports.isEnabled()
@@ -374,7 +373,6 @@ internal fun AnimatedNotchWeatherView.drawExpandedDashboard(canvas: Canvas, w: F
       }
     }
   }
-  canvas.restore()
 
   var bottomY = h - pad
   if (hasSportsStrip) {
@@ -1506,7 +1504,7 @@ internal fun AnimatedNotchWeatherView.drawAtmosphericBackdrop(canvas: Canvas, w:
     return Color.argb(a, Color.red(colorInt), Color.green(colorInt), Color.blue(colorInt))
   }
 
-  val rawColors = when {
+  val rawColors = notchThemeColors(notchThemeIndex) ?: when {
     isGolden -> intArrayOf(
       Color.parseColor("#FF7A1A"),
       Color.parseColor("#B83B2A"),
