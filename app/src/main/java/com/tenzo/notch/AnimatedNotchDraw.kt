@@ -310,6 +310,12 @@ internal fun AnimatedNotchWeatherView.drawExpandedDashboard(canvas: Canvas, w: F
   val stripReserve = (if (hasMedia) 36f * d else 0f) + (if (hasSportsStrip) 32f * d else 0f)
   val contentBottom = h - pad - stripReserve
 
+  // The page content slides in with the page spring: it starts offset towards the side it came from
+  // and settles with a small bounce.
+  val pageIndexNow = activeSwipeModes().indexOf(activeSwipeMode).coerceAtLeast(0).toFloat()
+  val pageSpringValue = springMediaEngine?.pageSpring?.value ?: pageIndexNow
+  canvas.save()
+  canvas.translate((pageSpringValue - pageIndexNow) * w * 0.22f, 0f)
   when (activeSwipeMode) {
     1 -> {
       val fTop = pad + 35f * d
@@ -368,6 +374,7 @@ internal fun AnimatedNotchWeatherView.drawExpandedDashboard(canvas: Canvas, w: F
       }
     }
   }
+  canvas.restore()
 
   var bottomY = h - pad
   if (hasSportsStrip) {
