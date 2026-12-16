@@ -283,6 +283,12 @@ class AnimatedNotchWeatherView(
   fun attachSpringMediaEngine(engine: SpringDynamicMediaEngine?) {
     springMediaEngine = engine
     val modeIdx = activeSwipeModes().indexOf(activeSwipeMode).coerceAtLeast(0).toFloat()
+    engine?.let {
+      // Bounce settings: a lower damping ratio lets the notch and the pages overshoot a little before they settle.
+      it.expandSpring.dampingRatio = 0.58f
+      it.pageSpring.dampingRatio = 0.60f
+      it.expandSpring.snapTo(expandProgress)
+    }
     engine?.snapPageIndex(modeIdx)
     engine?.setExpandedTarget(isExpanded)
     invalidate()
@@ -615,6 +621,14 @@ class AnimatedNotchWeatherView(
       extrasOpen = false
       radarDragging = false
     }
+    if (springMediaEngine != null) {
+      // With the spring engine, expandProgress is moved by onSpringTick() with a bounce, not by the animator.
+      expandAnimator?.cancel()
+      expandAnimator = null
+      requestLayout()
+      invalidate()
+      return
+    }
     expandAnimator?.cancel()
     val target = if (isExpanded) 1f else 0f
     expandAnimator = ValueAnimator.ofFloat(expandProgress, target).apply {
@@ -627,6 +641,20 @@ class AnimatedNotchWeatherView(
       }
       start()
     }
+  }
+
+  // Called by the spring engine on every animation frame. The expansion follows the spring, so the notch
+  // overshoots a little and then settles (the bounce).
+  internal fun onSpringTick() {
+    val engine = springMediaEngine
+    if (engine != null) {
+      val springValue = engine.expandSpring.value
+      if (springValue != expandProgress) {
+        expandProgress = springValue
+        requestLayout()
+      }
+    }
+    invalidate()
   }
 
   internal fun toggleExpand() {
@@ -653,6 +681,8 @@ class AnimatedNotchWeatherView(
     val current = modes.indexOf(activeSwipeMode).let { if (it < 0) 0 else it }
     val next = ((current + step) % modes.size + modes.size) % modes.size
     activeSwipeMode = modes[next]
+    // The page slides in from the page it came from: the spring starts at the old page and moves to the new one.
+    springMediaEngine?.snapPageIndex(current.toFloat())
     springMediaEngine?.setPageIndexTarget(next.toFloat())
     extrasOpen = false
     requestLayout()
