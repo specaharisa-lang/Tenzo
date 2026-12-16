@@ -267,6 +267,7 @@ class CricketLive(
 
     private val googleLinkRect = RectF()
     private var cricketRowRects: List<RectF> = emptyList()
+    private val cricketBackRect = RectF()
     private var lastDisplayedMatch: CricketMatch? = null
 
     private val sansBold = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -399,10 +400,17 @@ class CricketLive(
             }
             return true
         }
-        // A tap on one match row opens the Google summary of that match.
+        // The back control of the summary returns to the list of all matches.
+        if (selectedCricketMatch() != null && cricketBackRect.width() > 0f && cricketBackRect.contains(x, y)) {
+            CricketStore.setSelectedMatchId(prefs, "")
+            onChange()
+            return true
+        }
+        // A tap on one row picks that match, so only its summary is shown.
         val index = cricketRowRects.indexOfFirst { it.contains(x, y) }
-        if (index >= 0 && index < matches.size) {
-            openGoogleSummary(matches[index])
+        if (selectedCricketMatch() == null && index >= 0 && index < matches.size) {
+            CricketStore.setSelectedMatchId(prefs, matches[index].id)
+            onChange()
             return true
         }
         return false
@@ -920,9 +928,95 @@ class CricketLive(
             canvas.drawText(message, listRect.centerX(), listRect.centerY() - (fm.ascent + fm.descent) / 2f, textPaint)
             return
         }
+        // A picked match shows only its own summary. Otherwise every match of the followed teams is listed.
+        val picked = selectedCricketMatch()
+        if (picked != null) {
+            cricketRowRects = emptyList()
+            drawCricketSummary(canvas, listRect, picked, d)
+            return
+        }
         // Every match of the followed teams: live first, then matches still to come, then finished ones.
         val rows = matches.map { cricketRow(it) }
         cricketRowRects = SportsRows.draw(canvas, listRect, rows, d, sansBold, sansNormal)
+    }
+
+    // The match the user picked from the list. Null when no match is picked.
+    private fun selectedCricketMatch(): CricketMatch? {
+        val id = CricketStore.getSelectedMatchId(prefs)
+        if (id.isBlank()) return null
+        return matches.firstOrNull { it.id == id }
+    }
+
+    // The picked match only: both scores, the status, the batters at the crease and the latest balls.
+    private fun drawCricketSummary(canvas: Canvas, rect: RectF, m: CricketMatch, d: Float) {
+        // Back control at the top left: returns to the list of all matches.
+        cricketBackRect.set(rect.left, rect.top, rect.left + 100f * d, rect.top + 16f * d)
+        textPaint.typeface = sansBold
+        textPaint.textSize = 9.4f * d
+        textPaint.textAlign = Paint.Align.LEFT
+        textPaint.color = Color.parseColor("#64D2FF")
+        canvas.drawText("\u2039 All matches", rect.left + 2f * d, rect.top + 11f * d, textPaint)
+
+        val top = rect.top + 20f * d
+        val a = m.teamA
+        val b = m.teamB
+        textPaint.typeface = sansBold
+        textPaint.textSize = 10.5f * d
+        textPaint.color = Color.WHITE
+        textPaint.textAlign = Paint.Align.LEFT
+        canvas.drawText(a.abbr.ifBlank { a.name }, rect.left + 4f * d, top + 12f * d, textPaint)
+        textPaint.textAlign = Paint.Align.RIGHT
+        canvas.drawText(b.abbr.ifBlank { b.name }, rect.right - 4f * d, top + 12f * d, textPaint)
+
+        textPaint.typeface = sansNormal
+        textPaint.textSize = 9.6f * d
+        textPaint.color = Color.parseColor("#E5E5EA")
+        textPaint.textAlign = Paint.Align.LEFT
+        canvas.drawText(cricketScoreText(a).ifBlank { "yet to bat" }, rect.left + 4f * d, top + 25f * d, textPaint)
+        textPaint.textAlign = Paint.Align.RIGHT
+        canvas.drawText(cricketScoreText(b).ifBlank { "yet to bat" }, rect.right - 4f * d, top + 25f * d, textPaint)
+
+        // Status of the match, in the middle.
+        textPaint.typeface = sansBold
+        textPaint.textSize = 9f * d
+        textPaint.textAlign = Paint.Align.CENTER
+        textPaint.color = if (m.isLive) Color.parseColor("#30D158") else Color.parseColor("#64D2FF")
+        canvas.drawText(m.statusText.take(60), rect.centerX(), top + 38f * d, textPaint)
+
+        // Batters at the crease. The batter on strike has a star.
+        textPaint.typeface = sansNormal
+        textPaint.textSize = 9.2f * d
+        textPaint.textAlign = Paint.Align.LEFT
+        textPaint.color = Color.WHITE
+        var y = top + 52f * d
+        for (bat in m.batters.take(2)) {
+            val star = if (bat.isOnStrike) "*" else " "
+            canvas.drawText("$star ${bat.name}  ${bat.runs} (${bat.balls})", rect.left + 4f * d, y, textPaint)
+            y += 12f * d
+        }
+
+        // Latest balls: a wicket in red, a six in green, a four in blue.
+        textPaint.typeface = sansBold
+        textPaint.textSize = 9f * d
+        var bx = rect.left + 4f * d
+        for (ball in m.recentBalls.takeLast(6)) {
+            textPaint.color = when {
+                ball.isWicket -> Color.parseColor("#FF453A")
+                ball.isBoundarySix -> Color.parseColor("#30D158")
+                ball.isBoundaryFour -> Color.parseColor("#64D2FF")
+                else -> Color.parseColor("#E5E5EA")
+            }
+            canvas.drawText(ball.label, bx, y, textPaint)
+            bx += textPaint.measureText(ball.label) + 9f * d
+        }
+        y += 12f * d
+
+        // The latest wicket, if there is one.
+        if (m.latestWicketText.isNotBlank()) {
+            textPaint.typeface = sansNormal
+            textPaint.color = Color.parseColor("#CBD5E1")
+            canvas.drawText(m.latestWicketText.take(60), rect.left + 4f * d, y, textPaint)
+        }
     }
 
     // Live matches first, then matches still to come, then finished ones.
