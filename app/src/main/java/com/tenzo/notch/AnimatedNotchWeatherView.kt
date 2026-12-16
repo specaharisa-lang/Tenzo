@@ -161,7 +161,7 @@ class AnimatedNotchWeatherView(
   internal var scrubbing = false
   internal var scrubRatio = 0f
   internal val extrasDotsRect = RectF()
-  internal val compactBackdropAlpha = 214
+  internal val compactBackdropAlpha = 180
   internal val extrasGoogleRect = RectF()
   internal val extrasGooglePaint = Paint(Paint.ANTI_ALIAS_FLAG)
   internal val extrasGoogleTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1885,6 +1885,11 @@ class AnimatedNotchWeatherView(
 
     if (activeSwipeMode == 2 && cricket.isEnabled()) {
       cricket.drawCompact(canvas, RectF(0f, 0f, w, h), d)
+      return
+    }
+
+    if (activeSwipeMode == 3 && trading.isEnabled()) {
+      trading.drawCompact(canvas, RectF(0f, 0f, w, h), d)
       return
     }
 
