@@ -495,6 +495,7 @@ class NotchOverlayService : Service() {
         try {
             windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
             createForegroundNotification()
+            NotchLiveHub.addListener(liveSummaryListener)
 
             val filter = IntentFilter().apply {
                 addAction("com.tenzo.notch.UPDATE_CONFIG")
@@ -524,7 +525,7 @@ class NotchOverlayService : Service() {
 
             val engine = SpringDynamicMediaEngine(
                 context = this,
-                onVisualTick = { overlayView?.onSpringTick() },
+                onVisualTick = { overlayView?.invalidate() },
                 isScreenActive = { overlayView?.screenActive == true }
             ).also { springMediaEngine = it }
             view.attachSpringMediaEngine(engine)
@@ -814,6 +815,38 @@ class NotchOverlayService : Service() {
         )
     }
 
+    private var lastLiveLine = ""
+
+    private val liveSummaryListener: () -> Unit = { refreshLiveSummaryNotification() }
+
+    private fun buildForegroundNotification(liveLine: String): Notification {
+        val contentText = if (liveLine.isNotBlank()) liveLine else "Single-Plug Charge Peek & Soft Expanded Blur"
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("LumaDynamicNotch • Pro Weather Island")
+            .setContentText(contentText)
+            .setSmallIcon(android.R.drawable.ic_menu_compass)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setContentIntent(openNotchPendingIntent())
+            .addAction(android.R.drawable.ic_menu_view, "Open notch", openNotchPendingIntent())
+            .build()
+    }
+
+    /** Keeps the lock-screen summary in step with the live items. Rebuilds only when the text changes. */
+    private fun refreshLiveSummaryNotification() {
+        try {
+            val line = NotchLiveHub.summaryLine()
+            if (line == lastLiveLine) return
+            lastLiveLine = line
+            val notification = buildForegroundNotification(line)
+            foregroundNotification = notification
+            val manager = getSystemService(NotificationManager::class.java)
+            manager?.notify(NOTIFICATION_ID, notification)
+        } catch (_: Exception) {
+        }
+    }
+
     private fun createForegroundNotification() {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -825,15 +858,7 @@ class NotchOverlayService : Service() {
                 val manager = getSystemService(NotificationManager::class.java)
                 manager?.createNotificationChannel(channel)
             }
-            val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
-                .setContentTitle("LumaDynamicNotch • Pro Weather Island")
-                .setContentText("Single-Plug Charge Peek & Soft Expanded Blur")
-                .setSmallIcon(android.R.drawable.ic_menu_compass)
-                .setPriority(NotificationCompat.PRIORITY_LOW)
-                .setOngoing(true)
-                .setContentIntent(openNotchPendingIntent())
-                .addAction(android.R.drawable.ic_menu_view, "Open notch", openNotchPendingIntent())
-                .build()
+            val notification: Notification = buildForegroundNotification(NotchLiveHub.summaryLine())
 
             foregroundNotification = notification
             startNotchForeground(notification)
@@ -1794,6 +1819,7 @@ class NotchOverlayService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         isRunning = false
+        NotchLiveHub.removeListener(liveSummaryListener)
         springMediaEngine?.shutdown()
         springMediaEngine = null
         removeTouchStrip()
@@ -1867,9 +1893,26 @@ class NotchNotificationListenerService : NotificationListenerService() {
         }
     }
 
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        try {
+            activeNotifications?.forEach { NotchLiveHub.capture(this, it) }
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        super.onNotificationRemoved(sbn)
+        try {
+            sbn?.key?.let { NotchLiveHub.remove(it) }
+        } catch (_: Exception) {
+        }
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         try {
             val item = sbn ?: return
+            NotchLiveHub.capture(this, item)
             if (item.packageName == packageName) return
             val extras = item.notification?.extras ?: return
             val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim() ?: ""
