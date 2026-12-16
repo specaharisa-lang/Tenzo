@@ -1125,6 +1125,97 @@ class MainActivity : AppCompatActivity() {
             tradingCard.addView(tradingMoreRow)
             mainLayout.addView(tradingCard)
 
+            mainLayout.addView(createSectionHeader("NOTCH COLOUR & LIVE ACTIVITIES"))
+            val liveColourCard = createIosCard()
+            val liveColourDensity = resources.displayMetrics.density
+            val liveColourRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val liveColourText = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
+            }
+            liveColourText.addView(TextView(this).apply {
+                text = "Live activities from other apps"
+                textSize = 15f
+                setTextColor(Color.WHITE)
+                paint.isFakeBoldText = true
+            })
+            liveColourText.addView(TextView(this).apply {
+                text = "Delivery and ride progress, timers and stopwatches from other apps show on the notch and as a summary on the lock screen."
+                textSize = 11.5f
+                setTextColor(Color.parseColor("#8E8E93"))
+            })
+            val liveColourSwitch = IosToggleSwitch(this).apply {
+                isChecked = prefs.getBoolean(NotchLiveHub.PREF_ENABLED, true)
+                setOnCheckedChangeListener { enabled ->
+                    prefs.edit().putBoolean(NotchLiveHub.PREF_ENABLED, enabled).apply()
+                    broadcastUpdate()
+                }
+            }
+            liveColourRow.addView(liveColourText)
+            liveColourRow.addView(liveColourSwitch)
+            liveColourCard.addView(liveColourRow)
+
+            liveColourCard.addView(TextView(this).apply {
+                text = "Notch background colour"
+                textSize = 15f
+                setTextColor(Color.WHITE)
+                paint.isFakeBoldText = true
+                setPadding(0, (18 * liveColourDensity).toInt(), 0, (8 * liveColourDensity).toInt())
+            })
+            val liveColourNames = arrayOf("Auto (weather)", "Black", "Deep blue", "Graphite", "Plum", "Forest")
+            val liveColourSwatches = arrayOf("#2C2C2E", "#0B0B0F", "#12407F", "#3A414B", "#4A1F5C", "#1F5C38")
+            val liveColourChips = ArrayList<TextView>()
+            var liveColourRowLayout: LinearLayout? = null
+            for (liveColourIndex in 0 until 6) {
+                if (liveColourIndex % 3 == 0) {
+                    val newRow = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = (6 * liveColourDensity).toInt() }
+                    }
+                    liveColourCard.addView(newRow)
+                    liveColourRowLayout = newRow
+                }
+                val chip = TextView(this).apply {
+                    textSize = 11.5f
+                    gravity = Gravity.CENTER
+                    setPadding(0, (10 * liveColourDensity).toInt(), 0, (10 * liveColourDensity).toInt())
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f).apply {
+                        marginEnd = if (liveColourIndex % 3 < 2) (6 * liveColourDensity).toInt() else 0
+                    }
+                }
+                liveColourRowLayout?.addView(chip)
+                liveColourChips.add(chip)
+            }
+            fun applyLiveColourChips(selected: Int) {
+                for (chipIndex in liveColourChips.indices) {
+                    val chip = liveColourChips[chipIndex]
+                    chip.background = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = 14f * liveColourDensity
+                        setColor(Color.parseColor(liveColourSwatches[chipIndex]))
+                        if (chipIndex == selected) setStroke((2 * liveColourDensity).toInt(), Color.WHITE)
+                    }
+                    chip.setTextColor(Color.WHITE)
+                    chip.paint.isFakeBoldText = chipIndex == selected
+                    chip.text = if (chipIndex == selected) "✓ " + liveColourNames[chipIndex] else liveColourNames[chipIndex]
+                }
+            }
+            applyLiveColourChips(prefs.getInt("notch_theme", 0))
+            liveColourChips.forEachIndexed { chipIndex, chip ->
+                chip.setOnClickListener {
+                    prefs.edit().putInt("notch_theme", chipIndex).apply()
+                    applyLiveColourChips(chipIndex)
+                    broadcastUpdate()
+                }
+            }
+            mainLayout.addView(liveColourCard)
+
             mainLayout.addView(createSectionHeader("EXPANDED NOTCH INFO"))
             val infoCard = createIosCard()
             val infoOptions = listOf(
