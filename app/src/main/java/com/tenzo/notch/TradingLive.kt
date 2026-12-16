@@ -48,6 +48,17 @@ object TradingStore {
     const val PREF_REFRESH = "trading_refresh_min"
     const val DEFAULT_REFRESH_MIN = 10
 
+    // The pair that the collapsed notch shows. Set by tapping a row on the trading page.
+    const val PREF_COMPACT = "trading_compact_key"
+
+    // The pair the collapsed notch shows: the one the user tapped, or the first chosen row by default.
+    fun compactKey(prefs: SharedPreferences): String {
+        val valid = selectedForexKeys(prefs).map { "fx:$it" } + selectedCryptoIds(prefs).map { "cr:$it" }
+        val saved = prefs.getString(PREF_COMPACT, "") ?: ""
+        if (saved.isNotEmpty() && valid.contains(saved)) return saved
+        return valid.firstOrNull() ?: ""
+    }
+
     fun refreshMinutes(prefs: SharedPreferences): Int {
         val minutes = prefs.getInt(PREF_REFRESH, DEFAULT_REFRESH_MIN)
         return if (minutes == 1 || minutes == 4 || minutes == 10) minutes else DEFAULT_REFRESH_MIN
@@ -146,6 +157,8 @@ class TradingLive(
     private val linkPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private val linkRect = RectF()
+    // Rows of the last drawn page, with the key of each row, so a tap can pick that pair.
+    private val rowBoxes = ArrayList<Pair<RectF, String>>()
 
     private val pollRunnable = object : Runnable {
         override fun run() {
@@ -322,6 +335,7 @@ class TradingLive(
     fun drawExpanded(canvas: Canvas, rect: RectF) {
         val d = density
         linkRect.setEmpty()
+        rowBoxes.clear()
         val linkH = 17f * d
         val mainBottom = (rect.bottom - linkH - 4f * d).coerceAtLeast(rect.top + 60f * d)
         val card = RectF(rect.left, rect.top, rect.right, mainBottom)
@@ -355,12 +369,14 @@ class TradingLive(
                 TradingStore.forexItem(forexKeys[i])?.let { item ->
                     val box = RectF(leftX, top, leftX + colW, top + rowH)
                     val iconText = if (item.kind == TradeKind.FX) TradingIcons.glyphForPair(item.key) else ""
+                    rowBoxes.add(Pair(box, "fx:" + item.key))
                     drawRow(canvas, box, item.label, quotes["fx:" + item.key], item.kind, iconText, rowH, scale)
                 }
             }
             if (i < cryptoIds.size) {
                 TradingStore.cryptoItem(cryptoIds[i])?.let { coin ->
                     val box = RectF(rightX, top, rightX + colW, top + rowH)
+                    rowBoxes.add(Pair(box, "cr:" + coin.id))
                     drawRow(canvas, box, coin.name, quotes["cr:" + coin.id], null, coin.symbol, rowH, scale)
                 }
             }
@@ -507,6 +523,48 @@ class TradingLive(
             }
             return true
         }
+        // A tap on one row picks that pair for the collapsed notch.
+        val hit = rowBoxes.firstOrNull { it.first.contains(x, y) }
+        if (hit != null) {
+            prefs.edit().putString(TradingStore.PREF_COMPACT, hit.second).apply()
+            onChange()
+            return true
+        }
         return false
+    }
+
+    // Collapsed notch on the trading page: the icon of the chosen pair on the left, its rate on the right.
+    fun drawCompact(canvas: Canvas, rect: RectF, d: Float) {
+        val key = TradingStore.compactKey(prefs)
+        if (key.isEmpty()) {
+            textPaint.typeface = sansBold
+            textPaint.textSize = (11f * d).coerceIn(10f, rect.height() * 0.33f)
+            textPaint.textAlign = Paint.Align.CENTER
+            textPaint.color = Color.parseColor("#CBD5E1")
+            val fm = textPaint.fontMetrics
+            canvas.drawText("Choose a pair", rect.centerX(), rect.centerY() - (fm.ascent + fm.descent) / 2f, textPaint)
+            return
+        }
+        val code = key.substringAfter(':')
+        val item = if (key.startsWith("fx:")) TradingStore.forexItem(code) else null
+        val coin = if (key.startsWith("cr:")) TradingStore.cryptoItem(code) else null
+        val iconSize = (rect.height() * 0.56f).coerceIn(12f * d, 22f * d)
+        val padX = 12f * d
+        val cy = rect.centerY()
+        if (item != null) {
+            drawIcon(canvas, item.kind, TradingIcons.glyphForPair(item.key), rect.left + padX + iconSize / 2f, cy, iconSize)
+        } else if (coin != null) {
+            drawIcon(canvas, null, coin.symbol, rect.left + padX + iconSize / 2f, cy, iconSize)
+        }
+        // The rate on the right side.
+        val quote = quotes[key]
+        val kind: TradeKind? = item?.kind
+        val priceText = if (quote == null) "--" else formatPrice(quote.price, kind)
+        textPaint.typeface = sansBold
+        textPaint.textSize = (rect.height() * 0.42f).coerceIn(10f * d, 16f * d)
+        textPaint.textAlign = Paint.Align.RIGHT
+        textPaint.color = Color.WHITE
+        val fm = textPaint.fontMetrics
+        canvas.drawText(priceText, rect.right - padX, cy - (fm.ascent + fm.descent) / 2f, textPaint)
     }
 }
