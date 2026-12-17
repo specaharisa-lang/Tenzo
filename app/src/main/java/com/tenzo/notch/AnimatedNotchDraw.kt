@@ -1446,7 +1446,7 @@ internal fun AnimatedNotchWeatherView.drawHazeVeil(canvas: Canvas, w: Float, h: 
   // Faint sun glow in the upper right.
   paint.shader = RadialGradient(
     w * 0.8f, h * 0.2f, w * 0.6f,
-    intArrayOf(Color.argb(44, 255, 218, 160), Color.argb(0, 255, 218, 160)),
+    intArrayOf(Color.argb(26, 235, 240, 246), Color.argb(0, 235, 240, 246)),
     null, Shader.TileMode.CLAMP
   )
   canvas.drawRect(0f, 0f, w, h, paint)
@@ -1460,7 +1460,7 @@ internal fun AnimatedNotchWeatherView.drawHazeVeil(canvas: Canvas, w: Float, h: 
     val alpha = 30 - i * 6
     paint.shader = RadialGradient(
       cx, cy, radius,
-      intArrayOf(Color.argb(alpha, 224, 212, 188), Color.argb(0, 224, 212, 188)),
+      intArrayOf(Color.argb(alpha, 205, 212, 222), Color.argb(0, 205, 212, 222)),
       null, Shader.TileMode.CLAMP
     )
     canvas.drawRect(0f, 0f, w, h, paint)
@@ -1468,7 +1468,7 @@ internal fun AnimatedNotchWeatherView.drawHazeVeil(canvas: Canvas, w: Float, h: 
   // A little more depth towards the bottom.
   paint.shader = LinearGradient(
     0f, h * 0.55f, 0f, h,
-    intArrayOf(Color.argb(0, 120, 108, 92), Color.argb(34, 120, 108, 92)),
+    intArrayOf(Color.argb(0, 96, 104, 116), Color.argb(34, 96, 104, 116)),
     null, Shader.TileMode.CLAMP
   )
   canvas.drawRect(0f, 0f, w, h, paint)
@@ -1602,10 +1602,15 @@ internal fun AnimatedNotchWeatherView.drawAtmosphericBackdrop(canvas: Canvas, w:
       Color.parseColor("#525B66"),
       Color.parseColor("#20252B")
     )
-    weatherCondition == "dust" || weatherCondition == "haze" -> intArrayOf(
+    weatherCondition == "dust" -> intArrayOf(
       Color.parseColor("#543A1E"),
       Color.parseColor("#78552E"),
       Color.parseColor("#2B1D0E")
+    )
+    weatherCondition == "haze" -> intArrayOf(
+      Color.parseColor("#3A4048"),
+      Color.parseColor("#56606B"),
+      Color.parseColor("#1E2329")
     )
     else -> if (isNight) {
       intArrayOf(Color.parseColor("#0D1322"), Color.parseColor("#182236"), Color.parseColor("#070A12"))
