@@ -139,6 +139,10 @@ class TradingLive(
 
     // Keys look like "fx:EURUSD" for rows of the forex list and "cr:bitcoin" for crypto rows.
     private val quotes = HashMap<String, TradingQuote>()
+    // Hit boxes of the rows on the expanded page, each with its quote key ("fx:EURUSD" or "cr:bitcoin").
+    private val pickRowRects = ArrayList<Pair<RectF, String>>()
+    // The row tapped last decides the pair that the collapsed notch shows. It is saved under this key.
+    private val pillPrefKey = "trading_pill_key"
     private var polling = false
     private var lastSignature = ""
 
@@ -266,6 +270,83 @@ class TradingLive(
         }
     }
 
+    // The pair the collapsed notch shows: the one tapped last, otherwise the first chosen row. Empty when none is chosen.
+    private fun pillKeyResolved(): String {
+        val saved = prefs.getString(pillPrefKey, "") ?: ""
+        if (saved.startsWith("fx:") && TradingStore.selectedForexKeys(prefs).contains(saved.removePrefix("fx:"))) return saved
+        if (saved.startsWith("cr:") && TradingStore.selectedCryptoIds(prefs).contains(saved.removePrefix("cr:"))) return saved
+        val firstFx = TradingStore.selectedForexKeys(prefs).firstOrNull()
+        if (firstFx != null) return "fx:" + firstFx
+        val firstCrypto = TradingStore.selectedCryptoIds(prefs).firstOrNull()
+        if (firstCrypto != null) return "cr:" + firstCrypto
+        return ""
+    }
+
+    fun hasCompactPill(): Boolean = isEnabled() && pillKeyResolved().isNotEmpty()
+
+    // Collapsed notch: the icon of the chosen pair on the left, turning slowly like a coin, and its rate with the
+    // change on the right. Shown only while trading mode is on.
+    fun drawCompactPill(canvas: Canvas, w: Float, h: Float, d: Float) {
+        val key = pillKeyResolved()
+        if (key.isEmpty()) return
+        val fx = if (key.startsWith("fx:")) TradingStore.forexItem(key.removePrefix("fx:")) else null
+        val coin = if (fx == null && key.startsWith("cr:")) TradingStore.cryptoItem(key.removePrefix("cr:")) else null
+        val kind: TradeKind? = fx?.kind
+        val label = fx?.label ?: coin?.symbol ?: ""
+        val iconText = if (fx != null && fx.kind == TradeKind.FX) TradingIcons.glyphForPair(fx.key) else (coin?.symbol ?: "")
+        val quote = quotes[key]
+
+        // The icon turns like a coin (its width follows a cosine) and bobs gently up and down.
+        val cycle = (System.currentTimeMillis() % 4000L) / 4000.0 * 2.0 * Math.PI
+        val spin = Math.abs(Math.cos(cycle)).toFloat().coerceAtLeast(0.22f)
+        val bob = (Math.sin(cycle) * 1.2 * d).toFloat()
+        val iconSize = (h * 0.5f).coerceIn(12f * d, 24f * d)
+        val pad = 12f * d
+        val iconX = pad + iconSize / 2f
+        val iconY = h / 2f + bob
+        canvas.save()
+        canvas.scale(spin, 1f, iconX, iconY)
+        drawIcon(canvas, kind, iconText, iconX, iconY, iconSize)
+        canvas.restore()
+
+        val pct = quote?.changePct
+        val changeText = when {
+            pct == null -> ""
+            pct > 0.0 -> "\u2191 " + String.format(Locale.US, "%+.2f%%", pct)
+            pct < 0.0 -> "\u2193 " + String.format(Locale.US, "%+.2f%%", pct)
+            else -> String.format(Locale.US, "%+.2f%%", pct)
+        }
+        val changeColor = when {
+            pct == null || pct == 0.0 -> Color.parseColor("#8E8E93")
+            pct > 0.0 -> Color.parseColor("#30D158")
+            else -> Color.parseColor("#FF453A")
+        }
+        val priceText = if (quote == null) "--" else formatPrice(quote.price, kind)
+        val baseline = h / 2f + 3.6f * d
+        textPaint.typeface = sansNormal
+        textPaint.textSize = 11f * d
+        textPaint.textAlign = Paint.Align.RIGHT
+        textPaint.color = changeColor
+        canvas.drawText(changeText, w - pad, baseline, textPaint)
+        val changeWidth = textPaint.measureText(changeText)
+        textPaint.color = Color.parseColor("#E5E5EA")
+        val priceRight = w - pad - changeWidth - 6f * d
+        canvas.drawText(priceText, priceRight, baseline, textPaint)
+        val priceWidth = textPaint.measureText(priceText)
+
+        // The label next to the icon, cut short if it would run into the rate.
+        val labelX = iconX + iconSize / 2f + 6f * d
+        val labelMax = priceRight - priceWidth - 6f * d - labelX
+        if (labelMax > 4f * d && label.isNotEmpty()) {
+            textPaint.typeface = sansBold
+            textPaint.textSize = 10.2f * d
+            textPaint.textAlign = Paint.Align.LEFT
+            textPaint.color = Color.WHITE
+            val shown = TextUtils.ellipsize(label, textPaint, labelMax, TextUtils.TruncateAt.END).toString()
+            canvas.drawText(shown, labelX, baseline, textPaint)
+        }
+    }
+
     // TradingView's scanner rows give the rate of each ticker. The change is the daily change in percent.
     private fun tradingViewTicker(item: ForexPairItem): String {
         return when (item.key) {
@@ -382,6 +463,7 @@ class TradingLive(
     fun drawExpanded(canvas: Canvas, rect: RectF) {
         val d = density
         linkRect.setEmpty()
+        pickRowRects.clear()
         val linkH = 17f * d
         val mainBottom = (rect.bottom - linkH - 4f * d).coerceAtLeast(rect.top + 60f * d)
         val card = RectF(rect.left, rect.top, rect.right, mainBottom)
@@ -416,12 +498,14 @@ class TradingLive(
                     val box = RectF(leftX, top, leftX + colW, top + rowH)
                     val iconText = if (item.kind == TradeKind.FX) TradingIcons.glyphForPair(item.key) else ""
                     drawRow(canvas, box, item.label, quotes["fx:" + item.key], item.kind, iconText, rowH, scale)
+                    pickRowRects.add(Pair(RectF(box), "fx:" + item.key))
                 }
             }
             if (i < cryptoIds.size) {
                 TradingStore.cryptoItem(cryptoIds[i])?.let { coin ->
                     val box = RectF(rightX, top, rightX + colW, top + rowH)
                     drawRow(canvas, box, coin.name, quotes["cr:" + coin.id], null, coin.symbol, rowH, scale)
+                    pickRowRects.add(Pair(RectF(box), "cr:" + coin.id))
                 }
             }
         }
@@ -560,6 +644,14 @@ class TradingLive(
 
     // Taps on the TradingView bar open the TradingView website. Returns true when the tap was used.
     fun handleExpandedTap(x: Float, y: Float): Boolean {
+        // A forex or crypto row was tapped: it becomes the pair that the collapsed notch shows.
+        for (row in pickRowRects) {
+            if (row.first.contains(x, y)) {
+                prefs.edit().putString(pillPrefKey, row.second).apply()
+                onChange()
+                return true
+            }
+        }
         if (linkRect.width() > 0f && linkRect.contains(x, y)) {
             try {
                 TradingViewActivity.open(context)
