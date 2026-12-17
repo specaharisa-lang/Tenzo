@@ -40,7 +40,8 @@ data class CricketTeamScore(
     val runs: Int,
     val wickets: Int,
     val oversText: String,
-    val isBatting: Boolean
+    val isBatting: Boolean,
+    val logoUrl: String = ""
 )
 
 data class CricketBallEvent(
@@ -505,6 +506,19 @@ class CricketLive(
         }
     }
 
+    // Cricket series that the ESPN headers list as active, read from three regions. Refreshed every 15 minutes.
+    private var cricketSeriesIds: List<String> = emptyList()
+    private var cricketSeriesFoundAt = 0L
+    private var cricketPollCount = 0
+    // Series whose last read had a live match. They are read on every refresh; all series every fourth read.
+    private val cricketLiveSeriesUrls = HashSet<String>()
+    // Note about the last read ("series read, events, for your teams"), shown when no match is found.
+    @Volatile
+    private var cricketReadNote = ""
+    // True while a read is running, so reads never pile up on the single worker thread.
+    @Volatile
+    private var cricketFetchRunning = false
+
     private fun fetchSafe() {
         // Read the followed teams again, so a team picked in settings is used at the very next refresh.
         followedTeams = CricketStore.followed(prefs)
@@ -512,72 +526,96 @@ class CricketLive(
         if (followedSnapshot.isEmpty()) {
             mainHandler.post {
                 matches = emptyList()
+                cricketReadNote = ""
                 onChange()
             }
             return
         }
-
+        if (cricketFetchRunning) return
+        cricketFetchRunning = true
         try {
             executor.execute {
-                val parsed = ArrayList<CricketMatch>()
                 try {
-                    val urls = ArrayList<String>(
-                        listOf(
-                            "https://site.api.espn.com/apis/site/v2/sports/cricket/scoreboard",
-                            "https://site.api.espn.com/apis/site/v2/sports/cricket/icc/scoreboard",
-                            "https://site.api.espn.com/apis/site/v2/sports/cricket/ipl/scoreboard",
-                            "https://site.api.espn.com/apis/site/v2/sports/cricket/psl/scoreboard",
-                            "https://site.api.espn.com/apis/site/v2/sports/cricket/bbl/scoreboard"
-                        )
-                    )
-                    // ESPN's cricket header lists the series that are active now. Their league ids are read from it,
-                    // and the matches the header already carries are used directly.
-                    val headerIds = LinkedHashSet<String>()
+                    val parsed = ArrayList<CricketMatch>()
+                    var seriesRead = 0
+                    var eventsRead = 0
+                    cricketPollCount++
+                    val now = System.currentTimeMillis()
                     val headerEvents = JSONArray()
-                    val headerBody = httpGetText("https://site.api.espn.com/apis/personalized/v2/scoreboard/header?sport=cricket&region=in&tz=Asia/Calcutta&t=${System.currentTimeMillis()}")
-                    if (headerBody != null) {
-                        try {
-                            val node: Any = try {
-                                JSONObject(headerBody)
+                    if (cricketSeriesIds.isEmpty() || now - cricketSeriesFoundAt > 15 * 60 * 1000L) {
+                        cricketSeriesFoundAt = now
+                        val found = LinkedHashSet<String>()
+                        for (region in listOf("in", "us", "gb")) {
+                            val body = httpGetText("https://site.api.espn.com/apis/personalized/v2/scoreboard/header?sport=cricket&region=$region&tz=UTC&t=$now") ?: continue
+                            try {
+                                val node: Any = try {
+                                    JSONObject(body)
+                                } catch (_: Exception) {
+                                    JSONArray(body)
+                                }
+                                collectCricketLeagueIds(node, found)
+                                collectCricketEvents(node, headerEvents)
                             } catch (_: Exception) {
-                                JSONArray(headerBody)
                             }
-                            collectCricketLeagueIds(node, headerIds)
-                            collectCricketEvents(node, headerEvents)
+                        }
+                        if (found.isNotEmpty()) {
+                            cricketSeriesIds = found.take(40)
+                        }
+                    }
+                    val range = dateRange()
+                    // Every fourth read covers all series; the other reads cover only the series that are live.
+                    val scanAll = cricketPollCount % 4 == 1
+                    val urls = ArrayList<String>()
+                    urls.add("https://site.api.espn.com/apis/site/v2/sports/cricket/scoreboard")
+                    urls.add("https://site.api.espn.com/apis/site/v2/sports/cricket/icc/scoreboard")
+                    urls.add("https://site.api.espn.com/apis/site/v2/sports/cricket/ipl/scoreboard")
+                    urls.add("https://site.api.espn.com/apis/site/v2/sports/cricket/psl/scoreboard")
+                    urls.add("https://site.api.espn.com/apis/site/v2/sports/cricket/bbl/scoreboard")
+                    for (id in cricketSeriesIds) {
+                        val url = "https://site.api.espn.com/apis/site/v2/sports/cricket/$id/scoreboard"
+                        if (scanAll || cricketLiveSeriesUrls.contains(url)) {
+                            urls.add(url)
+                        }
+                    }
+                    for (base in urls) {
+                        // The date range brings past and coming matches; a time stamp stops cached copies.
+                        val stamp = System.currentTimeMillis()
+                        val body = httpGetText("$base?dates=$range&t=$stamp") ?: httpGetText("$base?t=$stamp") ?: continue
+                        val events = parseCricketScoreboard(body)
+                        seriesRead++
+                        eventsRead += events.size
+                        if (events.any { cricketRank(it) == 0 }) {
+                            cricketLiveSeriesUrls.add(base)
+                        } else {
+                            cricketLiveSeriesUrls.remove(base)
+                        }
+                        parsed.addAll(events)
+                    }
+                    if (headerEvents.length() > 0) {
+                        try {
+                            parsed.addAll(parseCricketScoreboard(JSONObject().put("events", headerEvents).toString()))
                         } catch (_: Exception) {
                         }
                     }
-                    if (headerEvents.length() > 0) {
-                        parsed.addAll(parseCricketScoreboard(JSONObject().put("events", headerEvents).toString()))
-                    }
-                    for (leagueId in headerIds.take(12)) {
-                        val url = "https://site.api.espn.com/apis/site/v2/sports/cricket/$leagueId/scoreboard"
-                        if (!urls.contains(url)) urls.add(url)
-                    }
-                    val range = dateRange()
-                    for (base in urls) {
-                        // The date range brings past and coming matches. If it is refused, the plain list is used.
-                        // A time stamp in the address stops any cached copy from being used, so the newest score comes back.
-                        val stamp = System.currentTimeMillis()
-                        val body = httpGetText("$base?dates=$range&t=$stamp") ?: httpGetText("$base?t=$stamp") ?: continue
-                        parsed.addAll(parseCricketScoreboard(body))
+                    val strictFiltered = parsed
+                        .filter { m ->
+                            teamMatchesFollowList(m.teamA.name, m.teamA.abbr, m.teamA.id, followedSnapshot) ||
+                                teamMatchesFollowList(m.teamB.name, m.teamB.abbr, m.teamB.id, followedSnapshot)
+                        }
+                        .distinctBy { it.id }
+                    cricketReadNote = "Series read: " + seriesRead + "  \u2022  events: " + eventsRead + "  \u2022  for your teams: " + strictFiltered.size
+                    mainHandler.post {
+                        if (!polling) return@post
+                        applyMatches(strictFiltered)
                     }
                 } catch (_: Exception) {
-                }
-
-                // Strictly keep matches involving ONLY user-selected teams
-                val strictFiltered = parsed.filter { m ->
-                    val aMatch = teamMatchesFollowList(m.teamA.name, m.teamA.abbr, m.teamA.id, followedSnapshot)
-                    val bMatch = teamMatchesFollowList(m.teamB.name, m.teamB.abbr, m.teamB.id, followedSnapshot)
-                    aMatch || bMatch
-                }.distinctBy { it.id }
-
-                mainHandler.post {
-                    if (!polling) return@post
-                    applyMatches(strictFiltered)
+                    cricketReadNote = "Read failed, retrying on the next refresh"
+                } finally {
+                    cricketFetchRunning = false
                 }
             }
         } catch (_: Exception) {
+            cricketFetchRunning = false
         }
     }
 
@@ -717,7 +755,18 @@ class CricketLive(
         return out
     }
 
+    // The competitor as parsed, plus the team logo that ESPN gives for it.
     private fun parseCompetitor(c: JSONObject, fallbackId: String, fallbackAbbr: String): CricketTeamScore {
+        val base = parseCompetitorBase(c, fallbackId, fallbackAbbr)
+        val teamObj = c.optJSONObject("team") ?: JSONObject()
+        var logo = teamObj.optString("logo", "")
+        if (logo.isBlank()) {
+            logo = teamObj.optJSONArray("logos")?.optJSONObject(0)?.optString("href", "") ?: ""
+        }
+        return base.copy(logoUrl = logo)
+    }
+
+    private fun parseCompetitorBase(c: JSONObject, fallbackId: String, fallbackAbbr: String): CricketTeamScore {
         val teamObj = c.optJSONObject("team") ?: JSONObject()
         val id = teamObj.optString("id", fallbackId)
         val name = teamObj.optString("displayName", teamObj.optString("name", fallbackAbbr))
@@ -1069,6 +1118,11 @@ class CricketLive(
             else -> ""
         }
         if (message.isNotEmpty()) {
+            // The note tells what the last read found, so it is clear that the series were checked.
+            if (matches.isEmpty() && cricketReadNote.isNotEmpty() && followedTeams.isNotEmpty()) {
+                drawCricketText(canvas, cricketReadNote, listRect.centerX(), listRect.centerY() + 16f * d, 8.5f * d,
+                    Color.parseColor("#CBD5E1"), false, true, listRect.width() - 20f * d)
+            }
             cricketRowRects = emptyList()
             textPaint.typeface = sansBold
             textPaint.textSize = 12f * d
@@ -1081,6 +1135,56 @@ class CricketLive(
         // Every match of the followed teams: live first, then matches still to come, then finished ones.
         val rows = cricketListOrder().map { cricketRow(it) }
         cricketRowRects = SportsRows.draw(canvas, listRect, rows, d, sansBold, sansNormal)
+    }
+
+    // Team logo from ESPN, loaded once in the background and kept in a cache. Null until it has loaded.
+    private val cricketLogoCache = HashMap<String, android.graphics.Bitmap?>()
+    private val cricketLogoPending = HashSet<String>()
+
+    private fun cricketLogoFor(url: String): android.graphics.Bitmap? {
+        if (url.isEmpty()) return null
+        if (cricketLogoCache.containsKey(url)) return cricketLogoCache[url]
+        if (cricketLogoPending.add(url)) {
+            try {
+                executor.execute {
+                    val bmp = fetchCricketLogo(url)
+                    mainHandler.post {
+                        cricketLogoPending.remove(url)
+                        cricketLogoCache[url] = bmp
+                        onChange()
+                    }
+                }
+            } catch (_: Exception) {
+                cricketLogoPending.remove(url)
+            }
+        }
+        return null
+    }
+
+    private fun fetchCricketLogo(url: String): android.graphics.Bitmap? {
+        return try {
+            val conn = URL(url).openConnection() as HttpURLConnection
+            conn.connectTimeout = 7000
+            conn.readTimeout = 7000
+            val bytes = conn.inputStream.use { it.readBytes() }
+            conn.disconnect()
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    // A steady colour for a team without a logo, so each team keeps the same dot.
+    private fun teamBadgeColor(abbr: String): Int {
+        val palette = intArrayOf(
+            Color.parseColor("#0A84FF"),
+            Color.parseColor("#30D158"),
+            Color.parseColor("#FF9F0A"),
+            Color.parseColor("#BF5AF2"),
+            Color.parseColor("#FF453A"),
+            Color.parseColor("#64D2FF")
+        )
+        return palette[Math.abs(abbr.hashCode()) % palette.size]
     }
 
     // Summary of one match, drawn inside the notch. It shows both sides with runs/wickets and the overs in brackets,
@@ -1102,9 +1206,9 @@ class CricketLive(
         val maxW = right - left - 16f * d
         val step = 14f * d
         var y = top + 13f * d
-        fun row(text: String, size: Float, color: Int, bold: Boolean, center: Boolean, lineStep: Float) {
+        fun row(text: String, size: Float, color: Int, bold: Boolean, center: Boolean, lineStep: Float, xOffset: Float = 0f) {
             if (text.isBlank() || y + lineStep > mainBottom) return
-            drawCricketText(canvas, text, if (center) cx else left + 8f * d, y, size, color, bold, center, maxW)
+            drawCricketText(canvas, text, if (center) cx else left + 8f * d + xOffset, y, size, color, bold, center, maxW - xOffset)
             y += lineStep
         }
 
@@ -1113,7 +1217,15 @@ class CricketLive(
             val mark = if (team.isBatting) "\u25CF " else "\u25CB "
             val overs = if (team.oversText.isNotBlank()) "  (" + team.oversText + " ov)" else ""
             val color = if (team.isBatting) Color.WHITE else Color.parseColor("#C7C7CC")
-            row(mark + team.abbr.ifBlank { team.name } + "   " + team.runs + "/" + team.wickets + overs, 12f * d, color, true, false, 16f * d)
+            val logo = cricketLogoFor(team.logoUrl)
+            val lineTop = y
+            if (logo != null) {
+                canvas.drawBitmap(logo, null, RectF(left + 8f * d, lineTop - 3f * d, left + 8f * d + 15f * d, lineTop + 12f * d), null)
+            } else {
+                summaryBarPaint.color = teamBadgeColor(team.abbr)
+                canvas.drawCircle(left + 8f * d + 7.5f * d, lineTop + 4.5f * d, 7.5f * d, summaryBarPaint)
+            }
+            row(mark + team.abbr.ifBlank { team.name } + "   " + team.runs + "/" + team.wickets + overs, 12f * d, color, true, false, 16f * d, 19f * d)
         }
         val battingTeam = if (m.teamA.isBatting) m.teamA else if (m.teamB.isBatting) m.teamB else null
         val bowlingTeam = if (battingTeam == null) null else if (battingTeam == m.teamA) m.teamB else m.teamA
@@ -1176,12 +1288,13 @@ class CricketLive(
         return overs * 6 + balls
     }
 
-    // Live matches first, then up to 8 upcoming fixtures (soonest first), then up to 8 recent results (latest first).
+    // The list shows at most five matches: live ones first, then the next fixtures (soonest first),
+    // then recent results (latest first).
     private fun cricketListOrder(): List<CricketMatch> {
         val live = matches.filter { cricketRank(it) == 0 }
-        val upcoming = matches.filter { cricketRank(it) == 1 }.sortedBy { it.startMs }.take(8)
-        val recent = matches.filter { cricketRank(it) == 2 }.sortedByDescending { it.startMs }.take(8)
-        return live + upcoming + recent
+        val upcoming = matches.filter { cricketRank(it) == 1 }.sortedBy { it.startMs }
+        val recent = matches.filter { cricketRank(it) == 2 }.sortedByDescending { it.startMs }
+        return (live + upcoming + recent).take(5)
     }
 
     // Converts an ESPN time such as 2026-12-16T08:30Z to milliseconds. Returns 0 when it cannot be read.
