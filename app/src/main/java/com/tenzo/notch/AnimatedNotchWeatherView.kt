@@ -1937,13 +1937,13 @@ class AnimatedNotchWeatherView(
     }
 
     val liveNow = NotchLiveHub.snapshot()
-    if (liveNow.isNotEmpty() && activeSwipeMode != 1 && activeSwipeMode != 2) {
+    if (liveNow.isNotEmpty() && activeSwipeMode == 4) {
       drawLiveCompactPill(canvas, w, h, d, liveNow.first(), liveNow.size)
       return
     }
 
     // Collapsed notch: the pair picked on the trading page (animated icon on the left, rate on the right).
-    if (trading.hasCompactPill() && activeSwipeMode != 1 && activeSwipeMode != 2) {
+    if (activeSwipeMode == 3 && trading.hasCompactPill()) {
       trading.drawCompactPill(canvas, w, h, d)
       return
     }
