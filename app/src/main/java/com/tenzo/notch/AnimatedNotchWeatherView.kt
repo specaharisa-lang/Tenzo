@@ -1094,6 +1094,14 @@ class AnimatedNotchWeatherView(
         if (touchMoved) return true
 
         if (isExpanded && expandProgress > 0.85f) {
+          // A tap on the border of the expanded notch closes it. The content keeps a 16 dp margin, so the border is free.
+          val borderSidePx = 12f * resources.displayMetrics.density
+          val borderEdgePx = 10f * resources.displayMetrics.density
+          if (!islandRect.isEmpty && (tx < islandRect.left + borderSidePx || tx > islandRect.right - borderSidePx ||
+              ty < islandRect.top + borderEdgePx || ty > islandRect.bottom - borderEdgePx)) {
+            setExpandedState(false)
+            return true
+          }
           if (activeSwipeMode == 2 && cricket.handleExpandedTap(tx, ty)) {
             return true
           }
