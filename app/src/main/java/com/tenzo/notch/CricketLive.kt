@@ -428,7 +428,25 @@ class CricketLive(
         onChange()
     }
 
+    // The match whose summary is open on the expanded page. Null means the list of matches is shown.
+    private var summaryMatchId: String? = null
+    private val summaryBackRect = RectF()
+    private val summaryBarPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
     fun handleExpandedTap(x: Float, y: Float): Boolean {
+        // A summary is open: back returns to the list, and the web button opens the match summary in the browser.
+        val openId = summaryMatchId
+        if (openId != null) {
+            if (summaryBackRect.width() > 0f && summaryBackRect.contains(x, y)) {
+                summaryMatchId = null
+                onChange()
+                return true
+            }
+            if (googleLinkRect.width() > 0f && googleLinkRect.contains(x, y)) {
+                matches.firstOrNull { it.id == openId }?.let { openGoogleSummary(it) }
+            }
+            return true
+        }
         if (googleLinkRect.width() > 0f && googleLinkRect.contains(x, y)) {
             val m = pickMatch() ?: lastDisplayedMatch
             if (m != null) {
@@ -438,11 +456,12 @@ class CricketLive(
             }
             return true
         }
-        // A tap on one match row opens the Google summary of that match. The row order is the same as on screen.
+        // A tap on one match row opens that match's summary inside the notch. The row order is the same as on screen.
         val index = cricketRowRects.indexOfFirst { it.contains(x, y) }
         val ordered = cricketListOrder()
         if (index >= 0 && index < ordered.size) {
-            openGoogleSummary(ordered[index])
+            summaryMatchId = ordered[index].id
+            onChange()
             return true
         }
         return false
@@ -998,6 +1017,14 @@ class CricketLive(
     }
 
     fun drawExpanded(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float, d: Float) {
+        // A match summary is open: it replaces the list until the back button is pressed.
+        val openId = summaryMatchId
+        val openMatch = if (openId == null) null else matches.firstOrNull { it.id == openId }
+        if (openId != null && openMatch == null) summaryMatchId = null
+        if (openMatch != null) {
+            drawCricketSummary(canvas, left, top, right, bottom, d, openMatch)
+            return
+        }
         // The Google bar sits at the bottom, with the same size as before.
         val linkH = 17f * d
         val mainBottom = (bottom - linkH - 4f * d).coerceAtLeast(top + 28f * d)
@@ -1022,6 +1049,88 @@ class CricketLive(
         // Every match of the followed teams: live first, then matches still to come, then finished ones.
         val rows = cricketListOrder().map { cricketRow(it) }
         cricketRowRects = SportsRows.draw(canvas, listRect, rows, d, sansBold, sansNormal)
+    }
+
+    // Summary of one match, drawn inside the notch. It shows both sides with runs/wickets and the overs in brackets,
+    // the side batting now, the overs bowled and the balls left, the balls of this over, the batters on the crease and
+    // the latest wicket. The bottom bar goes back to the list (left) or opens the web summary (right).
+    private fun drawCricketSummary(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float, d: Float, m: CricketMatch) {
+        val barTop = (bottom - 17f * d).coerceAtLeast(top + 40f * d)
+        val mainBottom = barTop - 4f * d
+        val midX = left + (right - left) * 0.46f
+        summaryBackRect.set(left, barTop, midX - 3f * d, bottom)
+        googleLinkRect.set(midX + 3f * d, barTop, right, bottom)
+        summaryBarPaint.color = Color.argb(65, 10, 132, 255)
+        canvas.drawRoundRect(summaryBackRect, 8f * d, 8f * d, summaryBarPaint)
+        canvas.drawRoundRect(googleLinkRect, 8f * d, 8f * d, summaryBarPaint)
+        drawCricketText(canvas, "\u2039 All matches", summaryBackRect.centerX(), summaryBackRect.centerY() + 3.2f * d, 9.4f * d, Color.parseColor("#64D2FF"), true, true, summaryBackRect.width() - 6f * d)
+        drawCricketText(canvas, "Google Summary \u2192", googleLinkRect.centerX(), googleLinkRect.centerY() + 3.2f * d, 9.4f * d, Color.parseColor("#64D2FF"), true, true, googleLinkRect.width() - 6f * d)
+
+        val cx = (left + right) / 2f
+        val maxW = right - left - 16f * d
+        val step = 14f * d
+        var y = top + 13f * d
+        fun row(text: String, size: Float, color: Int, bold: Boolean, center: Boolean, lineStep: Float) {
+            if (text.isBlank() || y + lineStep > mainBottom) return
+            drawCricketText(canvas, text, if (center) cx else left + 8f * d, y, size, color, bold, center, maxW)
+            y += lineStep
+        }
+
+        row(cricketStatusLine(m, cricketRank(m) == 2), 9.4f * d, Color.parseColor("#8E8E93"), false, true, step)
+        for (team in listOf(m.teamA, m.teamB)) {
+            val mark = if (team.isBatting) "\u25CF " else "\u25CB "
+            val overs = if (team.oversText.isNotBlank()) "  (" + team.oversText + " ov)" else ""
+            val color = if (team.isBatting) Color.WHITE else Color.parseColor("#C7C7CC")
+            row(mark + team.abbr.ifBlank { team.name } + "   " + team.runs + "/" + team.wickets + overs, 12f * d, color, true, false, 16f * d)
+        }
+        val battingTeam = if (m.teamA.isBatting) m.teamA else if (m.teamB.isBatting) m.teamB else null
+        val bowlingTeam = if (battingTeam == null) null else if (battingTeam == m.teamA) m.teamB else m.teamA
+        if (battingTeam != null && bowlingTeam != null) {
+            val total = cricketTotalOvers(m)
+            val bowled = battingTeam.oversText.ifBlank { "0" }
+            val tail = if (total != null) " of " + total + " ov" else " ov"
+            val ballsLeft = if (total != null) (total * 6 - ballsFromOvers(bowled)).coerceAtLeast(0) else -1
+            val ballsText = if (ballsLeft >= 0) "  \u2022  Balls left: " + ballsLeft else ""
+            row("Bowling: " + bowlingTeam.abbr.ifBlank { bowlingTeam.name } + "  \u2022  Overs: " + bowled + tail + ballsText, 9.2f * d, Color.parseColor("#E5E5EA"), false, false, step)
+        }
+        val recent = m.recentBalls.takeLast(6)
+        if (recent.isNotEmpty()) {
+            row("This over: " + recent.joinToString("   ") { it.label }, 9.6f * d, Color.WHITE, false, false, step)
+        }
+        val batters = m.batters.take(2).joinToString("     ") { b ->
+            (if (b.isOnStrike) "* " else "") + b.name + " " + b.runs + " (" + b.balls + ")"
+        }
+        row(batters, 9.4f * d, Color.parseColor("#E5E5EA"), false, false, step)
+        if (m.latestWicketText.isNotBlank()) {
+            row("Last wicket: " + m.latestWicketText, 9.0f * d, Color.parseColor("#FFD60A"), false, false, step)
+        }
+    }
+
+    private fun drawCricketText(canvas: Canvas, text: String, x: Float, y: Float, size: Float, color: Int, bold: Boolean, center: Boolean, maxWidth: Float) {
+        textPaint.typeface = if (bold) sansBold else sansNormal
+        textPaint.textSize = size
+        textPaint.textAlign = if (center) Paint.Align.CENTER else Paint.Align.LEFT
+        textPaint.color = color
+        val shown = android.text.TextUtils.ellipsize(text, textPaint, maxWidth.coerceAtLeast(4f), android.text.TextUtils.TruncateAt.END).toString()
+        canvas.drawText(shown, x, y, textPaint)
+    }
+
+    // Total overs of the match, from its league or title. Null when the format is not known.
+    private fun cricketTotalOvers(m: CricketMatch): Int? {
+        val text = (m.league + " " + m.title).lowercase(Locale.US)
+        return when {
+            text.contains("odi") -> 50
+            text.contains("t20") -> 20
+            else -> null
+        }
+    }
+
+    // Overs in ESPN form ("15.2" means 15 overs and 2 balls) converted to balls.
+    private fun ballsFromOvers(text: String): Int {
+        val parts = text.trim().split('.')
+        val overs = parts.getOrNull(0)?.toIntOrNull() ?: 0
+        val balls = parts.getOrNull(1)?.toIntOrNull() ?: 0
+        return overs * 6 + balls
     }
 
     // Live matches first, then up to 8 upcoming fixtures (soonest first), then up to 8 recent results (latest first).
