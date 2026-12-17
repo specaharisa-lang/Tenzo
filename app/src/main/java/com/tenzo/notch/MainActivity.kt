@@ -1283,7 +1283,7 @@ class MainActivity : AppCompatActivity() {
                 "Golden Hour", "Night Clear", "Stargazing",
                 "Clouds", "Rain", "Thunder",
                 "Snow", "Drizzle", "Hail",
-                "Fog", "Mist", "Windy",
+                "Fog", "Mist", "Haze", "Windy",
                 "Dust"
             )
             weathers.forEach { weatherType ->
