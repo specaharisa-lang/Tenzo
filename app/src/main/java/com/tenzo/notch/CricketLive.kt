@@ -63,7 +63,9 @@ data class CricketMatch(
     val teamB: CricketTeamScore,
     val batters: List<CricketPlayerLine>,
     val recentBalls: List<CricketBallEvent>,
-    val latestWicketText: String
+    val latestWicketText: String,
+    val startMs: Long = 0L,
+    val state: String = ""
 )
 
 data class FollowedCricketTeam(
@@ -128,7 +130,44 @@ object CricketStore {
         CricketTeamCatalogItem("mst", "Melbourne Stars", "MS", "BBL • T20", listOf("melbourne stars", "melbourne", "stars", "mst", "bbl", "big bash", "t20")),
         CricketTeamCatalogItem("ps", "Perth Scorchers", "PS", "BBL • T20", listOf("perth scorchers", "perth", "scorchers", "ps", "bbl", "big bash", "t20")),
         CricketTeamCatalogItem("ss", "Sydney Sixers", "SS", "BBL • T20", listOf("sydney sixers", "sydney", "sixers", "ss", "bbl", "big bash", "t20")),
-        CricketTeamCatalogItem("st", "Sydney Thunder", "ST", "BBL • T20", listOf("sydney thunder", "sydney", "thunder", "st", "bbl", "big bash", "t20"))
+        CricketTeamCatalogItem("st", "Sydney Thunder", "ST", "BBL • T20", listOf("sydney thunder", "sydney", "thunder", "st", "bbl", "big bash", "t20")),
+        CricketTeamCatalogItem("zim", "Zimbabwe", "ZIM", "ICC • T20 • ODI • Test", listOf("zimbabwe", "zim", "chevrons", "icc", "t20")),
+        CricketTeamCatalogItem("ire", "Ireland", "IRE", "ICC • T20 • ODI • Test", listOf("ireland", "ire", "irl", "icc", "t20")),
+        CricketTeamCatalogItem("sco", "Scotland", "SCO", "ICC • T20 • ODI", listOf("scotland", "sco", "icc", "t20")),
+        CricketTeamCatalogItem("ned", "Netherlands", "NED", "ICC • T20 • ODI", listOf("netherlands", "ned", "holland", "icc", "t20")),
+        CricketTeamCatalogItem("nep", "Nepal", "NEP", "ICC • T20 • ODI", listOf("nepal", "nep", "icc", "t20")),
+        CricketTeamCatalogItem("uae", "United Arab Emirates", "UAE", "ICC • T20 • ODI", listOf("united arab emirates", "uae", "icc", "t20")),
+        CricketTeamCatalogItem("oma", "Oman", "OMA", "ICC • T20 • ODI", listOf("oman", "oma", "icc", "t20")),
+        CricketTeamCatalogItem("nam", "Namibia", "NAM", "ICC • T20 • ODI", listOf("namibia", "nam", "icc", "t20")),
+        CricketTeamCatalogItem("usa", "United States", "USA", "ICC • T20", listOf("united states", "usa", "icc", "t20")),
+        CricketTeamCatalogItem("can", "Canada", "CAN", "ICC • T20", listOf("canada", "can", "icc", "t20")),
+        CricketTeamCatalogItem("png", "Papua New Guinea", "PNG", "ICC • T20", listOf("papua new guinea", "png", "icc", "t20")),
+        CricketTeamCatalogItem("bar", "Barbados Royals", "BR", "CPL • T20", listOf("barbados royals", "barbados", "royals", "cpl", "t20")),
+        CricketTeamCatalogItem("gaw", "Guyana Amazon Warriors", "GAW", "CPL • T20", listOf("guyana amazon warriors", "guyana", "warriors", "cpl", "t20")),
+        CricketTeamCatalogItem("jt", "Jamaica Tallawahs", "JT", "CPL • T20", listOf("jamaica tallawahs", "jamaica", "tallawahs", "cpl", "t20")),
+        CricketTeamCatalogItem("slk", "St Lucia Kings", "SLK", "CPL • T20", listOf("st lucia kings", "saint lucia", "lucia", "cpl", "t20")),
+        CricketTeamCatalogItem("snp", "St Kitts & Nevis Patriots", "SNP", "CPL • T20", listOf("st kitts", "nevis", "patriots", "cpl", "t20")),
+        CricketTeamCatalogItem("tkr", "Trinbago Knight Riders", "TKR", "CPL • T20", listOf("trinbago knight riders", "trinbago", "knight riders", "cpl", "t20")),
+        CricketTeamCatalogItem("mict", "MI Cape Town", "MICT", "SA20 • T20", listOf("mi cape town", "cape town", "sa20", "t20")),
+        CricketTeamCatalogItem("sec", "Sunrisers Eastern Cape", "SEC", "SA20 • T20", listOf("sunrisers eastern cape", "eastern cape", "sa20", "t20")),
+        CricketTeamCatalogItem("dsg", "Durban's Super Giants", "DSG", "SA20 • T20", listOf("durban's super giants", "durban", "super giants", "sa20", "t20")),
+        CricketTeamCatalogItem("jsk", "Joburg Super Kings", "JSK", "SA20 • T20", listOf("joburg super kings", "joburg", "johannesburg", "sa20", "t20")),
+        CricketTeamCatalogItem("pr", "Paarl Royals", "PR", "SA20 • T20", listOf("paarl royals", "paarl", "sa20", "t20")),
+        CricketTeamCatalogItem("pc", "Pretoria Capitals", "PC", "SA20 • T20", listOf("pretoria capitals", "pretoria", "sa20", "t20")),
+        CricketTeamCatalogItem("akkr", "Abu Dhabi Knight Riders", "ADKR", "ILT20 • T20", listOf("abu dhabi knight riders", "abu dhabi", "ilt20", "t20")),
+        CricketTeamCatalogItem("dv", "Desert Vipers", "DV", "ILT20 • T20", listOf("desert vipers", "vipers", "ilt20", "t20")),
+        CricketTeamCatalogItem("dcp", "Dubai Capitals", "DCP", "ILT20 • T20", listOf("dubai capitals", "ilt20", "t20")),
+        CricketTeamCatalogItem("gg", "Gulf Giants", "GG", "ILT20 • T20", listOf("gulf giants", "ilt20", "t20")),
+        CricketTeamCatalogItem("mie", "MI Emirates", "MIE", "ILT20 • T20", listOf("mi emirates", "ilt20", "t20")),
+        CricketTeamCatalogItem("sw", "Sharjah Warriorz", "SW", "ILT20 • T20", listOf("sharjah warriorz", "sharjah", "ilt20", "t20")),
+        CricketTeamCatalogItem("oi", "Oval Invincibles", "OI", "The Hundred", listOf("oval invincibles", "invincibles", "the hundred", "hundred")),
+        CricketTeamCatalogItem("mo", "Manchester Originals", "MO", "The Hundred", listOf("manchester originals", "originals", "the hundred", "hundred")),
+        CricketTeamCatalogItem("ls", "London Spirit", "LS", "The Hundred", listOf("london spirit", "spirit", "the hundred", "hundred")),
+        CricketTeamCatalogItem("ns", "Northern Superchargers", "NS", "The Hundred", listOf("northern superchargers", "superchargers", "the hundred", "hundred")),
+        CricketTeamCatalogItem("tr", "Trent Rockets", "TR", "The Hundred", listOf("trent rockets", "rockets", "the hundred", "hundred")),
+        CricketTeamCatalogItem("wf", "Welsh Fire", "WF", "The Hundred", listOf("welsh fire", "welsh", "the hundred", "hundred")),
+        CricketTeamCatalogItem("bp", "Birmingham Phoenix", "BP", "The Hundred", listOf("birmingham phoenix", "phoenix", "the hundred", "hundred")),
+        CricketTeamCatalogItem("sb", "Southern Brave", "SB", "The Hundred", listOf("southern brave", "brave", "the hundred", "hundred"))
     )
 
     fun toJson(list: List<FollowedCricketTeam>): String {
@@ -399,10 +438,11 @@ class CricketLive(
             }
             return true
         }
-        // A tap on one match row opens the Google summary of that match.
+        // A tap on one match row opens the Google summary of that match. The row order is the same as on screen.
         val index = cricketRowRects.indexOfFirst { it.contains(x, y) }
-        if (index >= 0 && index < matches.size) {
-            openGoogleSummary(matches[index])
+        val ordered = cricketListOrder()
+        if (index >= 0 && index < ordered.size) {
+            openGoogleSummary(ordered[index])
             return true
         }
         return false
@@ -546,12 +586,12 @@ class CricketLive(
         }
     }
 
-    // Date window for the scoreboard: 3 days back to 14 days ahead, written as yyyyMMdd-yyyyMMdd.
+    // Date window for the scoreboard: 14 days back to 30 days ahead, written as yyyyMMdd-yyyyMMdd.
     private fun dateRange(): String {
         val fmt = SimpleDateFormat("yyyyMMdd", Locale.US)
         val now = System.currentTimeMillis()
         val day = 86400000L
-        return fmt.format(Date(now - 3 * day)) + "-" + fmt.format(Date(now + 14 * day))
+        return fmt.format(Date(now - 14 * day)) + "-" + fmt.format(Date(now + 30 * day))
     }
 
     private fun httpGetText(urlStr: String): String? {
@@ -620,7 +660,9 @@ class CricketLive(
                         teamB = tB,
                         batters = batters,
                         recentBalls = balls,
-                        latestWicketText = latestWicket
+                        latestWicketText = latestWicket,
+                        startMs = parseIsoMs(ev.optString("date", "")),
+                        state = state
                     )
                 )
             }
@@ -745,7 +787,7 @@ class CricketLive(
     }
 
     private fun applyMatches(list: List<CricketMatch>) {
-        matches = list.sortedWith(Comparator { a, b -> cricketRank(a) - cricketRank(b) })
+        matches = list.sortedWith(compareBy<CricketMatch>({ cricketRank(it) }, { if (cricketRank(it) == 2) -it.startMs else it.startMs }))
         val current = pickMatch()
         if (current != null && current.recentBalls.isNotEmpty()) {
             val lastBall = current.recentBalls.last()
@@ -978,16 +1020,50 @@ class CricketLive(
             return
         }
         // Every match of the followed teams: live first, then matches still to come, then finished ones.
-        val rows = matches.map { cricketRow(it) }
+        val rows = cricketListOrder().map { cricketRow(it) }
         cricketRowRects = SportsRows.draw(canvas, listRect, rows, d, sansBold, sansNormal)
+    }
+
+    // Live matches first, then up to 8 upcoming fixtures (soonest first), then up to 8 recent results (latest first).
+    private fun cricketListOrder(): List<CricketMatch> {
+        val live = matches.filter { cricketRank(it) == 0 }
+        val upcoming = matches.filter { cricketRank(it) == 1 }.sortedBy { it.startMs }.take(8)
+        val recent = matches.filter { cricketRank(it) == 2 }.sortedByDescending { it.startMs }.take(8)
+        return live + upcoming + recent
+    }
+
+    // Converts an ESPN time such as 2026-12-16T08:30Z to milliseconds. Returns 0 when it cannot be read.
+    private fun parseIsoMs(text: String): Long {
+        if (text.isBlank()) return 0L
+        for (pattern in listOf("yyyy-MM-dd'T'HH:mm'Z'", "yyyy-MM-dd'T'HH:mm:ss'Z'")) {
+            try {
+                val fmt = SimpleDateFormat(pattern, Locale.US)
+                fmt.timeZone = java.util.TimeZone.getTimeZone("UTC")
+                val parsed = fmt.parse(text)
+                if (parsed != null) return parsed.time
+            } catch (_: Exception) {
+            }
+        }
+        return 0L
     }
 
     // Live matches first, then matches still to come, then finished ones.
     private fun cricketRank(m: CricketMatch): Int {
         if (m.isLive) return 0
+        // ESPN marks a finished match "post" and a match still to come "pre"; the status words are the fallback.
+        if (m.state == "post") return 2
+        if (m.state == "pre") return 1
         val s = m.statusText.lowercase(Locale.US)
         val finished = s.contains("won") || s.contains("draw") || s.contains("tied") || s.contains("no result")
         return if (finished) 2 else 1
+    }
+
+    // Status line of a row: a finished match shows its date before the result, an upcoming one shows ESPN's time text.
+    private fun cricketStatusLine(m: CricketMatch, finished: Boolean): String {
+        val base = m.statusText.ifBlank { if (m.isLive) "LIVE" else "Upcoming" }
+        if (!finished || m.startMs <= 0L) return base
+        val day = SimpleDateFormat("d MMM", Locale.US).format(Date(m.startMs))
+        return "$day • $base"
     }
 
     // One cricket match as a row: the two teams with their score and overs, "v" in the middle, and the status.
@@ -1002,7 +1078,7 @@ class CricketLive(
             rightSub = cricketScoreText(b),
             centerText = "v",
             centerIsScore = false,
-            status = m.statusText.ifBlank { if (m.isLive) "LIVE" else "Upcoming" },
+            status = cricketStatusLine(m, finished),
             statusColor = when {
                 m.isLive -> Color.parseColor("#30D158")
                 finished -> Color.parseColor("#8E8E93")
