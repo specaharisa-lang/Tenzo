@@ -88,6 +88,10 @@ object CricketStore {
     const val PREF_ENABLED = "cricket_mode_enabled"
     const val PREF_SELECTED_MATCH_ID = "cricket_selected_match_id"
 
+    // The last list of matches the service read. The settings screen uses it when no notch module is attached.
+    @Volatile
+    var lastMatches: List<CricketMatch> = emptyList()
+
     val TEAM_CATALOG: List<CricketTeamCatalogItem> = listOf(
         // National / ICC / T20 / ODI / Test Teams
         CricketTeamCatalogItem("pak", "Pakistan", "PAK", "ICC • T20 • ODI • Test", listOf("pakistan", "pak", "men in green", "shaheens", "icc", "t20")),
@@ -461,6 +465,7 @@ class CricketLive(
         val ordered = cricketListOrder()
         if (index >= 0 && index < ordered.size) {
             summaryMatchId = ordered[index].id
+            CricketStore.setSelectedMatchId(prefs, ordered[index].id)
             onChange()
             return true
         }
@@ -501,6 +506,8 @@ class CricketLive(
     }
 
     private fun fetchSafe() {
+        // Read the followed teams again, so a team picked in settings is used at the very next refresh.
+        followedTeams = CricketStore.followed(prefs)
         val followedSnapshot = followedTeams.toList()
         if (followedSnapshot.isEmpty()) {
             mainHandler.post {
@@ -523,9 +530,27 @@ class CricketLive(
                             "https://site.api.espn.com/apis/site/v2/sports/cricket/bbl/scoreboard"
                         )
                     )
-                    // Bilateral tours and other series that are active now are added by their ESPN league id.
-                    refreshActiveCricketLeagues()
-                    for (leagueId in activeCricketLeagueIds) {
+                    // ESPN's cricket header lists the series that are active now. Their league ids are read from it,
+                    // and the matches the header already carries are used directly.
+                    val headerIds = LinkedHashSet<String>()
+                    val headerEvents = JSONArray()
+                    val headerBody = httpGetText("https://site.api.espn.com/apis/personalized/v2/scoreboard/header?sport=cricket&region=in&tz=Asia/Calcutta&t=${System.currentTimeMillis()}")
+                    if (headerBody != null) {
+                        try {
+                            val node: Any = try {
+                                JSONObject(headerBody)
+                            } catch (_: Exception) {
+                                JSONArray(headerBody)
+                            }
+                            collectCricketLeagueIds(node, headerIds)
+                            collectCricketEvents(node, headerEvents)
+                        } catch (_: Exception) {
+                        }
+                    }
+                    if (headerEvents.length() > 0) {
+                        parsed.addAll(parseCricketScoreboard(JSONObject().put("events", headerEvents).toString()))
+                    }
+                    for (leagueId in headerIds.take(12)) {
                         val url = "https://site.api.espn.com/apis/site/v2/sports/cricket/$leagueId/scoreboard"
                         if (!urls.contains(url)) urls.add(url)
                     }
@@ -556,33 +581,7 @@ class CricketLive(
         }
     }
 
-    // Series that ESPN lists as active now, read from its cricket header feed and refreshed every 30 minutes.
-    private var activeCricketLeagueIds: List<String> = emptyList()
-    private var activeCricketLeagueIdsAt = 0L
-
-    private fun refreshActiveCricketLeagues() {
-        val now = System.currentTimeMillis()
-        if (now - activeCricketLeagueIdsAt < 30 * 60 * 1000L) return
-        activeCricketLeagueIdsAt = now
-        val body = httpGetText(
-            "https://site.api.espn.com/apis/personalized/v2/scoreboard/header?sport=cricket&region=in&tz=Asia/Calcutta&t=$now"
-        ) ?: return
-        val found = LinkedHashSet<String>()
-        try {
-            val node: Any = try {
-                JSONObject(body)
-            } catch (_: Exception) {
-                JSONArray(body)
-            }
-            collectCricketLeagueIds(node, found)
-        } catch (_: Exception) {
-        }
-        if (found.isNotEmpty()) {
-            activeCricketLeagueIds = found.take(12)
-        }
-    }
-
-    // Walks the whole header response and keeps every value stored under a "leagueId" key.
+    // Walks the whole header response and keeps the league ids: "leagueId" values and the "id" of every league.
     private fun collectCricketLeagueIds(node: Any?, out: MutableSet<String>) {
         when (node) {
             is JSONObject -> {
@@ -590,9 +589,12 @@ class CricketLive(
                 while (keys.hasNext()) {
                     val key = keys.next()
                     val value = node.opt(key)
-                    if (key == "leagueId" && value != null) {
-                        val text = value.toString()
-                        if (text.isNotEmpty() && text.all { it.isDigit() }) out.add(text)
+                    if (key == "leagueId" && value != null) addDigitsId(value.toString(), out)
+                    if (key == "leagues" && value is JSONArray) {
+                        for (j in 0 until value.length()) {
+                            val league = value.optJSONObject(j) ?: continue
+                            addDigitsId(league.opt("id")?.toString() ?: "", out)
+                        }
                     }
                     collectCricketLeagueIds(value, out)
                 }
@@ -600,6 +602,31 @@ class CricketLive(
             is JSONArray -> {
                 for (i in 0 until node.length()) {
                     collectCricketLeagueIds(node.opt(i), out)
+                }
+            }
+        }
+    }
+
+    private fun addDigitsId(text: String, out: MutableSet<String>) {
+        if (text.isNotEmpty() && text.all { it.isDigit() }) out.add(text)
+    }
+
+    // Collects the event objects (the ones with competitions) that the header already carries.
+    private fun collectCricketEvents(node: Any?, out: JSONArray) {
+        when (node) {
+            is JSONObject -> {
+                if (node.has("competitions") && node.has("id")) {
+                    out.put(node)
+                    return
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    collectCricketEvents(node.opt(keys.next()), out)
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    collectCricketEvents(node.opt(i), out)
                 }
             }
         }
@@ -807,6 +834,7 @@ class CricketLive(
 
     private fun applyMatches(list: List<CricketMatch>) {
         matches = list.sortedWith(compareBy<CricketMatch>({ cricketRank(it) }, { if (cricketRank(it) == 2) -it.startMs else it.startMs }))
+        CricketStore.lastMatches = matches
         val current = pickMatch()
         if (current != null && current.recentBalls.isNotEmpty()) {
             val lastBall = current.recentBalls.last()
@@ -830,7 +858,11 @@ class CricketLive(
         if (selectedId.isNotBlank()) {
             matches.firstOrNull { it.id == selectedId }?.let { return it }
         }
-        return matches.firstOrNull { it.isLive } ?: matches.firstOrNull()
+        // Without a chosen match: a live match first, then the next fixture, then the latest result.
+        return matches.firstOrNull { it.isLive }
+            ?: matches.filter { cricketRank(it) == 1 }.minByOrNull { it.startMs }
+            ?: matches.filter { cricketRank(it) == 2 }.maxByOrNull { it.startMs }
+            ?: matches.firstOrNull()
     }
 
     private fun battingAndBowlingPair(m: CricketMatch): Pair<CricketTeamScore, CricketTeamScore> {
