@@ -11,6 +11,7 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.os.SystemClock
 import java.text.SimpleDateFormat
+import com.tenzo.notch.SkyTextures
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
