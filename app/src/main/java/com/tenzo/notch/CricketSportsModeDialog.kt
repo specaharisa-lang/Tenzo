@@ -158,9 +158,9 @@ object CricketSportsModeDialog {
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.parseColor("#0A84FF"))
             setOnClickListener {
-                val available = cricketLive?.getAvailableMatches().orEmpty()
+                val available = cricketLive?.getAvailableMatches() ?: CricketStore.lastMatches
                 if (available.isEmpty()) {
-                    Toast.makeText(activity, "No live match", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(activity, "No match found yet. Check the team choice first.", Toast.LENGTH_SHORT).show()
                 } else {
                     val labels = available.map { m ->
                         val tag = if (m.isLive) "LIVE" else if (m.startMs > 0L) java.text.SimpleDateFormat("EEE d MMM • h:mm a", java.util.Locale.US).format(java.util.Date(m.startMs)) else m.statusText
@@ -170,6 +170,7 @@ object CricketSportsModeDialog {
                         .setTitle("Select Match")
                         .setItems(labels) { _, which ->
                             val picked = available[which]
+                            CricketStore.setSelectedMatchId(prefs, picked.id)
                             cricketLive?.selectMatchById(picked.id)
                             Toast.makeText(activity, "Connected: ${picked.title}", Toast.LENGTH_SHORT).show()
                         }
