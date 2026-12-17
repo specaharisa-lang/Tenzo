@@ -330,12 +330,12 @@ class SportsLive(
         }
     }
 
-    // Date window for the scoreboard: 3 days back to 14 days ahead, written as yyyyMMdd-yyyyMMdd.
+    // Date window for the scoreboard: 7 days back to 30 days ahead, written as yyyyMMdd-yyyyMMdd.
     private fun dateRange(): String {
         val fmt = SimpleDateFormat("yyyyMMdd", Locale.US)
         val now = System.currentTimeMillis()
         val day = 86400000L
-        return fmt.format(Date(now - 3 * day)) + "-" + fmt.format(Date(now + 14 * day))
+        return fmt.format(Date(now - 7 * day)) + "-" + fmt.format(Date(now + 30 * day))
     }
 
     // ESPN kick-off times look like 2026-12-16T15:00Z. Returns milliseconds, or 0 when the time is unknown.
