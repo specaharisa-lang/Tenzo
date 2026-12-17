@@ -146,7 +146,7 @@ object CricketStore {
         CricketTeamCatalogItem("gaw", "Guyana Amazon Warriors", "GAW", "CPL • T20", listOf("guyana amazon warriors", "guyana", "warriors", "cpl", "t20")),
         CricketTeamCatalogItem("jt", "Jamaica Tallawahs", "JT", "CPL • T20", listOf("jamaica tallawahs", "jamaica", "tallawahs", "cpl", "t20")),
         CricketTeamCatalogItem("slk", "St Lucia Kings", "SLK", "CPL • T20", listOf("st lucia kings", "saint lucia", "lucia", "cpl", "t20")),
-        CricketTeamCatalogItem("snp", "St Kitts & Nevis Patriots", "SNP", "CPL • T20", listOf("st kitts", "nevis", "patriots", "cpl", "t20")),
+        CricketTeamCatalogItem("snp", "St Kitts & Nevis Patriots", "SNP", "CPL • T20", listOf("st kitts & nevis patriots", "st kitts and nevis patriots", "st kitts", "nevis", "patriots", "cpl", "t20")),
         CricketTeamCatalogItem("tkr", "Trinbago Knight Riders", "TKR", "CPL • T20", listOf("trinbago knight riders", "trinbago", "knight riders", "cpl", "t20")),
         CricketTeamCatalogItem("mict", "MI Cape Town", "MICT", "SA20 • T20", listOf("mi cape town", "cape town", "sa20", "t20")),
         CricketTeamCatalogItem("sec", "Sunrisers Eastern Cape", "SEC", "SA20 • T20", listOf("sunrisers eastern cape", "eastern cape", "sa20", "t20")),
@@ -468,16 +468,16 @@ class CricketLive(
         }
     }
 
+    // A match belongs to a followed team only when one of its team names is exactly that team's name or one of
+    // the aliases listed for it. Substring and short-code matching is not used: it let other teams into the list
+    // (for example "Mumbai Indians" contains "india", and "MS" is the short code of more than one team).
     private fun teamMatchesFollowList(teamName: String, teamAbbr: String, teamId: String, followed: List<FollowedCricketTeam>): Boolean {
         if (followed.isEmpty()) return false
-        val tHay = "${teamName.lowercase(Locale.US)} ${teamAbbr.lowercase(Locale.US)} ${teamId.lowercase(Locale.US)}"
+        val name = teamName.trim().lowercase(Locale.US)
+        if (name.isEmpty()) return false
         return followed.any { f ->
-            val fName = f.name.lowercase(Locale.US).trim()
-            val fAbbr = f.abbr.lowercase(Locale.US).trim()
-            val fId = f.id.lowercase(Locale.US).trim()
-            (fName.isNotEmpty() && tHay.contains(fName)) ||
-                (fAbbr.length >= 2 && Regex("\\b${Regex.escape(fAbbr)}\\b").containsMatchIn(tHay)) ||
-                (fId.length >= 2 && Regex("\\b${Regex.escape(fId)}\\b").containsMatchIn(tHay))
+            f.name.trim().lowercase(Locale.US) == name ||
+                f.leagues.any { alias -> alias.trim().lowercase(Locale.US) == name }
         }
     }
 
@@ -1058,12 +1058,13 @@ class CricketLive(
         return if (finished) 2 else 1
     }
 
-    // Status line of a row: a finished match shows its date before the result, an upcoming one shows ESPN's time text.
+    // Status line of a row: a live match says LIVE, an upcoming match shows its date and time, and a finished
+    // match shows its date and time before the result. ESPN's own status text is the fallback.
     private fun cricketStatusLine(m: CricketMatch, finished: Boolean): String {
-        val base = m.statusText.ifBlank { if (m.isLive) "LIVE" else "Upcoming" }
-        if (!finished || m.startMs <= 0L) return base
-        val day = SimpleDateFormat("d MMM", Locale.US).format(Date(m.startMs))
-        return "$day • $base"
+        if (m.isLive) return if (m.statusText.isNotBlank() && m.statusText != "LIVE") "LIVE • ${m.statusText}" else "LIVE"
+        if (m.startMs <= 0L) return m.statusText.ifBlank { "Upcoming" }
+        val when1 = SimpleDateFormat("EEE d MMM • h:mm a", Locale.US).format(Date(m.startMs))
+        return if (finished) "$when1 • ${m.statusText}" else when1
     }
 
     // One cricket match as a row: the two teams with their score and overs, "v" in the middle, and the status.
