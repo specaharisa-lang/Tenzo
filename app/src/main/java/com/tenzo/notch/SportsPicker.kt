@@ -21,9 +21,21 @@ import java.util.concurrent.Executors
 
 object SportsPicker {
     private val catalogLeagues = listOf(
-        "fifa.world", "uefa.nations", "uefa.euro", "conmebol.america", "concacaf.gold",
-        "afc.asian.cup", "fifa.worldq.afc", "fifa.friendly",
-        "uefa.champions", "uefa.europa", "eng.1", "esp.1", "ita.1", "ger.1", "fra.1", "usa.1", "ksa.1"
+        // International football
+        "fifa.world", "fifa.worldq.uefa", "fifa.worldq.conmebol", "fifa.worldq.afc", "fifa.worldq.caf",
+        "fifa.worldq.concacaf", "fifa.worldq.ofc", "fifa.friendly", "fifa.cwc", "fifa.intercontinental_cup",
+        "uefa.nations", "uefa.euro", "conmebol.america", "concacaf.gold", "afc.asian.cup", "caf.nations",
+        // Europe: club leagues and cups
+        "eng.1", "eng.2", "eng.fa", "eng.league_cup", "esp.1", "esp.2", "esp.copa_del_rey",
+        "ita.1", "ita.2", "ita.coppa_italia", "ger.1", "ger.2", "ger.dfb_pokal", "fra.1", "fra.2",
+        "fra.coupe_de_france", "ned.1", "por.1", "bel.1", "tur.1", "sco.1",
+        "uefa.champions", "uefa.europa", "uefa.europa.conf", "uefa.super_cup",
+        // Americas
+        "usa.1", "mex.1", "bra.1", "arg.1", "col.1",
+        "conmebol.libertadores", "conmebol.sudamericana", "concacaf.champions",
+        // Asia, Africa and Oceania
+        "ksa.1", "uae.1", "qat.1", "jpn.1", "kor.1", "chn.1", "aus.1",
+        "afc.champions", "caf.champions"
     )
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
