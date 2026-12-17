@@ -163,7 +163,7 @@ object CricketSportsModeDialog {
                     Toast.makeText(activity, "No live match", Toast.LENGTH_SHORT).show()
                 } else {
                     val labels = available.map { m ->
-                        val tag = if (m.isLive) "LIVE" else m.statusText
+                        val tag = if (m.isLive) "LIVE" else if (m.startMs > 0L) java.text.SimpleDateFormat("EEE d MMM • h:mm a", java.util.Locale.US).format(java.util.Date(m.startMs)) else m.statusText
                         "${m.teamA.name} vs ${m.teamB.name} ($tag)"
                     }.toTypedArray()
                     AlertDialog.Builder(activity, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
