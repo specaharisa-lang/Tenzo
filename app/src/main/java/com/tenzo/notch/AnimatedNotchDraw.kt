@@ -1427,10 +1427,52 @@ internal fun AnimatedNotchWeatherView.drawWeatherLayers(canvas: Canvas, w: Float
       )
       drawWindRibbons(canvas, w, h, d)
     }
-    weatherCondition == "dust" || weatherCondition == "haze" -> {
+    weatherCondition == "dust" -> {
       drawDustSwirls(canvas, w, h)
     }
+    weatherCondition == "haze" -> {
+      drawHazeVeil(canvas, w, h)
+    }
   }
+}
+
+// Haze: a thin warm veil of dust in the air. Three soft layers drift slowly at different speeds, the sun shows as a
+// faint glow behind them, and the bottom is a little darker. It reads as haze, not as fog.
+private val hazeVeilPaint: Paint by lazy { Paint(Paint.ANTI_ALIAS_FLAG) }
+
+internal fun AnimatedNotchWeatherView.drawHazeVeil(canvas: Canvas, w: Float, h: Float) {
+  val t = (SystemClock.uptimeMillis() % 120000L) / 1000f
+  val paint = hazeVeilPaint
+  // Faint sun glow in the upper right.
+  paint.shader = RadialGradient(
+    w * 0.8f, h * 0.2f, w * 0.6f,
+    intArrayOf(Color.argb(44, 255, 218, 160), Color.argb(0, 255, 218, 160)),
+    null, Shader.TileMode.CLAMP
+  )
+  canvas.drawRect(0f, 0f, w, h, paint)
+  // Three drifting layers of warm grey dust.
+  for (i in 0 until 3) {
+    val speed = 0.07f + i * 0.03f
+    val phase = t * speed * 2f * PI.toFloat() + i * 2.1f
+    val cx = w * (0.5f + 0.38f * sin(phase))
+    val cy = h * (0.25f + i * 0.25f)
+    val radius = w * (0.55f + 0.1f * i)
+    val alpha = 30 - i * 6
+    paint.shader = RadialGradient(
+      cx, cy, radius,
+      intArrayOf(Color.argb(alpha, 224, 212, 188), Color.argb(0, 224, 212, 188)),
+      null, Shader.TileMode.CLAMP
+    )
+    canvas.drawRect(0f, 0f, w, h, paint)
+  }
+  // A little more depth towards the bottom.
+  paint.shader = LinearGradient(
+    0f, h * 0.55f, 0f, h,
+    intArrayOf(Color.argb(0, 120, 108, 92), Color.argb(34, 120, 108, 92)),
+    null, Shader.TileMode.CLAMP
+  )
+  canvas.drawRect(0f, 0f, w, h, paint)
+  paint.shader = null
 }
 
 internal fun AnimatedNotchWeatherView.drawCompactExpandedMediaStrip(
