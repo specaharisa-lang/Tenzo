@@ -1942,6 +1942,12 @@ class AnimatedNotchWeatherView(
       return
     }
 
+    // Collapsed notch: the pair picked on the trading page (animated icon on the left, rate on the right).
+    if (trading.hasCompactPill() && activeSwipeMode != 1 && activeSwipeMode != 2) {
+      trading.drawCompactPill(canvas, w, h, d)
+      return
+    }
+
     if (activeSwipeMode == 1 && mediaPillEnabled && mediaState.active) {
       sports.drawCompactText(canvas, RectF(0f, 0f, w, h), padX)
       drawMiniEqualizer(canvas, w - padX - 14f * d, centerY, d, mediaState.isPlaying)
