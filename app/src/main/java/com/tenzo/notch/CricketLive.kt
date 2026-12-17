@@ -1111,11 +1111,22 @@ class CricketLive(
         textPaint.textSize = size
         textPaint.textAlign = if (center) Paint.Align.CENTER else Paint.Align.LEFT
         textPaint.color = color
-        val shown = android.text.TextUtils.ellipsize(text, textPaint, maxWidth.coerceAtLeast(4f), android.text.TextUtils.TruncateAt.END).toString()
+        val shown = fitText(text, textPaint, maxWidth.coerceAtLeast(4f))
         canvas.drawText(shown, x, y, textPaint)
     }
 
     // Total overs of the match, from its league or title. Null when the format is not known.
+    // Shortens a line with "..." so that it fits in maxWidth. Works with a plain Paint.
+    private fun fitText(text: String, paint: Paint, maxWidth: Float): String {
+        if (paint.measureText(text) <= maxWidth) return text
+        val dots = "..."
+        var end = text.length
+        while (end > 0 && paint.measureText(text.substring(0, end) + dots) > maxWidth) {
+            end--
+        }
+        return text.substring(0, end) + dots
+    }
+
     private fun cricketTotalOvers(m: CricketMatch): Int? {
         val text = (m.league + " " + m.title).lowercase(Locale.US)
         return when {
