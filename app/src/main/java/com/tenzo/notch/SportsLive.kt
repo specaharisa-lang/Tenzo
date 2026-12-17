@@ -904,8 +904,19 @@ class SportsLive(
         summaryTextPaint.textSize = size
         summaryTextPaint.textAlign = if (center) Paint.Align.CENTER else Paint.Align.LEFT
         summaryTextPaint.color = color
-        val shown = android.text.TextUtils.ellipsize(text, summaryTextPaint, maxWidth.coerceAtLeast(4f), android.text.TextUtils.TruncateAt.END).toString()
+        val shown = fitText(text, summaryTextPaint, maxWidth.coerceAtLeast(4f))
         canvas.drawText(shown, x, y, summaryTextPaint)
+    }
+
+    // Shortens a line with "..." so that it fits in maxWidth. Works with a plain Paint.
+    private fun fitText(text: String, paint: Paint, maxWidth: Float): String {
+        if (paint.measureText(text) <= maxWidth) return text
+        val dots = "..."
+        var end = text.length
+        while (end > 0 && paint.measureText(text.substring(0, end) + dots) > maxWidth) {
+            end--
+        }
+        return text.substring(0, end) + dots
     }
 
     private fun drawSummaryBarLabel(canvas: Canvas, rect: RectF, text: String, d: Float) {
