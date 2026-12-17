@@ -147,6 +147,8 @@ class SportsLive(
     }
     private var focusMatchId = ""
     private var focusUntil = 0L
+    // The football match the user picked on the expanded page. It stays until another one is picked.
+    private var selectedFootballId = ""
     private var bannerStartMs = 0L
     private var bannerMatchId = ""
     private var bannerTeam: SportsTeam? = null
@@ -507,6 +509,16 @@ class SportsLive(
         onChange()
     }
 
+    // The match shown in the collapsed notch on the football page: the picked match, then a live match,
+    // then the next match to come, then the latest result.
+    private fun displayMatch(now: Long): SportsMatch? {
+        matches.firstOrNull { it.id == selectedFootballId }?.let { return it }
+        pickMatch(now)?.let { return it }
+        return matches.filter { it.state == "pre" }.minByOrNull { it.startMs }
+            ?: matches.filter { it.state == "post" }.maxByOrNull { it.startMs }
+            ?: matches.firstOrNull()
+    }
+
     private fun pickMatch(now: Long): SportsMatch? {
         val live = matches.filter { it.state == "in" }
         if (live.isEmpty()) return null
@@ -522,7 +534,7 @@ class SportsLive(
     }
 
     private fun emptyText(): String {
-        return if (followedIds.isEmpty()) "CHOOSE A TEAM" else "No live match"
+        return if (followedIds.isEmpty()) "CHOOSE A TEAM" else "No match found"
     }
 
     private fun logoFor(url: String): Bitmap? {
@@ -611,7 +623,7 @@ class SportsLive(
     }
 
     fun drawCompactText(canvas: Canvas, rect: RectF, padX: Float) {
-        val m = pickMatch(System.currentTimeMillis()) ?: return
+        val m = displayMatch(System.currentTimeMillis()) ?: return
         val h = rect.height()
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
         p.color = Color.WHITE
@@ -627,7 +639,7 @@ class SportsLive(
     }
 
     fun drawScorecard(canvas: Canvas, rect: RectF) {
-        val m = pickMatch(System.currentTimeMillis())
+        val m = displayMatch(System.currentTimeMillis())
         if (m == null) {
             drawPlainCenteredText(canvas, emptyText(), rect.centerX(), rect.centerY(), (11f * density).coerceIn(10f, rect.height() * 0.33f), Color.WHITE)
             return
@@ -823,6 +835,7 @@ class SportsLive(
         val index = rowRects.indexOfFirst { it.contains(x, y) }
         if (index >= 0 && index < matches.size) {
             summaryMatchId = matches[index].id
+            selectedFootballId = matches[index].id
             onChange()
             return true
         }
