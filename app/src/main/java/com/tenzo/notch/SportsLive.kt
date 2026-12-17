@@ -163,6 +163,11 @@ class SportsLive(
     private val notchSansNormal: Typeface = Typeface.create("sans-serif", Typeface.NORMAL)
     private val density: Float = context.resources.displayMetrics.density
     private val googleLinkRect = RectF()
+    // The match whose summary is open on the expanded page. Null means the list of matches is shown.
+    private var summaryMatchId: String? = null
+    private val summaryBackRect = RectF()
+    private val summaryBarPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val summaryTextPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val googleLinkBg = Paint(Paint.ANTI_ALIAS_FLAG)
     private val googleLinkText = Paint(Paint.ANTI_ALIAS_FLAG)
 
@@ -730,6 +735,14 @@ class SportsLive(
     }
 
     fun drawExpanded(canvas: Canvas, rect: RectF) {
+        // A match summary is open: it replaces the list until the back button is pressed.
+        val openId = summaryMatchId
+        val openMatch = if (openId == null) null else matches.firstOrNull { it.id == openId }
+        if (openId != null && openMatch == null) summaryMatchId = null
+        if (openMatch != null) {
+            drawFootballSummary(canvas, rect, openMatch)
+            return
+        }
         // The Google bar sits at the bottom, with the same size and spacing as the cricket card.
         val linkH = 17f * density
         val mainBottom = (rect.bottom - linkH - 4f * density).coerceAtLeast(rect.top + 28f * density)
@@ -782,6 +795,21 @@ class SportsLive(
 
     // Taps on the Google bar open the match summary. A tap on one match row opens the summary of that match.
     fun handleExpandedTap(x: Float, y: Float): Boolean {
+        // A summary is open: back returns to the list, and the web button opens the summary in the browser.
+        val openId = summaryMatchId
+        if (openId != null) {
+            if (summaryBackRect.width() > 0f && summaryBackRect.contains(x, y)) {
+                summaryMatchId = null
+                onChange()
+                return true
+            }
+            if (googleLinkRect.width() > 0f && googleLinkRect.contains(x, y)) {
+                matches.firstOrNull { it.id == openId }?.let { m ->
+                    openGoogleQuery("${m.home.name} vs ${m.away.name} football match")
+                }
+            }
+            return true
+        }
         if (googleLinkRect.width() > 0f && googleLinkRect.contains(x, y)) {
             val m = pickMatch(System.currentTimeMillis())
             if (m != null) {
@@ -794,8 +822,8 @@ class SportsLive(
         }
         val index = rowRects.indexOfFirst { it.contains(x, y) }
         if (index >= 0 && index < matches.size) {
-            val m = matches[index]
-            openGoogleQuery("${m.home.name} vs ${m.away.name} football match")
+            summaryMatchId = matches[index].id
+            onChange()
             return true
         }
         return false
@@ -806,6 +834,82 @@ class SportsLive(
             GoogleSummaryActivity.open(context, query)
         } catch (ignored: Exception) {
         }
+    }
+
+    // Summary of one football match, drawn inside the notch: the status, the score, and the latest goals and cards
+    // with the minute and the player. The bottom bar goes back to the list (left) or opens the web summary (right).
+    private fun drawFootballSummary(canvas: Canvas, rect: RectF, m: SportsMatch) {
+        val d = density
+        val barTop = (rect.bottom - 17f * d).coerceAtLeast(rect.top + 40f * d)
+        val mainBottom = barTop - 4f * d
+        val midX = rect.left + (rect.right - rect.left) * 0.46f
+        summaryBackRect.set(rect.left, barTop, midX - 3f * d, rect.bottom)
+        googleLinkRect.set(midX + 3f * d, barTop, rect.right, rect.bottom)
+        summaryBarPaint.color = Color.argb(65, 10, 132, 255)
+        canvas.drawRoundRect(summaryBackRect, 8f * d, 8f * d, summaryBarPaint)
+        canvas.drawRoundRect(googleLinkRect, 8f * d, 8f * d, summaryBarPaint)
+        drawSummaryBarLabel(canvas, summaryBackRect, "\u2039 All matches", d)
+        drawSummaryBarLabel(canvas, googleLinkRect, "Google Summary \u2192", d)
+
+        val cx = (rect.left + rect.right) / 2f
+        val maxW = rect.width() - 16f * d
+        val step = 14f * d
+        var y = rect.top + 13f * d
+        val status = when (m.state) {
+            "in" -> minuteLabel(m)
+            "post" -> "FT"
+            else -> startLabel(m.startMs)
+        }
+        drawSummaryText(canvas, status, cx, y, 9.4f * d, Color.parseColor("#8E8E93"), false, true, maxW)
+        y += step + 2f * d
+        val homeName = m.home.abbr.ifBlank { m.home.name.take(3).uppercase(Locale.ENGLISH) }
+        val awayName = m.away.abbr.ifBlank { m.away.name.take(3).uppercase(Locale.ENGLISH) }
+        val scoreLine = if (m.state == "pre") {
+            homeName + "  vs  " + awayName
+        } else {
+            homeName + "  " + m.home.score + "  -  " + m.away.score + "  " + awayName
+        }
+        drawSummaryText(canvas, scoreLine, cx, y, 15f * d, Color.WHITE, true, true, maxW)
+        y += 20f * d
+        val events = m.events.takeLast(5).asReversed()
+        if (events.isEmpty()) {
+            if (y + step <= mainBottom) {
+                drawSummaryText(canvas, "No goals or cards yet", cx, y, 9.4f * d, Color.parseColor("#8E8E93"), false, true, maxW)
+            }
+            return
+        }
+        for (e in events) {
+            if (y + step > mainBottom) break
+            val team = if (e.teamId == m.home.id) homeName else if (e.teamId == m.away.id) awayName else ""
+            val kind = when {
+                e.isGoal && e.isOwnGoal -> "OWN GOAL"
+                e.isGoal && e.isPenalty -> "GOAL (P)"
+                e.isGoal -> "GOAL"
+                e.isRed -> "RED CARD"
+                e.isYellow -> "YELLOW"
+                else -> "EVENT"
+            }
+            val color = when {
+                e.isGoal -> Color.parseColor("#30D158")
+                e.isRed -> Color.parseColor("#FF453A")
+                else -> Color.parseColor("#FFD60A")
+            }
+            drawSummaryText(canvas, e.minute + "  " + kind + "  " + e.player + "  " + team, rect.left + 8f * d, y, 9.6f * d, color, false, false, maxW)
+            y += step
+        }
+    }
+
+    private fun drawSummaryText(canvas: Canvas, text: String, x: Float, y: Float, size: Float, color: Int, bold: Boolean, center: Boolean, maxWidth: Float) {
+        summaryTextPaint.typeface = if (bold) notchSansTypeface else notchSansNormal
+        summaryTextPaint.textSize = size
+        summaryTextPaint.textAlign = if (center) Paint.Align.CENTER else Paint.Align.LEFT
+        summaryTextPaint.color = color
+        val shown = android.text.TextUtils.ellipsize(text, summaryTextPaint, maxWidth.coerceAtLeast(4f), android.text.TextUtils.TruncateAt.END).toString()
+        canvas.drawText(shown, x, y, summaryTextPaint)
+    }
+
+    private fun drawSummaryBarLabel(canvas: Canvas, rect: RectF, text: String, d: Float) {
+        drawSummaryText(canvas, text, rect.centerX(), rect.centerY() + 3.2f * d, 9.4f * d, Color.parseColor("#64D2FF"), true, true, rect.width() - 6f * d)
     }
 
     // Same look as the cricket "Google Match Summary" bar.
