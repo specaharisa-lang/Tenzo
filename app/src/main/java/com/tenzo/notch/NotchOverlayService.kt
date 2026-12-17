@@ -198,6 +198,13 @@ class NotchOverlayService : Service() {
     private val pausedGraceMs = 60_000L
     private var windowParams: WindowManager.LayoutParams? = null
     private val scope = CoroutineScope(Dispatchers.Main + Job())
+
+    // Weather refresh state: one fetch at a time, a retry with a growing wait after a failure,
+    // and no periodic fetch while the screen is off (the screen-on event fetches at once).
+    @Volatile private var weatherFetchInFlight = false
+    private var weatherRetryAttempt = 0
+    private var weatherRetryJob: Job? = null
+    private var screenOnForWeather = true
     private var isReceiverRegistered = false
     private var callStartTimeMs: Long? = null
     private var activeCallState: Int = TelephonyManager.CALL_STATE_IDLE
@@ -271,6 +278,7 @@ class NotchOverlayService : Service() {
                     }
 
                     Intent.ACTION_SCREEN_OFF -> {
+                        screenOnForWeather = false
                         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                         if (prefs.getBoolean("pause_when_screen_off", true)) {
                             springMediaEngine?.onScreenStateChanged(false)
@@ -279,6 +287,7 @@ class NotchOverlayService : Service() {
                     }
 
                     Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                        screenOnForWeather = true
                         overlayView?.setScreenActive(true)
                         springMediaEngine?.onScreenStateChanged(true)
                         foregroundNotification?.let { startNotchForeground(it) }
@@ -891,10 +900,22 @@ class NotchOverlayService : Service() {
         }
     }
 
+    // After a failed fetch the next try comes sooner: after 30 s, 1 min, 2 min, then every 5 min until it works.
+    private fun scheduleWeatherRetry() {
+        weatherRetryJob?.cancel()
+        val waits = longArrayOf(30_000L, 60_000L, 120_000L, 300_000L)
+        val wait = waits[minOf(weatherRetryAttempt, waits.size - 1)]
+        weatherRetryAttempt++
+        weatherRetryJob = scope.launch {
+            delay(wait)
+            fetchWeatherForecast()
+        }
+    }
+
     private fun startWeatherAndLiveLoops() {
         scope.launch {
             while (isActive) {
-                fetchWeatherForecast()
+                if (screenOnForWeather) fetchWeatherForecast()
                 delay(300_000L)
             }
         }
@@ -1321,6 +1342,8 @@ class NotchOverlayService : Service() {
     }
 
     private fun fetchWeatherForecast() {
+        if (weatherFetchInFlight) return
+        weatherFetchInFlight = true
         scope.launch(Dispatchers.IO) {
             try {
                 val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -1599,6 +1622,8 @@ class NotchOverlayService : Service() {
 
                 withContext(Dispatchers.Main) {
                     overlayView?.applyWeatherSnapshot(snapshot)
+                    weatherRetryAttempt = 0
+                    weatherRetryJob?.cancel()
                 }
             } catch (_: Exception) {
                 val cached = loadOfflineWeatherCache()
@@ -1608,7 +1633,10 @@ class NotchOverlayService : Service() {
                     } else {
                         overlayView?.setStatusNote("Sync Retry Pending")
                     }
+                    scheduleWeatherRetry()
                 }
+            } finally {
+                weatherFetchInFlight = false
             }
         }
     }
