@@ -882,6 +882,16 @@ class SportsLive(
         } else {
             homeName + "  " + m.home.score + "  -  " + m.away.score + "  " + awayName
         }
+        // Club logos on the two sides of the score: the same ESPN logos the match rows use.
+        val homeLogo = logoFor(m.home.logoUrl)
+        val awayLogo = logoFor(m.away.logoUrl)
+        val logoSide = 24f * d
+        if (homeLogo != null) {
+            canvas.drawBitmap(homeLogo, null, RectF(rect.left + 10f * d, y - 14f * d, rect.left + 10f * d + logoSide, y - 14f * d + logoSide), null)
+        }
+        if (awayLogo != null) {
+            canvas.drawBitmap(awayLogo, null, RectF(rect.right - 10f * d - logoSide, y - 14f * d, rect.right - 10f * d, y - 14f * d + logoSide), null)
+        }
         drawSummaryText(canvas, scoreLine, cx, y, 15f * d, Color.WHITE, true, true, maxW)
         y += 20f * d
         val events = m.events.takeLast(5).asReversed()
