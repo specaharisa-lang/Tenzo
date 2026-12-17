@@ -622,74 +622,22 @@ internal fun AnimatedNotchWeatherView.drawRealisticMoon(canvas: Canvas, cx: Floa
   canvas.drawCircle(cx, cy, radius, particlePaint)
   particlePaint.shader = null
 
-  // Sunlit side: bright white with a soft cream shine that breathes slowly.
+  // Sunlit side: the moon surface. It is a real photo when one is added as moon_photo, otherwise the built texture
+  // (plains, highlands and craters). A soft cream shine breathes slowly over it.
   val litSave = canvas.save()
   canvas.clipPath(lit)
-  val shineAlpha = (205f + 45f * slowWave).toInt().coerceIn(0, 255)
+  SkyTextures.drawBitmap(canvas, SkyTextures.moonSurface(context), RectF(cx - radius, cy - radius, cx + radius, cy + radius), 255)
+  val shineAlpha = (30f + 24f * slowWave).toInt().coerceIn(0, 255)
   particlePaint.shader = RadialGradient(
     litCx + radius * 0.1f,
     cy - radius * 0.2f,
     radius * 1.25f,
-    intArrayOf(Color.argb(shineAlpha, 255, 253, 242), Color.rgb(247, 249, 253), Color.rgb(224, 231, 242)),
-    floatArrayOf(0f, 0.6f, 1f),
+    intArrayOf(Color.argb(shineAlpha, 255, 253, 242), Color.argb(0, 255, 253, 242)),
+    floatArrayOf(0f, 1f),
     Shader.TileMode.CLAMP
   )
   canvas.drawCircle(cx, cy, radius, particlePaint)
   particlePaint.shader = null
-
-  // Maria (dark plains) and craters. They are drawn only on the sunlit side.
-  val maria = arrayOf(
-    floatArrayOf(0.28f, -0.22f, 0.34f),
-    floatArrayOf(0.45f, 0.14f, 0.28f),
-    floatArrayOf(0.12f, 0.34f, 0.25f),
-    floatArrayOf(-0.24f, -0.18f, 0.32f),
-    floatArrayOf(-0.15f, 0.28f, 0.22f)
-  )
-  for (m in maria) {
-    val mx = cx + m[0] * radius
-    val my = cy + m[1] * radius
-    val mr = m[2] * radius
-    particlePaint.shader = RadialGradient(
-      mx,
-      my,
-      mr,
-      intArrayOf(Color.argb(52, 118, 124, 136), Color.argb(22, 132, 138, 150), Color.TRANSPARENT),
-      floatArrayOf(0f, 0.62f, 1f),
-      Shader.TileMode.CLAMP
-    )
-    canvas.drawCircle(mx, my, mr, particlePaint)
-  }
-  particlePaint.shader = null
-
-  val craters = arrayOf(
-    floatArrayOf(0.46f, -0.12f, 0.13f),
-    floatArrayOf(0.34f, 0.32f, 0.11f),
-    floatArrayOf(0.56f, 0.16f, 0.085f),
-    floatArrayOf(0.22f, -0.44f, 0.095f),
-    floatArrayOf(0.16f, 0.06f, 0.08f),
-    floatArrayOf(-0.34f, 0.12f, 0.11f),
-    floatArrayOf(-0.22f, -0.36f, 0.09f),
-    floatArrayOf(-0.10f, 0.48f, 0.075f)
-  )
-  for (k in craters) {
-    val kx = cx + k[0] * radius
-    val ky = cy + k[1] * radius
-    val kr = k[2] * radius
-
-    particlePaint.color = Color.argb(78, 255, 255, 255)
-    canvas.drawCircle(kx - kr * 0.16f, ky + kr * 0.14f, kr * 1.06f, particlePaint)
-
-    particlePaint.shader = RadialGradient(
-      kx + kr * 0.18f,
-      ky - kr * 0.18f,
-      kr,
-      intArrayOf(Color.argb(70, 92, 98, 110), Color.argb(50, 126, 132, 144), Color.argb(22, 170, 176, 188)),
-      floatArrayOf(0f, 0.68f, 1f),
-      Shader.TileMode.CLAMP
-    )
-    canvas.drawCircle(kx, ky, kr, particlePaint)
-    particlePaint.shader = null
-  }
   canvas.restoreToCount(litSave)
 
   // Phase arc: a bright edge along the curve where the light ends.
@@ -833,34 +781,10 @@ internal fun AnimatedNotchWeatherView.drawSingleCloudPuff(
     particlePaint
   )
 
-  val puffs = arrayOf(
-    floatArrayOf(-0.66f, 0.16f, 0.54f),
-    floatArrayOf(-0.22f, -0.14f, 0.74f),
-    floatArrayOf(0.26f, -0.10f, 0.68f),
-    floatArrayOf(0.68f, 0.18f, 0.50f),
-    floatArrayOf(0.02f, 0.14f, 0.62f)
-  )
-
-  particlePaint.color = baseColor
-  for (p in puffs) {
-    canvas.drawCircle(cx + p[0] * cr, cy + p[1] * cr, p[2] * cr, particlePaint)
-  }
-
-  for (p in puffs) {
-    val px = cx + p[0] * cr
-    val py = cy + p[1] * cr
-    val pr = p[2] * cr
-    particlePaint.shader = RadialGradient(
-      px - pr * 0.12f,
-      py - pr * 0.22f,
-      pr * 1.02f,
-      intArrayOf(highlightColor, highlightColor, baseColor),
-      floatArrayOf(0f, 0.58f, 1f),
-      Shader.TileMode.CLAMP
-    )
-    canvas.drawCircle(px, py, pr * 0.95f, particlePaint)
-  }
-  particlePaint.shader = null
+  // The cloud is a soft, shaded sprite: a lighter top, a greyer base and a ragged edge, so it does not look like
+  // five circles. The sprite is built once for each colour set and then drawn at the size of the puff.
+  val sprite = SkyTextures.cloudSprite(baseColor, highlightColor, shadowColor, kotlin.math.abs(cx * 0.013f).toInt() % 3)
+  SkyTextures.drawBitmap(canvas, sprite, RectF(cx - cr * 1.5f, cy - cr * 1.0f, cx + cr * 1.5f, cy + cr * 0.8f), 255)
 }
 
 internal fun AnimatedNotchWeatherView.drawRichCloudBank(
