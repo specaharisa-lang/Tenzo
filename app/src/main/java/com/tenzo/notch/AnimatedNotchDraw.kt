@@ -11,7 +11,6 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.os.SystemClock
 import java.text.SimpleDateFormat
-import com.tenzo.notch.SkyTextures
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
@@ -785,7 +784,7 @@ internal fun AnimatedNotchWeatherView.drawSingleCloudPuff(
   // The cloud is a soft, shaded sprite: a lighter top, a greyer base and a ragged edge, so it does not look like
   // five circles. The sprite is built once for each colour set and then drawn at the size of the puff.
   val sprite = SkyTextures.cloudSprite(baseColor, highlightColor, shadowColor, kotlin.math.abs(cx * 0.013f).toInt() % 3)
-  SkyTextures.drawBitmap(canvas, sprite, RectF(cx - cr * 1.5f, cy - cr * 1.0f, cx + cr * 1.5f, cy + cr * 0.8f), 255)
+  SkyTextures.drawBitmap(canvas, sprite, RectF(cx - cr * 1.5f, cy - cr * 1.0f, cx + cr * 1.5f, cy + cr * 0.8f), Color.alpha(baseColor))
 }
 
 internal fun AnimatedNotchWeatherView.drawRichCloudBank(
