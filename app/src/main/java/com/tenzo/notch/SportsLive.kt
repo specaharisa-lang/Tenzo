@@ -849,8 +849,13 @@ class SportsLive(
         }
     }
 
-    // Summary of one football match, drawn inside the notch: the status, the score, and the latest goals and cards
-    // with the minute and the player. The bottom bar goes back to the list (left) or opens the web summary (right).
+    // Paints of the football summary: the dots and cards of the events, and their text.
+    private val summaryDotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val eventTextPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    // Summary of one football match, drawn inside the notch the way Google shows it: the two clubs with their logos
+    // and the score at the top, and under each club its own goals and cards (home on the left, away on the right).
+    // The bottom bar goes back to the list (left) or opens the web summary (right).
     private fun drawFootballSummary(canvas: Canvas, rect: RectF, m: SportsMatch) {
         val d = density
         val barTop = (rect.bottom - 17f * d).coerceAtLeast(rect.top + 40f * d)
@@ -866,60 +871,105 @@ class SportsLive(
 
         val cx = (rect.left + rect.right) / 2f
         val maxW = rect.width() - 16f * d
-        val step = 14f * d
-        var y = rect.top + 13f * d
+        val grey = Color.parseColor("#8E8E93")
+        val homeName = m.home.abbr.ifBlank { m.home.name.take(3).uppercase(Locale.ENGLISH) }
+        val awayName = m.away.abbr.ifBlank { m.away.name.take(3).uppercase(Locale.ENGLISH) }
+
         val status = when (m.state) {
             "in" -> minuteLabel(m)
             "post" -> "FT"
             else -> startLabel(m.startMs)
         }
-        drawSummaryText(canvas, status, cx, y, 9.4f * d, Color.parseColor("#8E8E93"), false, true, maxW)
-        y += step + 2f * d
-        val homeName = m.home.abbr.ifBlank { m.home.name.take(3).uppercase(Locale.ENGLISH) }
-        val awayName = m.away.abbr.ifBlank { m.away.name.take(3).uppercase(Locale.ENGLISH) }
-        val scoreLine = if (m.state == "pre") {
-            homeName + "  vs  " + awayName
-        } else {
-            homeName + "  " + m.home.score + "  -  " + m.away.score + "  " + awayName
-        }
-        // Club logos on the two sides of the score: the same ESPN logos the match rows use.
-        val homeLogo = logoFor(m.home.logoUrl)
-        val awayLogo = logoFor(m.away.logoUrl)
-        val logoSide = 24f * d
-        if (homeLogo != null) {
-            canvas.drawBitmap(homeLogo, null, RectF(rect.left + 10f * d, y - 14f * d, rect.left + 10f * d + logoSide, y - 14f * d + logoSide), null)
-        }
-        if (awayLogo != null) {
-            canvas.drawBitmap(awayLogo, null, RectF(rect.right - 10f * d - logoSide, y - 14f * d, rect.right - 10f * d, y - 14f * d + logoSide), null)
-        }
-        drawSummaryText(canvas, scoreLine, cx, y, 15f * d, Color.WHITE, true, true, maxW)
-        y += 20f * d
-        val events = m.events.takeLast(5).asReversed()
-        if (events.isEmpty()) {
-            if (y + step <= mainBottom) {
-                drawSummaryText(canvas, "No goals or cards yet", cx, y, 9.4f * d, Color.parseColor("#8E8E93"), false, true, maxW)
+        drawSummaryText(canvas, status, cx, rect.top + 11f * d, 9.4f * d, grey, false, true, maxW)
+
+        // The logos on the two sides, the score between them, and the short names under the logos.
+        val logoSize = 26f * d
+        val logoTop = rect.top + 17f * d
+        val logoCy = logoTop + logoSize / 2f
+        val homeCx = rect.left + 12f * d + logoSize / 2f
+        val awayCx = rect.right - 12f * d - logoSize / 2f
+        drawLogo(canvas, m.home, homeCx, logoCy, logoSize, Color.parseColor("#0A84FF"))
+        drawLogo(canvas, m.away, awayCx, logoCy, logoSize, Color.parseColor("#FF453A"))
+        val scoreText = if (m.state == "pre") "vs" else m.home.score.toString() + "  -  " + m.away.score.toString()
+        val scoreW = (maxW - (logoSize + 24f * d) * 2f).coerceAtLeast(40f * d)
+        drawSummaryText(canvas, scoreText, cx, logoCy + 5f * d, 17f * d, Color.WHITE, true, true, scoreW)
+        val nameW = (logoSize + 14f * d).coerceAtLeast(30f * d)
+        drawSummaryText(canvas, homeName, homeCx, logoTop + logoSize + 10f * d, 9.2f * d, Color.WHITE, true, true, nameW)
+        drawSummaryText(canvas, awayName, awayCx, logoTop + logoSize + 10f * d, 9.2f * d, Color.WHITE, true, true, nameW)
+
+        // Goals and cards of each club, in its own column.
+        val eventTop = logoTop + logoSize + 22f * d
+        val lineStep = 12.5f * d
+        val maxLines = ((mainBottom - eventTop) / lineStep).toInt().coerceAtLeast(0)
+        val homeEvents = m.events.filter { it.teamId == m.home.id && (it.isGoal || it.isYellow || it.isRed) }
+        val awayEvents = m.events.filter { it.teamId == m.away.id && (it.isGoal || it.isYellow || it.isRed) }
+        if (homeEvents.isEmpty() && awayEvents.isEmpty()) {
+            if (maxLines >= 1) {
+                drawSummaryText(canvas, "No goals or cards yet", cx, eventTop + 9f * d, 9.4f * d, grey, false, true, maxW)
             }
             return
         }
-        for (e in events) {
-            if (y + step > mainBottom) break
-            val team = if (e.teamId == m.home.id) homeName else if (e.teamId == m.away.id) awayName else ""
-            val kind = when {
-                e.isGoal && e.isOwnGoal -> "OWN GOAL"
-                e.isGoal && e.isPenalty -> "GOAL (P)"
-                e.isGoal -> "GOAL"
-                e.isRed -> "RED CARD"
-                e.isYellow -> "YELLOW"
-                else -> "EVENT"
+        val colW = (rect.width() - 24f * d) / 2f
+        drawEventsColumn(canvas, homeEvents, rect.left + 10f * d, eventTop, lineStep, maxLines, colW, d, false)
+        drawEventsColumn(canvas, awayEvents, rect.right - 10f * d, eventTop, lineStep, maxLines, colW, d, true)
+    }
+
+    // One club's events in its own column: a dot for a goal, a small card for a yellow or red card, then the player and
+    // the minute. The away column is right-aligned, so both columns face the middle.
+    private fun drawEventsColumn(
+        canvas: Canvas,
+        events: List<SportsEvent>,
+        edgeX: Float,
+        top: Float,
+        lineStep: Float,
+        maxLines: Int,
+        colW: Float,
+        d: Float,
+        rightAligned: Boolean
+    ) {
+        if (maxLines <= 0 || events.isEmpty()) return
+        // When there are more events than lines, the latest ones are shown.
+        val shown = if (events.size > maxLines) events.takeLast(maxLines) else events
+        var y = top + 9f * d
+        for (e in shown) {
+            val iconX = if (rightAligned) edgeX - 4.5f * d else edgeX + 4.5f * d
+            val textX = if (rightAligned) edgeX - 13f * d else edgeX + 13f * d
+            if (e.isGoal) {
+                summaryDotPaint.color = if (e.isOwnGoal) Color.parseColor("#FF453A") else Color.WHITE
+                canvas.drawCircle(iconX, y - 3f * d, 4f * d, summaryDotPaint)
+            } else if (e.isRed) {
+                summaryDotPaint.color = Color.parseColor("#FF453A")
+                canvas.drawRoundRect(RectF(iconX - 3f * d, y - 7f * d, iconX + 3f * d, y + 1f * d), 1.2f * d, 1.2f * d, summaryDotPaint)
+            } else {
+                summaryDotPaint.color = Color.parseColor("#FFD60A")
+                canvas.drawRoundRect(RectF(iconX - 3f * d, y - 7f * d, iconX + 3f * d, y + 1f * d), 1.2f * d, 1.2f * d, summaryDotPaint)
             }
+            val minute = e.minute.trim().let { if (it.isEmpty() || it.endsWith("'")) it else it + "'" }
+            val tag = when {
+                e.isOwnGoal -> " (OG)"
+                e.isPenalty -> " (P)"
+                else -> ""
+            }
+            val label = e.player.ifBlank { "Goal" } + "  " + minute + tag
             val color = when {
-                e.isGoal -> Color.parseColor("#30D158")
-                e.isRed -> Color.parseColor("#FF453A")
-                else -> Color.parseColor("#FFD60A")
+                e.isRed -> Color.parseColor("#FF9F9F")
+                e.isYellow -> Color.parseColor("#FFE58A")
+                else -> Color.WHITE
             }
-            drawSummaryText(canvas, e.minute + "  " + kind + "  " + e.player + "  " + team, rect.left + 8f * d, y, 9.6f * d, color, false, false, maxW)
-            y += step
+            drawEventText(canvas, label, textX, y, 9.6f * d, color, rightAligned, colW - 14f * d)
+            y += lineStep
         }
+    }
+
+    // Text for the events: left-aligned at x, or right-aligned so that its end sits at x.
+    private fun drawEventText(canvas: Canvas, text: String, x: Float, y: Float, size: Float, color: Int, rightAligned: Boolean, maxWidth: Float) {
+        eventTextPaint.typeface = notchSansNormal
+        eventTextPaint.textSize = size
+        eventTextPaint.color = color
+        eventTextPaint.textAlign = Paint.Align.LEFT
+        val fitted = fitText(text, eventTextPaint, maxWidth.coerceAtLeast(20f))
+        val w = eventTextPaint.measureText(fitted)
+        canvas.drawText(fitted, if (rightAligned) x - w else x, y, eventTextPaint)
     }
 
     private fun drawSummaryText(canvas: Canvas, text: String, x: Float, y: Float, size: Float, color: Int, bold: Boolean, center: Boolean, maxWidth: Float) {
