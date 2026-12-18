@@ -1102,19 +1102,6 @@ class AnimatedNotchWeatherView(
             setExpandedState(false)
             return true
           }
-          if (activeSwipeMode == 2 && cricket.handleExpandedTap(tx, ty)) {
-            return true
-          }
-          if (activeSwipeMode == 3 && trading.handleExpandedTap(tx, ty)) {
-            return true
-          }
-          if (activeSwipeMode == 4 && handleLiveTap(tx, ty)) {
-            return true
-          }
-          if ((activeSwipeMode == 1 || (activeSwipeMode == 0 && activeTab == 4)) && sports.handleExpandedTap(tx, ty)) {
-            return true
-          }
-
           val peek = activePeek
           if (peek != null && System.currentTimeMillis() < peek.expiresAtMs) {
             if (peek.warning) {
@@ -1147,6 +1134,19 @@ class AnimatedNotchWeatherView(
             invalidate()
             rebuildQuickPlacesList()
             selectQuickPlace(0)
+            return true
+          }
+
+          if (activeSwipeMode == 2 && cricket.handleExpandedTap(tx, ty)) {
+            return true
+          }
+          if (activeSwipeMode == 3 && trading.handleExpandedTap(tx, ty)) {
+            return true
+          }
+          if (activeSwipeMode == 4 && handleLiveTap(tx, ty)) {
+            return true
+          }
+          if ((activeSwipeMode == 1 || (activeSwipeMode == 0 && activeTab == 4)) && sports.handleExpandedTap(tx, ty)) {
             return true
           }
 
