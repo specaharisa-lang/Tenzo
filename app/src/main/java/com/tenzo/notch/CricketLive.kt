@@ -776,29 +776,44 @@ class CricketLive(
         return p.optString("name", "")
     }
 
-    // The value of one stat of a player. The stats are either a list of {name, text, value} items, or an object keyed by
-    // the stat name, where each item has a text label. The given keys are names or labels such as "runs" or "R".
+    // The first list of players under one of the given keys (for example "batsmen" or "batters").
+    private fun playerArray(obj: JSONObject, vararg keys: String): JSONArray? {
+        for (k in keys) {
+            val arr = obj.optJSONArray(k)
+            if (arr != null) return arr
+        }
+        return null
+    }
+
+    // The value of one stat of a player. The stats are a list of {name, text, value} items, or an object keyed by the stat
+    // name (each item with a text label, or the value itself). The given keys are names or labels such as "runs" or "R".
     private fun statValue(p: JSONObject, vararg keys: String): String {
-        val list = p.optJSONArray("stats")
+        val list = p.optJSONArray("stats") ?: p.optJSONArray("statistics")
         if (list != null) {
             for (i in 0 until list.length()) {
                 val s = list.optJSONObject(i) ?: continue
                 val nm = s.optString("name", "")
                 val tx = s.optString("text", "")
                 if (keys.any { it.equals(nm, ignoreCase = true) || it.equals(tx, ignoreCase = true) }) {
-                    return s.optString("value", "")
+                    val v = s.optString("value", "").ifBlank { s.optString("displayValue", "") }
+                    if (v.isNotBlank()) return v
                 }
             }
             return ""
         }
-        val obj = p.optJSONObject("stats") ?: return ""
+        val obj = p.optJSONObject("stats") ?: p.optJSONObject("statistics") ?: return ""
         val names = obj.keys()
         while (names.hasNext()) {
             val k = names.next()
-            val s = obj.optJSONObject(k) ?: continue
-            val tx = s.optString("text", "")
+            val raw = obj.opt(k)
+            val tx = if (raw is JSONObject) raw.optString("text", "") else ""
             if (keys.any { it.equals(k, ignoreCase = true) || it.equals(tx, ignoreCase = true) }) {
-                val v = s.optString("value", "")
+                val v = when (raw) {
+                    is JSONObject -> raw.optString("value", "")
+                    is String -> raw
+                    is Number -> raw.toString()
+                    else -> ""
+                }
                 if (v.isNotBlank()) return v
             }
         }
@@ -808,7 +823,7 @@ class CricketLive(
     // The batters of one innings, in batting order, with their runs and balls.
     private fun readInningsBatters(inn: JSONObject): List<CricketBatLine> {
         val out = ArrayList<CricketBatLine>()
-        val list = inn.optJSONArray("batsmen") ?: return out
+        val list = playerArray(inn, "batsmen", "batters", "batting") ?: return out
         for (i in 0 until list.length()) {
             val p = list.optJSONObject(i) ?: continue
             val name = cricketPlayerName(p)
@@ -824,7 +839,7 @@ class CricketLive(
     // The bowlers of one innings, with their overs, maidens, runs, wickets and economy.
     private fun readInningsBowlers(inn: JSONObject): List<CricketBowlLine> {
         val out = ArrayList<CricketBowlLine>()
-        val list = inn.optJSONArray("bowlers") ?: return out
+        val list = playerArray(inn, "bowlers", "bowling") ?: return out
         for (i in 0 until list.length()) {
             val p = list.optJSONObject(i) ?: continue
             val name = cricketPlayerName(p)
@@ -837,106 +852,36 @@ class CricketLive(
         return out
     }
 
-    // The innings of the scorecard: the one marked as current, or else the latest innings that has batters or bowlers.
-    private fun pickCricketInnings(inn: JSONObject): JSONObject? {
-        var best: JSONObject? = null
-        var bestNumber = -1
-        val keys = inn.keys()
-        while (keys.hasNext()) {
-            val k = keys.next()
-            val item = inn.optJSONObject(k) ?: continue
-            if (item.optJSONArray("batsmen") == null && item.optJSONArray("bowlers") == null) continue
-            if (item.optBoolean("isCurrent", false)) return item
-            val number = k.toIntOrNull() ?: 0
-            if (number >= bestNumber) {
-                bestNumber = number
-                best = item
-            }
-        }
-        return best
+    // The best scorecard found so far in one answer, with its score (the batters and bowlers it holds).
+    private class InningsPick {
+        var obj: JSONObject? = null
+        var score = -1
     }
 
-    // Finds the scorecard's innings wherever it is in the answer: an "innings" object whose items hold batters or bowlers.
-    private fun findCricketInnings(node: Any?, depth: Int): JSONObject? {
-        if (depth > 12) return null
-        when (node) {
-            is JSONObject -> {
-                val inn = node.optJSONObject("innings")
-                if (inn != null) {
-                    val picked = pickCricketInnings(inn)
-                    if (picked != null) return picked
-                }
-                val keys = node.keys()
-                while (keys.hasNext()) {
-                    val k = keys.next()
-                    val found = findCricketInnings(node.opt(k), depth + 1)
-                    if (found != null) return found
-                }
-            }
-            is JSONArray -> {
-                for (i in 0 until node.length()) {
-                    val found = findCricketInnings(node.opt(i), depth + 1)
-                    if (found != null) return found
-                }
-            }
-        }
-        return null
-    }
-
-    // Walks the whole answer and reads every table of statistics: an object with column labels (or names) and an
-    // "athletes" list. Used only when no innings is found.
-    private fun walkCricketTables(node: Any?, team: String, batting: MutableList<CricketBatLine>, bowling: MutableList<CricketBowlLine>, depth: Int) {
+    // Looks through the whole answer for the scorecard: every object that holds a list of batters or bowlers. The one with
+    // the most batters and bowlers wins, and the innings marked as current counts first.
+    private fun pickBestInnings(node: Any?, depth: Int, pick: InningsPick) {
         if (depth > 12) return
         when (node) {
             is JSONObject -> {
-                val own = node.optJSONObject("team")?.optString("id", "")?.takeIf { it.isNotBlank() } ?: team
-                val labels = stringList(node.optJSONArray("labels")).ifEmpty { stringList(node.optJSONArray("names")) }
-                val athletes = node.optJSONArray("athletes")
-                if (athletes != null && labels.isNotEmpty()) {
-                    readCricketTable(labels, athletes, own, batting, bowling)
+                if (playerArray(node, "batsmen", "batters", "batting") != null || playerArray(node, "bowlers", "bowling") != null) {
+                    val current = if (node.optBoolean("isCurrent", false)) 1000 else 0
+                    val score = readInningsBatters(node).size * 2 + readInningsBowlers(node).size + current
+                    if (pick.obj == null || score > pick.score) {
+                        pick.obj = node
+                        pick.score = score
+                    }
                 }
                 val keys = node.keys()
                 while (keys.hasNext()) {
                     val k = keys.next()
-                    walkCricketTables(node.opt(k), own, batting, bowling, depth + 1)
+                    pickBestInnings(node.opt(k), depth + 1, pick)
                 }
             }
             is JSONArray -> {
                 for (i in 0 until node.length()) {
-                    walkCricketTables(node.opt(i), team, batting, bowling, depth + 1)
+                    pickBestInnings(node.opt(i), depth + 1, pick)
                 }
-            }
-        }
-    }
-
-    // A table with the columns R, B and SR is batting; a table with O and W is bowling.
-    private fun readCricketTable(labels: List<String>, athletes: JSONArray, team: String, batting: MutableList<CricketBatLine>, bowling: MutableList<CricketBowlLine>) {
-        val isBat = labels.any { it.equals("B", ignoreCase = true) } && labels.any { it.equals("R", ignoreCase = true) }
-        val isBowl = labels.any { it.equals("O", ignoreCase = true) } && labels.any { it.equals("W", ignoreCase = true) }
-        if (!isBat && !isBowl) return
-        for (a in 0 until athletes.length()) {
-            val entry = athletes.optJSONObject(a) ?: continue
-            val ath = entry.optJSONObject("athlete") ?: continue
-            val name = ath.optString("shortName", "").ifBlank { ath.optString("displayName", "") }.trim()
-            if (name.isBlank()) continue
-            val stats = stringList(entry.optJSONArray("stats"))
-            // The value under the first of the given column labels, or an empty text.
-            fun stat(vararg keys: String): String {
-                for (k in keys) {
-                    val idx = labels.indexOfFirst { it.equals(k, ignoreCase = true) }
-                    if (idx >= 0 && idx < stats.size) return stats[idx]
-                }
-                return ""
-            }
-            if (isBat) {
-                val runs = stat("R")
-                val balls = stat("B")
-                if (runs.isBlank() && balls.isBlank()) continue
-                batting.add(CricketBatLine(team, name, runs, balls, stat("4s", "4"), stat("6s", "6"), stat("SR", "S/R"), false))
-            } else {
-                val overs = stat("O")
-                if (overs.isBlank()) continue
-                bowling.add(CricketBowlLine(team, name, overs, stat("M"), stat("R"), stat("W"), stat("ECON", "Econ", "E")))
             }
         }
     }
@@ -1017,7 +962,8 @@ class CricketLive(
         }
     }
 
-    // The balls of the latest over, read from ESPN's commentary: each comment of an over is one delivery ("X to Y, ...").
+    // The balls of the latest over, read from ESPN's commentary. Each comment of an over is one delivery; the comments that
+    // read "X to Y, ..." are preferred, and when there are none, every comment with text is used.
     private fun readCricketOverBalls(root: JSONObject): List<CricketOverBall> {
         val overs = ArrayList<JSONObject>()
         collectCricketOvers(root, overs, 0)
@@ -1037,34 +983,52 @@ class CricketLive(
         }
         val pick = latest ?: overs.last()
         val cs = pick.optJSONArray("comments") ?: return emptyList()
-        val items = ArrayList<Pair<Long, JSONObject>>()
+        val deliveries = ArrayList<Pair<Long, JSONObject>>()
+        val anyText = ArrayList<Pair<Long, JSONObject>>()
         for (i in 0 until cs.length()) {
             val c = cs.optJSONObject(i) ?: continue
-            if (c.optString("text", "").contains(" to ")) {
-                items.add(Pair(c.optLong("commSeq", i.toLong()), c))
+            val text = c.optString("text", "")
+            if (text.isBlank()) continue
+            val item = Pair(c.optLong("commSeq", i.toLong()), c)
+            anyText.add(item)
+            if (text.contains(" to ")) {
+                deliveries.add(item)
             }
         }
-        items.sortBy { it.first }
-        return items.takeLast(6).map { CricketOverBall(it.first.toString(), cricketBallLabel(it.second)) }
+        val chosen = if (deliveries.isNotEmpty()) deliveries else anyText
+        chosen.sortBy { it.first }
+        return chosen.takeLast(6).map { CricketOverBall(it.first.toString(), cricketBallLabel(it.second)) }
+    }
+
+    // A short note about what ESPN's answer had, shown when a part is missing, so the cause can be seen on the screen.
+    private fun cricketAnswerNote(root: JSONObject, inn: JSONObject?, batting: List<CricketBatLine>, bowling: List<CricketBowlLine>, overBalls: List<CricketOverBall>): String {
+        if (batting.isNotEmpty() && bowling.isNotEmpty() && overBalls.isNotEmpty()) return ""
+        val parts = ArrayList<String>()
+        if (inn == null) {
+            parts.add("scorecard not found")
+        } else {
+            parts.add("scorecard batters " + batting.size + ", bowlers " + bowling.size)
+            val first = playerArray(inn, "batsmen", "batters", "batting")?.optJSONObject(0)
+            if (first != null && batting.isEmpty()) {
+                val shape = if (first.optJSONArray("stats") != null) "list" else if (first.optJSONObject("stats") != null) "object" else "none"
+                parts.add("batter keys " + first.keys().asSequence().take(6).toList().joinToString(",") + ", stats " + shape)
+            }
+        }
+        parts.add("over balls " + (if (overBalls.isEmpty()) "not found" else overBalls.size.toString()))
+        parts.add("top keys " + root.keys().asSequence().take(8).toList().joinToString(","))
+        return "ESPN answer: " + parts.joinToString("; ")
     }
 
     // Reads the batters and bowlers of the current innings from ESPN's summary of a match, the balls of the latest over,
-    // and the bowler and batters at the crease from the situation of the match.
+    // and the bowler and the batters at the crease from the situation of the match.
     private fun parseCricketCard(body: String): CricketCard? {
         return try {
             val root = JSONObject(body)
-            val inn = findCricketInnings(root, 0)
+            val pick = InningsPick()
+            pickBestInnings(root, 0, pick)
+            val inn = pick.obj
             var batting: List<CricketBatLine> = if (inn != null) readInningsBatters(inn) else emptyList()
             var bowling: List<CricketBowlLine> = if (inn != null) readInningsBowlers(inn) else emptyList()
-            // Answers with labelled tables are read too, when no innings is found.
-            if (batting.isEmpty() && bowling.isEmpty()) {
-                val tb = ArrayList<CricketBatLine>()
-                val tw = ArrayList<CricketBowlLine>()
-                walkCricketTables(root, "", tb, tw, 0)
-                batting = tb.groupBy { it.team + "|" + it.name }.values.map { it.last() }
-                bowling = tw.groupBy { it.team + "|" + it.name }.values.map { it.last() }
-            }
-            // The situation of the match: the bowler who is bowling now, and the batters at the crease.
             val situation = root.optJSONObject("situation")
             val bowlerNames = ArrayList<String>()
             val atCrease = ArrayList<String>()
@@ -1076,21 +1040,12 @@ class CricketLive(
                 collectCricketRoleNames(root, setOf("bowler"), bowlerNames, 0)
             }
             val overBalls = readCricketOverBalls(root)
-            val keyList = root.keys().asSequence().take(8).toList().joinToString(", ")
-            val battersText = if (batting.isEmpty()) "not found" else batting.size.toString()
-            val overText = if (overBalls.isEmpty()) "not found" else overBalls.size.toString()
-            val innings = if (inn != null) "found" else "not found"
-            val note = if (batting.isEmpty() || overBalls.isEmpty()) {
-                "ESPN answer: innings " + innings + ", batters " + battersText + ", balls of this over " + overText + " (keys: " + keyList + ")"
-            } else {
-                ""
-            }
             CricketCard(
                 batting = batting.map { b -> if (atCrease.any { sameCricketName(it, b.name) }) b.copy(onStrike = true) else b },
                 bowling = bowling,
                 currentBowler = bowlerNames.firstOrNull() ?: "",
                 loadedAt = System.currentTimeMillis(),
-                note = note,
+                note = cricketAnswerNote(root, inn, batting, bowling, overBalls),
                 overBalls = overBalls,
                 strikers = atCrease
             )
@@ -1758,7 +1713,8 @@ class CricketLive(
         drawCricketTeamHead(canvas, leftTeam, leftX, headY, leftW, d, leftSub)
         drawCricketTeamHead(canvas, rightTeam, rightX, headY, rightW, d, rightSub)
 
-        // Left column: the batters of the innings with their runs and balls.
+        // Left column: the batters of the innings with their runs and balls. When the scorecard has none yet, the batters
+        // at the crease are shown by name.
         var ly = headY + 30f * d
         val allBats = cached?.batting ?: emptyList()
         val bats = allBats.filter { it.team == leftTeam.id }.ifEmpty { allBats.filter { it.team.isBlank() } }
@@ -1766,6 +1722,12 @@ class CricketLive(
             for (b in bats.take(6)) {
                 if (ly + step > mainBottom) break
                 drawCricketText(canvas, b.name + "  " + b.runs + " (" + b.balls + ")", leftX, ly, 9.6f * d, Color.WHITE, b.onStrike, false, leftW)
+                ly += step
+            }
+        } else if (cached != null && cached.strikers.isNotEmpty()) {
+            for (name in cached.strikers.take(2)) {
+                if (ly + step > mainBottom) break
+                drawCricketText(canvas, name, leftX, ly, 9.6f * d, Color.WHITE, true, false, leftW)
                 ly += step
             }
         } else if (m.batters.isNotEmpty()) {
