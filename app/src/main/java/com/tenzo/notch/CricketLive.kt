@@ -1630,7 +1630,7 @@ class CricketLive(
 
     // Converts overs written as "12.4" (12 overs and 4 balls) into balls.
     private fun oversToBalls(overs: String): Int {
-        val parts = overs.trim().split(".")
+        val parts = (overs.trim().split(" ").firstOrNull() ?: "").split(".")
         val whole = parts.getOrNull(0)?.trim()?.toIntOrNull() ?: 0
         val extra = parts.getOrNull(1)?.trim()?.toIntOrNull() ?: 0
         return whole * 6 + extra
@@ -1697,7 +1697,7 @@ class CricketLive(
         val rightW = right - rightX - 10f * d
         val step = 12.5f * d
         val total = cricketTotalOvers(m)
-        val bowled = leftTeam.oversText.ifBlank { "0" }
+        val bowled = (leftTeam.oversText.trim().split(" ").firstOrNull() ?: "").ifBlank { "0" }
 
         // The status, then the chase line under it.
         drawCricketText(canvas, cricketStatusLine(m, cricketRank(m) == 2), (left + right) / 2f, top + 10f * d, 9f * d, grey, false, true, right - left - 12f * d)
