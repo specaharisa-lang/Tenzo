@@ -646,10 +646,9 @@ class AnimatedNotchWeatherView(
     return modes.toIntArray()
   }
 
+  // The name of one page, for the header: "Cricket" on the cricket page.
   internal fun swipeHintFor(mode: Int): String {
-    return activeSwipeModes()
-      .filter { it != mode }
-      .joinToString(" • ") { if (it == 0) "Weather" else if (it == 1) "Football" else if (it == 2) "Cricket" else if (it == 3) "Trading" else "Live" }
+    return if (mode == 0) "Weather" else if (mode == 1) "Football" else if (mode == 2) "Cricket" else if (mode == 3) "Trading" else "Live"
   }
 
   internal fun cycleSwipeMode(step: Int = 1) {
