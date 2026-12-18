@@ -108,6 +108,12 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Android 13 and newer: the notch notification (live scores, summaries, notices) needs this permission.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4721)
+        }
 
         try {
             val prefs = getSharedPreferences("tenzo_notch_prefs", Context.MODE_PRIVATE)
@@ -490,7 +496,7 @@ class MainActivity : AppCompatActivity() {
                 text = if (isNotificationListenerEnabled()) {
                     "Notification Access: Granted"
                 } else {
-                    "Notification Access: Tap Access to enable"
+                    "Notification Access: Tap Access to enable. On Android 13 or newer, if Access is greyed out, open App info, tap the three-dot menu, choose Allow restricted settings, then come back."
                 }
                 textSize = 11.5f
                 setTextColor(
@@ -1686,7 +1692,7 @@ class MainActivity : AppCompatActivity() {
             notifAccessStatusText?.text = if (granted) {
                 "Notification Access: Granted"
             } else {
-                "Notification Access: Tap Access to enable"
+                "Notification Access: Tap Access to enable. On Android 13 or newer, if Access is greyed out, open App info, tap the three-dot menu, choose Allow restricted settings, then come back."
             }
             notifAccessStatusText?.setTextColor(
                 if (granted) Color.parseColor("#30D158") else Color.parseColor("#FF9F0A")
