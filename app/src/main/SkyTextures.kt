@@ -16,6 +16,8 @@ internal object SkyTextures {
     private val cache = HashMap<String, Bitmap>()
     private val drawPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private var photoId = -2
+    // Order in which the cloud sprites were built, so the oldest can be dropped.
+    private val cloudOrder = ArrayList<String>()
 
     // Draws a texture into a rectangle. The alpha runs from 0 (invisible) to 255 (solid).
     fun drawBitmap(canvas: Canvas, bmp: Bitmap, rect: RectF, alpha: Int) {
@@ -77,7 +79,8 @@ internal object SkyTextures {
 
     // A soft cloud: several puffs merged into one shape, a ragged edge from noise, a lighter top and a greyer, flatter base.
     fun cloudSprite(baseColor: Int, highlightColor: Int, shadowColor: Int, variant: Int): Bitmap {
-        val key = "cloud_" + baseColor + "_" + highlightColor + "_" + shadowColor + "_" + variant
+        // The alpha of the colour is applied when the sprite is drawn, so one sprite serves every alpha.
+        val key = "cloud_" + (baseColor and 0xFFFFFF) + "_" + (highlightColor and 0xFFFFFF) + "_" + (shadowColor and 0xFFFFFF) + "_" + variant
         val cached = cache[key]
         if (cached != null) return cached
         val w = 120
@@ -91,7 +94,7 @@ internal object SkyTextures {
             floatArrayOf(0.58f, 0.12f, 0.34f),
             floatArrayOf(0.02f, 0.16f, 0.40f)
         )
-        val alphaScale = Color.alpha(baseColor) / 255f
+        val alphaScale = 1f
         for (y in 0 until h) {
             for (x in 0 until w) {
                 val u = (x + 0.5f) / w * 2f - 1f
@@ -123,6 +126,11 @@ internal object SkyTextures {
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         bmp.setPixels(pixels, 0, w, 0, 0, w, h)
         cache[key] = bmp
+        cloudOrder.add(key)
+        // At most 24 cloud sprites are kept in memory; the oldest one is dropped first.
+        if (cloudOrder.size > 24) {
+            cache.remove(cloudOrder.removeAt(0))
+        }
         return bmp
     }
 
