@@ -1768,39 +1768,10 @@ class AnimatedNotchWeatherView(
 
   internal fun cloudSprite(color: Int): Bitmap {
     cloudSpriteCache[color]?.let { return it }
-    val size = 128
-    val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-    val spriteCanvas = Canvas(bitmap)
-    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    val baseAlpha = Color.alpha(color)
-    val r = Color.red(color)
-    val g = Color.green(color)
-    val b = Color.blue(color)
-    val puffs = arrayOf(
-      floatArrayOf(0.50f, 0.50f, 0.28f),
-      floatArrayOf(0.28f, 0.60f, 0.20f),
-      floatArrayOf(0.72f, 0.60f, 0.20f),
-      floatArrayOf(0.40f, 0.42f, 0.22f),
-      floatArrayOf(0.62f, 0.40f, 0.19f)
-    )
-    for (puff in puffs) {
-      val px = puff[0] * size
-      val py = puff[1] * size
-      val pr = puff[2] * size
-      paint.shader = RadialGradient(
-        px,
-        py,
-        pr,
-        intArrayOf(
-          Color.argb(baseAlpha, r, g, b),
-          Color.argb((baseAlpha * 0.6f).toInt(), r, g, b),
-          Color.argb(0, r, g, b)
-        ),
-        floatArrayOf(0f, 0.55f, 1f),
-        Shader.TileMode.CLAMP
-      )
-      spriteCanvas.drawCircle(px, py, pr, paint)
-    }
+    // A lit and a shaded version of the colour; the sprite itself is the same one the notch's cloud banks use.
+    val lit = Color.rgb(minOf(255, Color.red(color) + 30), minOf(255, Color.green(color) + 30), minOf(255, Color.blue(color) + 30))
+    val dim = Color.rgb((Color.red(color) * 0.78f).toInt(), (Color.green(color) * 0.80f).toInt(), (Color.blue(color) * 0.86f).toInt())
+    val bitmap = NotchSkyTextures.cloudSprite(Color.rgb(Color.red(color), Color.green(color), Color.blue(color)), lit, dim, 1)
     cloudSpriteCache[color] = bitmap
     return bitmap
   }
