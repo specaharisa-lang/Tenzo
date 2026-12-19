@@ -367,13 +367,22 @@ class CricketLive(
         style = Paint.Style.STROKE
     }
 
+    // Scores are read every minute while a match is live, every two minutes when one starts soon, and every five minutes
+    // otherwise: fewer network calls, so less battery.
+    private fun cricketPollDelayMs(): Long {
+        if (matches.any { it.isLive }) return CRICKET_POLL_MS
+        val now = System.currentTimeMillis()
+        val startsSoon = matches.any { !it.isLive && it.startMs > now && it.startMs - now < 2L * 60 * 60 * 1000L }
+        return if (startsSoon) 120000L else 300000L
+    }
+
     private val pollRunnable = object : Runnable {
         override fun run() {
             if (!polling) return
             if (isScreenActive()) {
                 fetchSafe()
             }
-            mainHandler.postDelayed(this, CRICKET_POLL_MS)
+            mainHandler.postDelayed(this, cricketPollDelayMs())
         }
     }
 
