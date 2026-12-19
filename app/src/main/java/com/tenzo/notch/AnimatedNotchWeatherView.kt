@@ -1013,6 +1013,7 @@ class AnimatedNotchWeatherView(
     val ty = event.y
     when (event.action) {
       MotionEvent.ACTION_DOWN -> {
+        markAlertsRead()
         touchStartX = tx
         touchStartY = ty
         touchMoved = false
@@ -1360,7 +1361,12 @@ class AnimatedNotchWeatherView(
   override fun onDraw(canvas: Canvas) {
     super.onDraw(canvas)
     val frameStartNs = System.nanoTime()
-    drawNotchFrame(canvas)
+    try {
+      drawNotchFrame(canvas)
+    } catch (e: Exception) {
+      // A drawing error must never close the app: this frame is skipped and the error goes to the log.
+      android.util.Log.e("LumaNotch", "Frame skipped after an error", e)
+    }
     val spentMs = (System.nanoTime() - frameStartNs) / 1_000_000f
     drawCostMs = drawCostMs * 0.9f + spentMs * 0.1f
   }
@@ -1997,7 +2003,7 @@ class AnimatedNotchWeatherView(
 
     // Football, cricket, trading and live pages never fall back to the weather in the collapsed notch: only the page name shows.
     if (activeSwipeMode != 0) {
-      primaryTextPaint.textSize = (11.5f * d).coerceIn(10f, h * 0.36f)
+      primaryTextPaint.textSize = (11.5f * d).coerceIn(10f, maxOf(10f, h * 0.36f))
       primaryTextPaint.textAlign = Paint.Align.CENTER
       primaryTextPaint.color = Color.parseColor("#93C5FD")
       val pageFm = primaryTextPaint.fontMetrics
@@ -2366,7 +2372,7 @@ class AnimatedNotchWeatherView(
   internal fun drawExtrasDots(canvas: Canvas, cx: Float, cy: Float, d: Float) {
     extrasDotsRect.set(cx - 10f * d, cy - 10f * d, cx + 10f * d, cy + 10f * d)
     particlePaint.color = when {
-      snapshot.alerts.isNotEmpty() -> Color.parseColor("#FF453A")
+      hasUnreadAlert() -> Color.parseColor("#FF453A")
       extrasOpen -> Color.WHITE
       else -> Color.argb(190, 255, 255, 255)
     }
@@ -2517,6 +2523,39 @@ class AnimatedNotchWeatherView(
     }
   }
 
+  // Weather alerts the person has read by touching the notch, and the alert whose red border is shown at the moment.
+  internal val readAlertKeys = HashSet<String>()
+  internal val seenAlertKeys = HashSet<String>()
+  internal var alertBorderKey = ""
+  internal var alertBorderUntilMs = 0L
+
+  internal fun alertKey(alert: WeatherAlertItem): String = alert.code + "|" + alert.title
+
+  // The top alert while it is unread and still new: a new alert shows its red border for a few seconds, once.
+  internal fun alertForBorder(): WeatherAlertItem? {
+    val first = snapshot.alerts.firstOrNull() ?: return null
+    val key = alertKey(first)
+    if (key in readAlertKeys) return null
+    if (key !in seenAlertKeys) {
+      seenAlertKeys.add(key)
+      alertBorderKey = key
+      alertBorderUntilMs = System.currentTimeMillis() + 8000L
+    }
+    return if (key == alertBorderKey && System.currentTimeMillis() < alertBorderUntilMs) first else null
+  }
+
+  // Whether the top alert is still unread (its red colour shows on the extras dots).
+  internal fun hasUnreadAlert(): Boolean {
+    val first = snapshot.alerts.firstOrNull() ?: return false
+    return alertKey(first) !in readAlertKeys
+  }
+
+  // A touch on the notch reads the alert: the red border goes at once, and it does not come back for that alert.
+  internal fun markAlertsRead() {
+    snapshot.alerts.firstOrNull()?.let { readAlertKeys.add(alertKey(it)) }
+    alertBorderUntilMs = 0L
+  }
+
   internal fun drawOutlineAndBatteryGlow(
     canvas: Canvas,
     w: Float,
@@ -2525,15 +2564,15 @@ class AnimatedNotchWeatherView(
     radius: Float,
     isAppleNotch: Boolean
   ) {
-    val topAlert = snapshot.alerts.firstOrNull()
+    val topAlert = alertForBorder()
     val showBatteryGlow = batteryEdgeGlowEnabled && (batteryInfo.isCharging || batteryInfo.percentage <= 20)
 
     if (showBatteryGlow) {
       val pulse = 0.65f + 0.35f * periodicBurstFactor(0f)
       val glowColor = if (batteryInfo.isCharging) {
-        Color.argb((195 * pulse).toInt(), 48, 209, 88)
+        Color.argb((195 * pulse).toInt().coerceIn(0, 255), 48, 209, 88)
       } else {
-        Color.argb((210 * pulse).toInt(), 255, 69, 58)
+        Color.argb((210 * pulse).toInt().coerceIn(0, 255), 255, 69, 58)
       }
       glowPaint.color = glowColor
       glowPaint.strokeWidth = 2.6f * d
