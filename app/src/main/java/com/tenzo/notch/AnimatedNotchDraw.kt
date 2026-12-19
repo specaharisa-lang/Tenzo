@@ -536,16 +536,22 @@ internal fun AnimatedNotchWeatherView.drawAlwaysSunWithPeriodicGlow(
     canvas.restore()
   }
 
+  // A soft corona around the disc, then the disc with a bright centre and a warm edge, as the sun looks in a clear sky.
   particlePaint.shader = RadialGradient(
-    cx - radius * 0.28f,
-    cy - radius * 0.28f,
-    radius * 1.15f,
-    intArrayOf(
-      Color.rgb(255, 254, 226),
-      Color.rgb(255, 208, 46),
-      Color.rgb(255, 136, 18)
-    ),
-    floatArrayOf(0f, 0.60f, 1f),
+    cx,
+    cy,
+    radius * 1.45f,
+    intArrayOf(Color.argb(150, 255, 240, 170), Color.argb(0, 255, 240, 170)),
+    floatArrayOf(0.55f, 1f),
+    Shader.TileMode.CLAMP
+  )
+  canvas.drawCircle(cx, cy, radius * 1.45f, particlePaint)
+  particlePaint.shader = RadialGradient(
+    cx - radius * 0.22f,
+    cy - radius * 0.22f,
+    radius * 1.2f,
+    intArrayOf(Color.rgb(255, 255, 248), Color.rgb(255, 236, 140), Color.rgb(255, 178, 40), Color.rgb(255, 120, 20)),
+    floatArrayOf(0f, 0.50f, 0.85f, 1f),
     Shader.TileMode.CLAMP
   )
   canvas.drawCircle(cx, cy, radius, particlePaint)
@@ -1480,9 +1486,9 @@ internal fun AnimatedNotchWeatherView.drawAtmosphericBackdrop(canvas: Canvas, w:
       Color.parseColor("#1B2A32")
     )
     weatherCondition == "sunny" -> intArrayOf(
-      Color.parseColor("#259BFF"),
-      Color.parseColor("#1062CF"),
-      Color.parseColor("#082659")
+      Color.parseColor("#4FB5FF"),
+      Color.parseColor("#1E74E6"),
+      Color.parseColor("#0B3F9E")
     )
     weatherCondition == "clear" -> if (isNight) {
       intArrayOf(Color.parseColor("#050B1C"), Color.parseColor("#0D1C3D"), Color.parseColor("#030610"))
@@ -1505,14 +1511,14 @@ internal fun AnimatedNotchWeatherView.drawAtmosphericBackdrop(canvas: Canvas, w:
       Color.parseColor("#080912")
     )
     weatherCondition == "rain" || weatherCondition == "drizzle" || weatherCondition == "moderate_rain" -> intArrayOf(
-      Color.parseColor("#0D1C2E"),
-      Color.parseColor("#1B324A"),
-      Color.parseColor("#08101A")
+      Color.parseColor("#2D4358"),
+      Color.parseColor("#1D3045"),
+      Color.parseColor("#0A131E")
     )
     weatherCondition == "snow" || weatherCondition == "hail" -> intArrayOf(
-      Color.parseColor("#1A3047"),
-      Color.parseColor("#32506E"),
-      Color.parseColor("#101D2B")
+      Color.parseColor("#8FA9C4"),
+      Color.parseColor("#647F99"),
+      Color.parseColor("#2D4259")
     )
     weatherCondition == "mist" -> intArrayOf(
       Color.parseColor("#26394A"),
@@ -1530,10 +1536,15 @@ internal fun AnimatedNotchWeatherView.drawAtmosphericBackdrop(canvas: Canvas, w:
       Color.parseColor("#2B1D0E")
     )
     weatherCondition == "haze" -> intArrayOf(
-      Color.parseColor("#3A4048"),
-      Color.parseColor("#56606B"),
-      Color.parseColor("#1E2329")
+      Color.parseColor("#D8BE84"),
+      Color.parseColor("#B39257"),
+      Color.parseColor("#5E4A2A")
     )
+    weatherCondition == "grey_sky" || weatherCondition == "clouds" -> if (isNight) {
+      intArrayOf(Color.parseColor("#11161F"), Color.parseColor("#1C2430"), Color.parseColor("#090C12"))
+    } else {
+      intArrayOf(Color.parseColor("#8E9AAA"), Color.parseColor("#66727F"), Color.parseColor("#343C48"))
+    }
     else -> if (isNight) {
       intArrayOf(Color.parseColor("#0D1322"), Color.parseColor("#182236"), Color.parseColor("#070A12"))
     } else {
