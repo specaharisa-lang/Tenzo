@@ -897,6 +897,14 @@ class CricketLive(
         return ""
     }
 
+    // Adds a player's name to the list, once.
+    private fun addCricketName(name: String, out: MutableList<String>) {
+        if (name.isNotBlank() && !out.contains(name)) {
+            out.add(name)
+        }
+    }
+
+    // Collects the player names under the given keys anywhere in the given node (a single player or a list of them).
     private fun collectCricketRoleNames(node: Any?, roles: Set<String>, out: MutableList<String>, depth: Int) {
         if (depth > 12) return
         when (node) {
