@@ -173,11 +173,22 @@ class SportsLive(
     private val googleLinkBg = Paint(Paint.ANTI_ALIAS_FLAG)
     private val googleLinkText = Paint(Paint.ANTI_ALIAS_FLAG)
 
+    // Scores are read every minute while a match is live, every two minutes when one starts soon, and every five minutes
+    // otherwise: fewer network calls, so less battery.
+    private fun footballIsLive(m: SportsMatch): Boolean = m.state == "in" || m.state.equals("live", ignoreCase = true)
+
+    private fun footballPollDelayMs(): Long {
+        if (matches.any { footballIsLive(it) }) return FOOTBALL_POLL_MS
+        val now = System.currentTimeMillis()
+        val startsSoon = matches.any { !footballIsLive(it) && it.startMs > now && it.startMs - now < 2L * 60 * 60 * 1000L }
+        return if (startsSoon) 120000L else 300000L
+    }
+
     private val pollRunnable = object : Runnable {
         override fun run() {
             if (!polling) return
             if (isScreenActive()) fetchAll()
-            mainHandler.postDelayed(this, FOOTBALL_POLL_MS)
+            mainHandler.postDelayed(this, footballPollDelayMs())
         }
     }
 
