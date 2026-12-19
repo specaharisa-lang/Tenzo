@@ -599,6 +599,28 @@ class AnimatedNotchWeatherView(
     }
   }
 
+  // Whether the phone's battery saver is on. It is read every two seconds (every 120 frames).
+  internal var powerSaveOn = false
+
+  internal fun refreshPowerSave() {
+    powerSaveOn = try {
+      (context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)?.isPowerSaveMode == true
+    } catch (_: Exception) {
+      false
+    }
+  }
+
+  // How many animation frames pass between two redraws of the notch: 1 means every frame. The battery saver and the compact
+  // notch redraw less often; an expanded notch that is busy keeps every frame, so it stays smooth.
+  internal fun frameDivisor(): Long {
+    return when {
+      powerSaveOn -> 4L
+      lowEndDevice || drawCostMs > 8f -> 2L
+      expandProgress < 0.05f -> 2L
+      else -> 1L
+    }
+  }
+
   internal fun startAnimator() {
     animator?.cancel()
     animator = ValueAnimator.ofFloat(0f, (2.0 * PI).toFloat()).apply {
@@ -610,7 +632,9 @@ class AnimatedNotchWeatherView(
         phase = it.animatedValue as Float
         frameCounter++
         updatePhysics()
-        if ((lowEndDevice || drawCostMs > 8f) && frameCounter % 2L == 0L) return@addUpdateListener
+        if (frameCounter % 120L == 0L) refreshPowerSave()
+        val divisor = frameDivisor()
+        if (divisor > 1L && frameCounter % divisor != 0L) return@addUpdateListener
         invalidate()
       }
       start()
