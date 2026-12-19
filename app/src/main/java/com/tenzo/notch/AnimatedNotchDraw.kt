@@ -109,7 +109,7 @@ internal fun AnimatedNotchWeatherView.drawRadarAndAlertsTab(
   val rainIntensity = (snapshot.precipChance / 100f).coerceIn(0.15f, 1.0f)
   if (snapshot.precipChance >= 20 || detectRealHazards().isNotEmpty()) {
     val echoColor = if (hasSnowSignal()) Color.rgb(226, 232, 240) else Color.rgb(100, 210, 255)
-    particlePaint.color = Color.argb((175 * rainIntensity).toInt(), Color.red(echoColor), Color.green(echoColor), Color.blue(echoColor))
+    particlePaint.color = Color.argb((175 * rainIntensity).toInt().coerceIn(0, 255), Color.red(echoColor), Color.green(echoColor), Color.blue(echoColor))
     canvas.drawCircle(cx + maxR * 0.34f, cy - maxR * 0.24f, maxR * 0.24f, particlePaint)
     canvas.drawCircle(cx - maxR * 0.28f, cy + maxR * 0.22f, maxR * 0.18f, particlePaint)
   }
@@ -540,7 +540,7 @@ internal fun AnimatedNotchWeatherView.drawAlwaysSunWithPeriodicGlow(
   particlePaint.shader = RadialGradient(
     cx,
     cy,
-    radius * 1.45f,
+    maxOf(radius * 1.45f, 1f),
     intArrayOf(Color.argb(150, 255, 240, 170), Color.argb(0, 255, 240, 170)),
     floatArrayOf(0.55f, 1f),
     Shader.TileMode.CLAMP
@@ -549,7 +549,7 @@ internal fun AnimatedNotchWeatherView.drawAlwaysSunWithPeriodicGlow(
   particlePaint.shader = RadialGradient(
     cx - radius * 0.22f,
     cy - radius * 0.22f,
-    radius * 1.2f,
+    maxOf(radius * 1.2f, 1f),
     intArrayOf(Color.rgb(255, 255, 248), Color.rgb(255, 236, 140), Color.rgb(255, 178, 40), Color.rgb(255, 120, 20)),
     floatArrayOf(0f, 0.50f, 0.85f, 1f),
     Shader.TileMode.CLAMP
@@ -779,7 +779,7 @@ internal fun AnimatedNotchWeatherView.drawSingleCloudPuff(
   particlePaint.shader = RadialGradient(
     cx,
     shadowCy,
-    cr * 1.0f,
+    maxOf(cr * 1.0f, 1f),
     intArrayOf(
       Color.argb(shadowAlpha, Color.red(shadowColor), Color.green(shadowColor), Color.blue(shadowColor)),
       Color.argb(0, Color.red(shadowColor), Color.green(shadowColor), Color.blue(shadowColor))
