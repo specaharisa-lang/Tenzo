@@ -58,7 +58,7 @@ class AnimatedNotchWeatherView(
   internal var isExpanded = false
   internal var expandProgress = 0f
   internal var expandAnimator: ValueAnimator? = null
-  internal var activeTab = 0 // 0=Today, 1=14-Day, 2=Radar/Alerts, 3=Places, 4=Match
+  internal var activeTab = 0 // 0=Today, 1=14-Day, 2=Radar/Alerts, 3=Places
   internal var screenActive = true
 
   // 0 = Weather (Default), 1 = Football, 2 = Cricket, 3 = Trading View
@@ -124,9 +124,6 @@ class AnimatedNotchWeatherView(
       if (sportsOnFlag) {
         activeSwipeMode = 1
         springMediaEngine?.setPageIndexTarget(activeSwipeModes().indexOf(1).coerceAtLeast(0).toFloat())
-        if (isExpanded) {
-          activeTab = 4
-        }
         invalidate()
       }
     },
@@ -233,6 +230,18 @@ class AnimatedNotchWeatherView(
     var speed: Float,
     var alpha: Int
   )
+
+  // Phones with little memory draw fewer particles and redraw less often, so the notch stays smooth on them.
+  internal val lowEndDevice: Boolean by lazy {
+    try {
+      (context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager)?.isLowRamDevice == true
+    } catch (ignored: Exception) {
+      false
+    }
+  }
+
+  // How long one frame of the notch takes to draw, in milliseconds (a moving average). Slow frames are redrawn less often.
+  internal var drawCostMs = 0f
 
   internal val particles = ArrayList<Particle>()
   internal val clouds = ArrayList<CloudBody>()
@@ -439,11 +448,9 @@ class AnimatedNotchWeatherView(
     if (snap.isGoldenHour && snap.condition in listOf("sunny", "partly_cloudy", "night_clear", "stargazing")) {
       return "golden_hour"
     }
-    val isNightSnap = !snap.isDay || snap.condition == "night_clear" || snap.condition == "stargazing"
-    val nonClearConditions = setOf(
-      "drizzle", "rain", "thunder", "snow", "hail", "dust", "fog", "mist", "haze", "clouds", "grey_sky", "partly_cloudy"
-    )
-    if (isNightSnap && snap.condition !in nonClearConditions) {
+    // Stars only under a clear night sky. Clouds, fog, rain, wind and haze keep their own look, even after dark.
+    val clearSky = snap.condition == "sunny" || snap.condition == "night_clear" || snap.condition == "stargazing"
+    if (!snap.isDay && clearSky) {
       return "stargazing"
     }
     return snap.condition
@@ -592,6 +599,7 @@ class AnimatedNotchWeatherView(
         phase = it.animatedValue as Float
         frameCounter++
         updatePhysics()
+        if ((lowEndDevice || drawCostMs > 8f) && frameCounter % 2L == 0L) return@addUpdateListener
         invalidate()
       }
       start()
@@ -762,17 +770,20 @@ class AnimatedNotchWeatherView(
     val bw = (w * frostScale).toInt().coerceAtLeast(1)
     val bh = (h * frostScale).toInt().coerceAtLeast(1)
     val existing = frostBitmap
-    val bitmap: Bitmap = if (existing != null && existing.width == bw && existing.height == bh) {
+    val recreate = existing == null || existing.width != bw || existing.height != bh
+    val bitmap: Bitmap = if (!recreate && existing != null) {
       existing
     } else {
       existing?.recycle()
       Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888).also { frostBitmap = it }
     }
-    val buffer = Canvas(bitmap)
-    buffer.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-    buffer.scale(bw / w, bh / h)
-    drawAtmosphericBackdrop(buffer, w, h)
-    drawWeatherLayers(buffer, w, h, d)
+    // The frosted glass changes slowly, so it is painted again every third frame instead of on every frame.
+    if (recreate || frameCounter % 3L == 0L) {
+      val buffer = Canvas(bitmap)
+      buffer.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+      buffer.scale(bw / w, bh / h)
+      drawBackdropForPage(buffer, w, h, d)
+    }
     frostDstRect.set(0f, 0f, w, h)
     frostPaint.alpha = alpha.coerceIn(0, 255)
     canvas.drawBitmap(bitmap, null, frostDstRect, frostPaint)
@@ -826,7 +837,8 @@ class AnimatedNotchWeatherView(
 
   internal fun initParticles() {
     particles.clear()
-    for (i in 0 until 42) {
+    val particleCount = if (lowEndDevice) 18 else 42
+    for (i in 0 until particleCount) {
       particles.add(
         Particle(
           x = Random.nextFloat(),
@@ -1145,7 +1157,7 @@ class AnimatedNotchWeatherView(
           if (activeSwipeMode == 4 && handleLiveTap(tx, ty)) {
             return true
           }
-          if ((activeSwipeMode == 1 || (activeSwipeMode == 0 && activeTab == 4)) && sports.handleExpandedTap(tx, ty)) {
+          if (activeSwipeMode == 1 && sports.handleExpandedTap(tx, ty)) {
             return true
           }
 
@@ -1336,6 +1348,14 @@ class AnimatedNotchWeatherView(
 
   override fun onDraw(canvas: Canvas) {
     super.onDraw(canvas)
+    val frameStartNs = System.nanoTime()
+    drawNotchFrame(canvas)
+    val spentMs = (System.nanoTime() - frameStartNs) / 1_000_000f
+    drawCostMs = drawCostMs * 0.9f + spentMs * 0.1f
+  }
+
+  // One frame of the notch. Kept apart from onDraw so that the time it takes can be measured.
+  private fun drawNotchFrame(canvas: Canvas) {
 
     val w = width.toFloat()
     val h = height.toFloat()
@@ -1390,13 +1410,11 @@ class AnimatedNotchWeatherView(
     val progress = expandProgress.coerceIn(0f, 1f)
     if (progress <= 0.001f) {
       canvas.saveLayerAlpha(0f, 0f, w, h, compactBackdropAlpha)
-      drawAtmosphericBackdrop(canvas, w, h)
-      drawWeatherLayers(canvas, w, h, d)
+      drawBackdropForPage(canvas, w, h, d)
       canvas.restore()
     } else if (progress < 0.999f) {
       canvas.saveLayerAlpha(0f, 0f, w, h, ((1f - progress) * 255f).toInt())
-      drawAtmosphericBackdrop(canvas, w, h)
-      drawWeatherLayers(canvas, w, h, d)
+      drawBackdropForPage(canvas, w, h, d)
       canvas.restore()
     }
     if (progress > 0.001f) {
@@ -1404,7 +1422,7 @@ class AnimatedNotchWeatherView(
     }
     drawExpandedTranslucentBlurOverlay(canvas, w, h)
     springMediaEngine?.drawDynamicTint(canvas, islandRect, radiusDp = radius / d)
-    drawShootingStars(canvas, d)
+    if (activeSwipeMode == 0) drawShootingStars(canvas, d)
 
     if (expandProgress < 0.35f) {
       drawCompactIslandContent(canvas, w, h, d)
@@ -1414,6 +1432,16 @@ class AnimatedNotchWeatherView(
 
     canvas.restore()
     drawOutlineAndBatteryGlow(canvas, w, h, d, radius, isAppleNotch)
+  }
+
+  // The weather sky behind the notch. Only the weather page shows it; the other pages get a plain dark background.
+  internal fun drawBackdropForPage(canvas: Canvas, w: Float, h: Float, d: Float) {
+    if (activeSwipeMode == 0) {
+      drawAtmosphericBackdrop(canvas, w, h)
+      drawWeatherLayers(canvas, w, h, d)
+    } else {
+      canvas.drawColor(Color.parseColor("#0B0F1A"))
+    }
   }
 
   internal fun drawExpandedTranslucentBlurOverlay(canvas: Canvas, w: Float, h: Float) {
@@ -1982,6 +2010,17 @@ class AnimatedNotchWeatherView(
       val trackLabel = ellipsizeText(mediaState.title.ifBlank { "Playing Media" }, primaryTextPaint, availW)
       val fm = primaryTextPaint.fontMetrics
       drawReadableText(canvas, trackLabel, textLeft, centerY - (fm.ascent + fm.descent) / 2f, primaryTextPaint)
+      return
+    }
+
+    // Football, cricket, trading and live pages never fall back to the weather in the collapsed notch: only the page name shows.
+    if (activeSwipeMode != 0) {
+      primaryTextPaint.textSize = (11.5f * d).coerceIn(10f, h * 0.36f)
+      primaryTextPaint.textAlign = Paint.Align.CENTER
+      primaryTextPaint.color = Color.parseColor("#93C5FD")
+      val pageFm = primaryTextPaint.fontMetrics
+      drawReadableText(canvas, swipeHintFor(activeSwipeMode), w / 2f, centerY - (pageFm.ascent + pageFm.descent) / 2f, primaryTextPaint)
+      primaryTextPaint.textAlign = Paint.Align.LEFT
       return
     }
 
