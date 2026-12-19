@@ -1813,15 +1813,19 @@ class NotchOverlayService : Service() {
         cloudCover: Int = 25,
         aqiUs: Int = 42
     ): String {
+        // Haze: the air is dusty (US AQI from the air-quality data), the humidity is not high, and it is daylight.
+        val hazyAir = isDay && aqiUs >= 120 && humidity < 80
         return when (code) {
             0 -> when {
                 !isDay -> "night_clear"
                 windKmh >= 34.0 -> "windy"
+                hazyAir -> "haze"
                 else -> "sunny"
             }
             1 -> when {
                 !isDay && cloudCover < 55 -> "night_clear"
                 windKmh >= 34.0 -> "windy"
+                hazyAir -> "haze"
                 cloudCover >= 55 -> "clouds"
                 isDay -> "partly_cloudy"
                 else -> "night_clear"
@@ -1829,13 +1833,15 @@ class NotchOverlayService : Service() {
 
             2 -> if (windKmh >= 36.0) {
                 "windy"
+            } else if (hazyAir) {
+                "haze"
             } else if (cloudCover >= 75) {
                 "clouds"
             } else {
                 "partly_cloudy"
             }
 
-            3 -> if (windKmh >= 38.0) "windy" else "grey_sky"
+            3 -> if (windKmh >= 38.0) "windy" else if (hazyAir) "haze" else "grey_sky"
             45 -> if (humidity >= 88) "mist" else "fog"
             48 -> "fog"
             51, 53, 55, 56, 57 -> "drizzle"
