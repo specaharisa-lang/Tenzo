@@ -33,6 +33,7 @@ internal object WeatherIcons {
 
     // Draws the icon of one weather condition. Conditions without a symbol of their own draw a cloud.
     fun draw(canvas: Canvas, condition: String, cx: Float, cy: Float, r: Float, night: Boolean) {
+        if (r <= 0.5f) return
         when (condition) {
             "sunny", "golden_hour", "clear" -> if (night) moon(canvas, cx, cy, r) else sun(canvas, cx, cy, r)
             "night_clear", "stargazing" -> moon(canvas, cx, cy, r)
