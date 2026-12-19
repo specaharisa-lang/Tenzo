@@ -1814,15 +1814,17 @@ class NotchOverlayService : Service() {
         aqiUs: Int = 42
     ): String {
         return when (code) {
-            0 -> if (windKmh >= 34.0) "windy" else if (isDay) "sunny" else "night_clear"
-            1 -> if (windKmh >= 34.0) {
-                "windy"
-            } else if (cloudCover >= 55) {
-                "clouds"
-            } else if (isDay) {
-                "partly_cloudy"
-            } else {
-                "night_clear"
+            0 -> when {
+                !isDay -> "night_clear"
+                windKmh >= 34.0 -> "windy"
+                else -> "sunny"
+            }
+            1 -> when {
+                !isDay && cloudCover < 55 -> "night_clear"
+                windKmh >= 34.0 -> "windy"
+                cloudCover >= 55 -> "clouds"
+                isDay -> "partly_cloudy"
+                else -> "night_clear"
             }
 
             2 -> if (windKmh >= 36.0) {
