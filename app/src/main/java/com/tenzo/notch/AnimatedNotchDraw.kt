@@ -312,7 +312,7 @@ internal fun AnimatedNotchWeatherView.drawExpandedDashboard(canvas: Canvas, w: F
   canvas.drawText(batText, batRect.centerX(), batRect.centerY() + 3.4f * d, primaryTextPaint)
 
   val hasMedia = mediaPillEnabled && mediaState.active
-  val hasSportsStrip = activeSwipeMode == 0 && isSportsVisible() && activeTab != 4
+  val hasSportsStrip = activeSwipeMode == 0 && isSportsVisible()
   val stripReserve = (if (hasMedia) 36f * d else 0f) + (if (hasSportsStrip) 32f * d else 0f)
   val contentBottom = h - pad - stripReserve
 
@@ -333,14 +333,9 @@ internal fun AnimatedNotchWeatherView.drawExpandedDashboard(canvas: Canvas, w: F
       drawLiveActivityPage(canvas, w, h, d, pad, pad + 35f * d, contentBottom)
     }
     else -> {
-      val showSportsTab = sports.isEnabled()
       val tabTop = pad + 35f * d
       val tabH = 22f * d
-      val tabLabels = if (showSportsTab) {
-        arrayOf("Today", "14-Day", "Radar & Alerts", "Places", "Match")
-      } else {
-        arrayOf("Today", "14-Day", "Radar & Alerts", "Places")
-      }
+      val tabLabels = arrayOf("Today", "14-Day", "Radar & Alerts", "Places")
       val tabGap = 5f * d
       val tabW = (w - pad * 2f - tabGap * (tabLabels.size - 1)) / tabLabels.size
       for (i in tabRects.indices) {
@@ -360,7 +355,7 @@ internal fun AnimatedNotchWeatherView.drawExpandedDashboard(canvas: Canvas, w: F
           tabRects[i].setEmpty()
         }
       }
-      if (!showSportsTab && activeTab == 4) {
+      if (activeTab > 3) {
         activeTab = 0
       }
 
@@ -370,7 +365,6 @@ internal fun AnimatedNotchWeatherView.drawExpandedDashboard(canvas: Canvas, w: F
         1 -> drawFourteenDayTab(canvas, pad, contentTop, w - pad, contentBottom, d)
         2 -> drawRadarAndAlertsTab(canvas, pad, contentTop, w - pad, contentBottom, d)
         3 -> drawPlacesTab(canvas, pad, contentTop, w - pad, contentBottom, d)
-        4 -> sports.drawExpanded(canvas, RectF(pad, contentTop, w - pad, contentBottom))
       }
       if (extrasOpen && activeTab == 0) {
         drawExtrasPanel(canvas, pad, contentTop, w - pad, contentBottom, d)
