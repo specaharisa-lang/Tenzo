@@ -205,6 +205,17 @@ class AnimatedNotchWeatherView(
   }
   internal val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
+  // The corner radius of the phone's own screen, in pixels, as Android keeps it. The expanded notch and the apple-style
+  // notch use it, so their corners match the screen. 28dp is used when the phone does not give it.
+  internal val screenCornerRadiusPx: Float by lazy {
+    try {
+      val id = resources.getIdentifier("rounded_corner_radius", "dimen", "android")
+      if (id > 0) resources.getDimension(id) else 28f * resources.displayMetrics.density
+    } catch (_: Exception) {
+      28f * resources.displayMetrics.density
+    }
+  }
+
   internal val islandRect = RectF()
   internal val leftSplitRect = RectF()
   internal val rightSplitRect = RectF()
@@ -1379,7 +1390,7 @@ class AnimatedNotchWeatherView(
     }
 
     val radius = if (expandProgress > 0.25f) {
-      (28f * d)
+      screenCornerRadiusPx.coerceIn(18f * d, 44f * d)
     } else {
       (h - pad * 2f) / 2f
     }
@@ -1388,7 +1399,7 @@ class AnimatedNotchWeatherView(
 
     clipPath.reset()
     if (isAppleNotch) {
-      val rBottom = 22f * d
+      val rBottom = screenCornerRadiusPx.coerceIn(16f * d, 40f * d)
       val ear = 10f * d
       clipPath.moveTo(pad, 0f)
       clipPath.lineTo(w - pad, 0f)
@@ -2074,38 +2085,7 @@ class AnimatedNotchWeatherView(
   }
 
   internal fun drawMiniWeatherGlyph(canvas: Canvas, cx: Float, cy: Float, r: Float) {
-    val burst = periodicBurstFactor(0f)
-    when (weatherCondition) {
-      "sunny", "golden_hour" -> {
-        particlePaint.color = Color.parseColor("#FFD60A")
-        canvas.drawCircle(cx, cy, r * (0.72f + 0.06f * burst), particlePaint)
-      }
-      "night_clear", "stargazing" -> {
-        particlePaint.color = Color.parseColor("#E5E5EA")
-        canvas.drawCircle(cx, cy, r * 0.68f, particlePaint)
-        particlePaint.color = Color.parseColor("#0A1328")
-        canvas.drawCircle(cx + r * 0.30f, cy - r * 0.22f, r * 0.56f, particlePaint)
-      }
-      "rain", "drizzle", "thunder" -> {
-        particlePaint.color = Color.parseColor("#64D2FF")
-        canvas.drawCircle(cx - r * 0.25f, cy - r * 0.1f, r * 0.48f, particlePaint)
-        canvas.drawCircle(cx + r * 0.28f, cy - r * 0.05f, r * 0.42f, particlePaint)
-      }
-      "snow", "hail" -> {
-        particlePaint.color = Color.WHITE
-        canvas.drawCircle(cx, cy, r * 0.65f, particlePaint)
-      }
-      "mist", "fog" -> {
-        particlePaint.color = Color.parseColor("#CBD5E1")
-        canvas.drawRoundRect(cx - r * 0.8f, cy - r * 0.35f, cx + r * 0.8f, cy - r * 0.12f, 3f, 3f, particlePaint)
-        canvas.drawRoundRect(cx - r * 0.6f, cy + r * 0.10f, cx + r * 0.9f, cy + r * 0.33f, 3f, 3f, particlePaint)
-      }
-      else -> {
-        particlePaint.color = Color.parseColor("#E2E8F0")
-        canvas.drawCircle(cx - r * 0.2f, cy, r * 0.52f, particlePaint)
-        canvas.drawCircle(cx + r * 0.28f, cy + r * 0.08f, r * 0.44f, particlePaint)
-      }
-    }
+    WeatherIcons.draw(canvas, weatherCondition, cx, cy, r, isNightModeActive())
   }
 
   internal fun resolveDailyCondition(item: Any, index: Int): String {
