@@ -799,6 +799,17 @@ internal fun AnimatedNotchWeatherView.drawSingleCloudPuff(
   NotchSkyTextures.drawBitmap(canvas, sprite, RectF(cx - cr * 1.5f, cy - cr * 1.0f, cx + cr * 1.5f, cy + cr * 0.8f), Color.alpha(baseColor))
 }
 
+// The colours of the clouds, as base, highlight and shadow. In the day they are white whatever the weather is, so a rainy
+// day is not made dark. At sunrise and sunset they are warm white. At night they are the slate blue that clouds have in the
+// dark, lit a little from above by the moon.
+internal fun AnimatedNotchWeatherView.cloudColors(isNight: Boolean, isGolden: Boolean): IntArray {
+  return when {
+    isNight -> intArrayOf(Color.rgb(62, 76, 102), Color.rgb(122, 140, 170), Color.rgb(30, 40, 62))
+    isGolden -> intArrayOf(Color.rgb(250, 236, 220), Color.rgb(255, 252, 246), Color.rgb(222, 184, 160))
+    else -> intArrayOf(Color.rgb(236, 241, 248), Color.rgb(255, 255, 255), Color.rgb(186, 198, 216))
+  }
+}
+
 internal fun AnimatedNotchWeatherView.drawRichCloudBank(
   canvas: Canvas,
   w: Float,
@@ -847,9 +858,10 @@ internal fun AnimatedNotchWeatherView.drawPartlyCloudyForeground(
   isNight: Boolean
 ) {
   val timeSec = (SystemClock.uptimeMillis() / 1000.0).toFloat()
-  val baseColor = if (isNight) Color.rgb(126, 144, 178) else Color.rgb(220, 232, 248)
-  val highlightColor = if (isNight) Color.rgb(198, 214, 242) else Color.rgb(255, 255, 255)
-  val shadowColor = if (isNight) Color.rgb(32, 44, 68) else Color.rgb(138, 166, 204)
+  val cloud = cloudColors(isNight, isGoldenHourVisual())
+  val baseColor = cloud[0]
+  val highlightColor = cloud[1]
+  val shadowColor = cloud[2]
 
   val extraCount = 4
   val smallR = max(7.5f * d, celestialR * 0.48f)
@@ -1228,6 +1240,7 @@ internal fun AnimatedNotchWeatherView.drawSnowflakes(
 internal fun AnimatedNotchWeatherView.drawWeatherLayers(canvas: Canvas, w: Float, h: Float, d: Float) {
   val isNight = isNightModeActive()
   val isGolden = isGoldenHourVisual()
+  val cloud = cloudColors(isNight, isGolden)
   val celestialX = w * 0.17f
   val celestialY = h * 0.50f
   val celestialR = min(w, h) * 0.32f
@@ -1274,9 +1287,9 @@ internal fun AnimatedNotchWeatherView.drawWeatherLayers(canvas: Canvas, w: Float
         w = w,
         h = h,
         d = d,
-        baseColor = if (isNight) Color.rgb(88, 104, 136) else Color.rgb(200, 212, 230),
-        highlightColor = if (isNight) Color.rgb(154, 172, 204) else Color.rgb(252, 254, 255),
-        shadowColor = if (isNight) Color.rgb(20, 28, 44) else Color.rgb(96, 114, 144),
+        baseColor = cloud[0],
+        highlightColor = cloud[1],
+        shadowColor = cloud[2],
         layerCount = 7,
         speedFactor = 1.05f,
         yOffsetRatio = 0.0f,
@@ -1290,9 +1303,9 @@ internal fun AnimatedNotchWeatherView.drawWeatherLayers(canvas: Canvas, w: Float
         w = w,
         h = h,
         d = d,
-        baseColor = Color.rgb(74, 94, 124),
-        highlightColor = Color.rgb(134, 158, 190),
-        shadowColor = Color.rgb(22, 34, 52),
+        baseColor = cloud[0],
+        highlightColor = cloud[1],
+        shadowColor = cloud[2],
         layerCount = 6,
         speedFactor = 1.15f,
         yOffsetRatio = -0.06f,
@@ -1307,9 +1320,9 @@ internal fun AnimatedNotchWeatherView.drawWeatherLayers(canvas: Canvas, w: Float
         w = w,
         h = h,
         d = d,
-        baseColor = Color.rgb(118, 138, 168),
-        highlightColor = Color.rgb(192, 212, 238),
-        shadowColor = Color.rgb(56, 74, 100),
+        baseColor = cloud[0],
+        highlightColor = cloud[1],
+        shadowColor = cloud[2],
         layerCount = 4,
         speedFactor = 0.80f,
         yOffsetRatio = -0.04f,
@@ -1324,9 +1337,9 @@ internal fun AnimatedNotchWeatherView.drawWeatherLayers(canvas: Canvas, w: Float
         w = w,
         h = h,
         d = d,
-        baseColor = Color.rgb(52, 60, 86),
-        highlightColor = Color.rgb(112, 122, 156),
-        shadowColor = Color.rgb(14, 16, 30),
+        baseColor = cloud[0],
+        highlightColor = cloud[1],
+        shadowColor = cloud[2],
         layerCount = 7,
         speedFactor = 1.30f,
         yOffsetRatio = -0.06f,
@@ -1353,9 +1366,9 @@ internal fun AnimatedNotchWeatherView.drawWeatherLayers(canvas: Canvas, w: Float
         w = w,
         h = h,
         d = d,
-        baseColor = Color.rgb(204, 220, 238),
-        highlightColor = Color.rgb(246, 251, 255),
-        shadowColor = Color.rgb(108, 132, 160),
+        baseColor = cloud[0],
+        highlightColor = cloud[1],
+        shadowColor = cloud[2],
         layerCount = 4,
         speedFactor = 1.85f,
         yOffsetRatio = 0f,
@@ -1940,7 +1953,7 @@ internal object NotchSkyTextures {
                 val slopeLen = sqrt(slopeX * slopeX + slopeY * slopeY + 1f)
                 val facing = ((slopeX * lightX + slopeY * lightY + lightZ) / slopeLen).coerceIn(0f, 1f)
                 // The lower part of the cloud is a little greyer, like the shade under a real cloud.
-                val shade = (0.30f + 0.70f * facing) * (1f - 0.24f * smooth01((py - 0.55f * baseY) / (0.3f * baseY)))
+                val shade = (0.30f + 0.70f * facing) * (1f - 0.12f * smooth01((py - 0.55f * baseY) / (0.3f * baseY)))
                 val body = lerpRgb(shadowColor, baseColor, smooth01((shade - 0.22f) / 0.55f))
                 val lit = lerpRgb(body, highlightColor, smooth01((shade - 0.72f) / 0.28f) * 0.85f)
                 val a = (cover * 255f).toInt().coerceIn(0, 255)
