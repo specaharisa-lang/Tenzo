@@ -1893,71 +1893,131 @@ internal object NotchSkyTextures {
     }
 
     // A soft cloud: several puffs merged into one shape, a ragged edge from noise, a lighter top and a greyer, flatter base.
+    // Value noise for the clouds: smooth and random-looking, and the same for the same seed.
+    private fun cloudHash(ix: Int, iy: Int, seed: Int): Float {
+        var h = ix * 374761393 + iy * 668265263 + seed * 144269504
+        h = (h xor (h ushr 13)) * 1274126177
+        h = h xor (h ushr 16)
+        return (h and 0x7fffffff) / 2147483647f
+    }
+
+    private fun cloudNoise(x: Float, y: Float, seed: Int): Float {
+        val ix = Math.floor(x.toDouble()).toInt()
+        val iy = Math.floor(y.toDouble()).toInt()
+        val fx = x - ix
+        val fy = y - iy
+        val ux = fx * fx * (3f - 2f * fx)
+        val uy = fy * fy * (3f - 2f * fy)
+        val a = cloudHash(ix, iy, seed)
+        val b = cloudHash(ix + 1, iy, seed)
+        val c = cloudHash(ix, iy + 1, seed)
+        val e = cloudHash(ix + 1, iy + 1, seed)
+        val top = a + (b - a) * ux
+        val bottom = c + (e - c) * ux
+        return top + (bottom - top) * uy
+    }
+
+    private fun cloudFbm(x: Float, y: Float, seed: Int, octaves: Int): Float {
+        var sum = 0f
+        var amp = 0.5f
+        var fx = x
+        var fy = y
+        for (i in 0 until octaves) {
+            sum += amp * cloudNoise(fx, fy, seed + i * 31)
+            fx *= 2.03f
+            fy *= 2.03f
+            amp *= 0.5f
+        }
+        return sum
+    }
+
+    private fun cloudSmooth(t: Float): Float {
+        val c = t.coerceIn(0f, 1f)
+        return c * c * (3f - 2f * c)
+    }
+
+    // A cloud, drawn as volume: its shape is soft and billowy, the side facing the sun is bright, the far side is in shade
+    // (light is taken away on its way through the cloud), and the edge facing the sun has a silver lining.
     fun cloudSprite(baseColor: Int, highlightColor: Int, shadowColor: Int, variant: Int): Bitmap {
         // The alpha of the colour is applied when the sprite is drawn, so one sprite serves every alpha.
-        val key = "cloud_" + (baseColor and 0xFFFFFF) + "_" + (highlightColor and 0xFFFFFF) + "_" + (shadowColor and 0xFFFFFF) + "_" + variant
+        val key = "cloud3_" + (baseColor and 0xFFFFFF) + "_" + (highlightColor and 0xFFFFFF) + "_" + (shadowColor and 0xFFFFFF) + "_" + variant
         val cached = cache[key]
         if (cached != null) return cached
-        val w = 144
-        val h = 86
+        val w = 128
+        val h = 77
         val sc = w / 120f
+        val seed = 11 + variant * 97
         val pixels = IntArray(w * h)
-        // The puffs, laid out on a 120 by 72 grid and scaled to the sprite: a large body in the middle, bumps on both sides
-        // and on top, and a flat base at the bottom, as a cumulus cloud has.
         val shift = variant * 2.5f
+        // Puffs on a 120 by 72 grid, scaled to the sprite: a big body, bumps on both sides and on top, a flatter base.
         val puffs = arrayOf(
-            floatArrayOf(60f * sc, 40f * sc, 25f * sc),
-            floatArrayOf((36f + shift) * sc, 46f * sc, 19f * sc),
-            floatArrayOf((84f - shift) * sc, 45f * sc, 20f * sc),
-            floatArrayOf(48f * sc, 29f * sc, 17f * sc),
-            floatArrayOf(72f * sc, 27f * sc, 18f * sc),
-            floatArrayOf((19f + shift) * sc, 52f * sc, 11f * sc),
-            floatArrayOf((101f - shift) * sc, 50f * sc, 11f * sc)
+            floatArrayOf(60f * sc, 42f * sc, 26f * sc),
+            floatArrayOf((34f + shift) * sc, 47f * sc, 19f * sc),
+            floatArrayOf((86f - shift) * sc, 46f * sc, 20f * sc),
+            floatArrayOf(47f * sc, 29f * sc, 18f * sc),
+            floatArrayOf(73f * sc, 27f * sc, 19f * sc),
+            floatArrayOf((17f + shift) * sc, 53f * sc, 11f * sc),
+            floatArrayOf((103f - shift) * sc, 51f * sc, 12f * sc)
         )
-        val baseY = 58f * sc
-        val merge = 5f * sc
-        // The distance from a point to the cloud, in pixels (negative inside). The puffs are merged smoothly into one shape.
-        fun distanceTo(px: Float, py: Float): Float {
+        val baseY = 60f * sc
+        val merge = 6f * sc
+        // The distance to the puff shape in pixels, negative inside; the puffs are merged smoothly into one shape.
+        fun shapeDistance(px: Float, py: Float): Float {
             var dist = 1e6f
             for (p in puffs) {
                 val dx = px - p[0]
                 val dy = py - p[1]
-                val circle = sqrt(dx * dx + dy * dy) - p[2]
+                val circle = Math.sqrt((dx * dx + dy * dy).toDouble()).toFloat() - p[2]
                 val blend = (0.5f + 0.5f * (circle - dist) / merge).coerceIn(0f, 1f)
                 dist = circle + (dist - circle) * blend - merge * blend * (1f - blend)
             }
             return if (py - baseY > dist) py - baseY else dist
         }
-        fun smooth01(t: Float): Float {
-            val c = t.coerceIn(0f, 1f)
-            return c * c * (3f - 2f * c)
+        // How much cloud is at a point: the shape, warped and filled with billowy noise, with soft edges.
+        fun density(px: Float, py: Float): Float {
+            val wx = (cloudFbm(px * 0.05f, py * 0.05f, seed + 5, 2) - 0.5f) * 8f
+            val wy = (cloudFbm(px * 0.05f + 3.1f, py * 0.05f + 1.7f, seed + 9, 2) - 0.5f) * 8f
+            val shape = ((2.5f - shapeDistance(px + wx, py + wy)) / 5f).coerceIn(0f, 1f)
+            val billow = 0.45f + 1.1f * cloudFbm(px * 0.11f, py * 0.11f, seed, 3)
+            return (shape * billow).coerceIn(0f, 1.6f)
         }
-        // The light comes from the top left: the side of each puff that faces it is the lit side.
-        val lightLen = sqrt(0.45f * 0.45f + 0.62f * 0.62f + 0.64f * 0.64f)
-        val lightX = -0.45f / lightLen
-        val lightY = -0.62f / lightLen
-        val lightZ = 0.64f / lightLen
+        // The sun is up and to the left: the cloud is lit from that side.
+        val toSunX = -0.62f
+        val toSunY = -0.78f
         for (y in 0 until h) {
             for (x in 0 until w) {
                 val px = x + 0.5f
                 val py = y + 0.5f
-                val dist = distanceTo(px, py)
-                val cover = smooth01((1.2f - dist) / 2f)
-                if (cover <= 0f) {
+                // Far from the puffs the pixel is empty; this skips the detail work there.
+                if (shapeDistance(px, py) > 9f) {
                     pixels[y * w + x] = Color.TRANSPARENT
                     continue
                 }
-                // The slope of the shape gives the direction of the surface at this pixel.
-                val slopeX = (distanceTo(px + 1f, py) - distanceTo(px - 1f, py)) * 0.5f
-                val slopeY = (distanceTo(px, py + 1f) - distanceTo(px, py - 1f)) * 0.5f
-                val slopeLen = sqrt(slopeX * slopeX + slopeY * slopeY + 1f)
-                val facing = ((slopeX * lightX + slopeY * lightY + lightZ) / slopeLen).coerceIn(0f, 1f)
-                // The lower part of the cloud is a little greyer, like the shade under a real cloud.
-                val shade = (0.30f + 0.70f * facing) * (1f - 0.12f * smooth01((py - 0.55f * baseY) / (0.3f * baseY)))
-                val body = lerpRgb(shadowColor, baseColor, smooth01((shade - 0.22f) / 0.55f))
-                val lit = lerpRgb(body, highlightColor, smooth01((shade - 0.72f) / 0.28f) * 0.85f)
-                val a = (cover * 255f).toInt().coerceIn(0, 255)
-                pixels[y * w + x] = Color.argb(a, Color.red(lit), Color.green(lit), Color.blue(lit))
+                val dens = density(px, py)
+                // The light that reaches this point: it is taken away by the cloud between this point and the sun.
+                var tau = 0f
+                for (k in 1..2) {
+                    tau += density(px + toSunX * k * 4.5f, py + toSunY * k * 4.5f)
+                }
+                val lit = Math.exp((-tau * 0.6f).toDouble()).toFloat()
+                // The silver lining: an edge of the cloud that faces the sun glows a little just outside it.
+                val sunEdge = density(px + toSunX * 3.2f, py + toSunY * 3.2f)
+                val lining = (sunEdge * (1f - dens) * 1.2f).coerceIn(0f, 1f)
+                val cover = (dens * 1.3f).coerceIn(0f, 1f)
+                val alpha = maxOf(cover, lining * 0.55f)
+                if (alpha <= 0.01f) {
+                    pixels[y * w + x] = Color.TRANSPARENT
+                    continue
+                }
+                val body = lerpRgb(shadowColor, baseColor, cloudSmooth((lit - 0.1f) / 0.75f))
+                val bright = lerpRgb(body, highlightColor, cloudSmooth((lit - 0.5f) / 0.5f) * 0.9f)
+                val glow = lerpRgb(bright, highlightColor, lining * 0.8f)
+                // The lower part of the cloud is a little shaded, like the flat base of a real cumulus.
+                val depth = 1f - 0.16f * cloudSmooth((py - 0.5f * baseY) / (0.5f * baseY))
+                val r = (Color.red(glow) * depth).toInt().coerceIn(0, 255)
+                val g = (Color.green(glow) * depth).toInt().coerceIn(0, 255)
+                val b = (Color.blue(glow) * depth).toInt().coerceIn(0, 255)
+                pixels[y * w + x] = Color.argb((alpha * 255f).toInt().coerceIn(0, 255), r, g, b)
             }
         }
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
