@@ -139,6 +139,7 @@ class SportsLive(
     private var rowRects: List<RectF> = emptyList()
     private var initialized = false
     private val seenGoalKeys = HashSet<String>()
+    private val seenMatchIds = HashSet<String>()
     private var liveIds = HashSet<String>()
     private val logoCache = HashMap<String, Bitmap?>()
     private val logoPending = HashSet<String>()
@@ -468,6 +469,15 @@ class SportsLive(
     }
 
     private fun applyMatches(list: List<SportsMatch>) {
+        // A match seen for the first time: the goals it already has are remembered, and no celebration is shown for them.
+        // Only a goal scored while the app is watching the match is celebrated.
+        for (m in list) {
+            if (seenMatchIds.add(m.id)) {
+                for (e in m.events) {
+                    if (e.isGoal) seenGoalKeys.add(m.id + "|" + e.key)
+                }
+            }
+        }
         val liveNow = list.filter { it.state == "in" }
         val newLive = HashSet<String>()
         for (m in liveNow) {
