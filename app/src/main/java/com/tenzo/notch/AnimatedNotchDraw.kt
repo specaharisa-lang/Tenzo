@@ -772,18 +772,26 @@ internal fun AnimatedNotchWeatherView.drawSingleCloudPuff(
   highlightColor: Int,
   shadowColor: Int
 ) {
-  particlePaint.color = Color.argb(
-    (Color.alpha(shadowColor) * 0.42f).toInt().coerceIn(0, 175),
-    Color.red(shadowColor),
-    Color.green(shadowColor),
-    Color.blue(shadowColor)
+  // A soft shadow under the cloud: a flat oval that fades out at its edges, so there is no hard-edged bar under it.
+  val shadowAlpha = (Color.alpha(shadowColor) * 0.40f).toInt().coerceIn(0, 150)
+  val shadowCy = cy + cr * 0.40f
+  particlePaint.style = Paint.Style.FILL
+  particlePaint.shader = RadialGradient(
+    cx,
+    shadowCy,
+    cr * 1.0f,
+    intArrayOf(
+      Color.argb(shadowAlpha, Color.red(shadowColor), Color.green(shadowColor), Color.blue(shadowColor)),
+      Color.argb(0, Color.red(shadowColor), Color.green(shadowColor), Color.blue(shadowColor))
+    ),
+    floatArrayOf(0f, 1f),
+    Shader.TileMode.CLAMP
   )
-  canvas.drawRoundRect(
-    RectF(cx - cr * 0.90f, cy + cr * 0.10f, cx + cr * 0.90f, cy + cr * 0.58f),
-    cr * 0.30f,
-    cr * 0.30f,
-    particlePaint
-  )
+  canvas.save()
+  canvas.scale(1.55f, 0.5f, cx, shadowCy)
+  canvas.drawCircle(cx, shadowCy, cr * 1.0f, particlePaint)
+  canvas.restore()
+  particlePaint.shader = null
 
   // The cloud is a soft, shaded sprite: a lighter top, a greyer base and a ragged edge, so it does not look like
   // five circles. The sprite is built once for each colour set and then drawn at the size of the puff.
@@ -1877,44 +1885,66 @@ internal object NotchSkyTextures {
         val key = "cloud_" + (baseColor and 0xFFFFFF) + "_" + (highlightColor and 0xFFFFFF) + "_" + (shadowColor and 0xFFFFFF) + "_" + variant
         val cached = cache[key]
         if (cached != null) return cached
-        val w = 120
-        val h = 72
+        val w = 144
+        val h = 86
+        val sc = w / 120f
         val pixels = IntArray(w * h)
-        val shift = variant * 0.05f
+        // The puffs, laid out on a 120 by 72 grid and scaled to the sprite: a large body in the middle, bumps on both sides
+        // and on top, and a flat base at the bottom, as a cumulus cloud has.
+        val shift = variant * 2.5f
         val puffs = arrayOf(
-            floatArrayOf(-0.56f + shift, 0.10f, 0.36f),
-            floatArrayOf(-0.20f, -0.14f, 0.48f),
-            floatArrayOf(0.20f - shift, -0.08f, 0.44f),
-            floatArrayOf(0.58f, 0.12f, 0.34f),
-            floatArrayOf(0.02f, 0.16f, 0.40f)
+            floatArrayOf(60f * sc, 40f * sc, 25f * sc),
+            floatArrayOf((36f + shift) * sc, 46f * sc, 19f * sc),
+            floatArrayOf((84f - shift) * sc, 45f * sc, 20f * sc),
+            floatArrayOf(48f * sc, 29f * sc, 17f * sc),
+            floatArrayOf(72f * sc, 27f * sc, 18f * sc),
+            floatArrayOf((19f + shift) * sc, 52f * sc, 11f * sc),
+            floatArrayOf((101f - shift) * sc, 50f * sc, 11f * sc)
         )
-        val alphaScale = 1f
+        val baseY = 58f * sc
+        val merge = 5f * sc
+        // The distance from a point to the cloud, in pixels (negative inside). The puffs are merged smoothly into one shape.
+        fun distanceTo(px: Float, py: Float): Float {
+            var dist = 1e6f
+            for (p in puffs) {
+                val dx = px - p[0]
+                val dy = py - p[1]
+                val circle = sqrt(dx * dx + dy * dy) - p[2]
+                val blend = (0.5f + 0.5f * (circle - dist) / merge).coerceIn(0f, 1f)
+                dist = circle + (dist - circle) * blend - merge * blend * (1f - blend)
+            }
+            return if (py - baseY > dist) py - baseY else dist
+        }
+        fun smooth01(t: Float): Float {
+            val c = t.coerceIn(0f, 1f)
+            return c * c * (3f - 2f * c)
+        }
+        // The light comes from the top left: the side of each puff that faces it is the lit side.
+        val lightLen = sqrt(0.45f * 0.45f + 0.62f * 0.62f + 0.64f * 0.64f)
+        val lightX = -0.45f / lightLen
+        val lightY = -0.62f / lightLen
+        val lightZ = 0.64f / lightLen
         for (y in 0 until h) {
             for (x in 0 until w) {
-                val u = (x + 0.5f) / w * 2f - 1f
-                val v = (y + 0.5f) / h * 2f - 1f
-                var field = 0f
-                for (p in puffs) {
-                    val dx = u - p[0]
-                    val dy = v - p[1]
-                    val f = 1f - sqrt(dx * dx + dy * dy) / p[2]
-                    if (f > field) field = f
-                }
-                field += (fbm(u * 2.2f + variant, v * 2.2f, 41 + variant, 3) - 0.5f) * 0.42f
-                if (v > 0.22f) field -= (v - 0.22f) * 1.6f
-                val a = smoothStep(0.02f, 0.30f, field)
-                if (a <= 0f) {
+                val px = x + 0.5f
+                val py = y + 0.5f
+                val dist = distanceTo(px, py)
+                val cover = smooth01((1.2f - dist) / 2f)
+                if (cover <= 0f) {
                     pixels[y * w + x] = Color.TRANSPARENT
                     continue
                 }
-                val t = (v + 1f) / 2f
-                val tone = fbm(u * 5f, v * 5f, 53, 2) - 0.5f
-                val mixed = lerpRgb(lerpRgb(highlightColor, baseColor, smoothStep(0f, 0.55f, t)), shadowColor, smoothStep(0.55f, 1f, t))
-                val r = (Color.red(mixed) + tone * 14f).toInt().coerceIn(0, 255)
-                val g = (Color.green(mixed) + tone * 14f).toInt().coerceIn(0, 255)
-                val b = (Color.blue(mixed) + tone * 14f).toInt().coerceIn(0, 255)
-                val alpha = (a * alphaScale * 255f).toInt().coerceIn(0, 255)
-                pixels[y * w + x] = Color.argb(alpha, r, g, b)
+                // The slope of the shape gives the direction of the surface at this pixel.
+                val slopeX = (distanceTo(px + 1f, py) - distanceTo(px - 1f, py)) * 0.5f
+                val slopeY = (distanceTo(px, py + 1f) - distanceTo(px, py - 1f)) * 0.5f
+                val slopeLen = sqrt(slopeX * slopeX + slopeY * slopeY + 1f)
+                val facing = ((slopeX * lightX + slopeY * lightY + lightZ) / slopeLen).coerceIn(0f, 1f)
+                // The lower part of the cloud is a little greyer, like the shade under a real cloud.
+                val shade = (0.30f + 0.70f * facing) * (1f - 0.24f * smooth01((py - 0.55f * baseY) / (0.3f * baseY)))
+                val body = lerpRgb(shadowColor, baseColor, smooth01((shade - 0.22f) / 0.55f))
+                val lit = lerpRgb(body, highlightColor, smooth01((shade - 0.72f) / 0.28f) * 0.85f)
+                val a = (cover * 255f).toInt().coerceIn(0, 255)
+                pixels[y * w + x] = Color.argb(a, Color.red(lit), Color.green(lit), Color.blue(lit))
             }
         }
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
