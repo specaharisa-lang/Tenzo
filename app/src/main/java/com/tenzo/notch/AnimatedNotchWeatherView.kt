@@ -152,7 +152,6 @@ class AnimatedNotchWeatherView(
   internal val mediaIconPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
   internal var refreshSpinStartMs = 0L
 
-  internal var lastGoalTestMs = 0L
   internal var touchStartX = 0f
   internal var touchStartY = 0f
   internal var touchMoved = false
@@ -583,11 +582,6 @@ class AnimatedNotchWeatherView(
         weatherCondition = forcedWeather
       } else {
         weatherCondition = resolveAutoWeatherCondition(snapshot)
-      }
-      val goalTest = prefs.getLong("goal_test_ms", 0L)
-      if (goalTest > 0L && goalTest != lastGoalTestMs) {
-        lastGoalTestMs = goalTest
-        sports.testGoal()
       }
       sports.refresh()
       cricket.refresh()
