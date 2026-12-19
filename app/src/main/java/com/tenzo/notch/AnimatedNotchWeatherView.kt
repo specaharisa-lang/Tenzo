@@ -385,7 +385,7 @@ class AnimatedNotchWeatherView(
         "sunny", "night_clear", "stargazing" -> if (isDayNow) "sunny" else "night_clear"
         else -> snapshot.condition
       }
-      weatherCondition = resolveAutoWeatherCondition(snapshot.copy(condition = baseCondition))
+      setWeatherConditionSmoothly(resolveAutoWeatherCondition(snapshot.copy(condition = baseCondition)))
     }
     invalidate()
   }
@@ -471,7 +471,7 @@ class AnimatedNotchWeatherView(
     lastDayCheckMs = 0L
     statusNote = if (newSnap.isFromOfflineCache) "Offline Cache" else ""
     if (forcedWeather.isEmpty()) {
-      weatherCondition = resolveAutoWeatherCondition(newSnap)
+      setWeatherConditionSmoothly(resolveAutoWeatherCondition(newSnap))
     }
     rebuildQuickPlacesList()
     refreshWeatherWarnings()
@@ -579,9 +579,9 @@ class AnimatedNotchWeatherView(
       forcedWeather = prefs.getString("forced_weather", "") ?: ""
 
       if (forcedWeather.isNotEmpty()) {
-        weatherCondition = forcedWeather
+        setWeatherConditionSmoothly(forcedWeather)
       } else {
-        weatherCondition = resolveAutoWeatherCondition(snapshot)
+        setWeatherConditionSmoothly(resolveAutoWeatherCondition(snapshot))
       }
       sports.refresh()
       cricket.refresh()
@@ -1470,12 +1470,51 @@ class AnimatedNotchWeatherView(
   }
 
   // The weather sky behind the notch. Only the weather page shows it; the other pages get a plain dark background.
+  // Weather changes fade smoothly: the old look fades out while the new one fades in, over about three seconds, the way
+  // the sky really changes from sun to clouds and from clouds to rain.
+  internal var weatherReady = false
+  internal var fadeFromCondition = ""
+  internal var fadeStartMs = 0L
+  internal val fadeMs = 3200L
+
+  internal fun setWeatherConditionSmoothly(next: String) {
+    if (weatherReady && next != weatherCondition) {
+      fadeFromCondition = weatherCondition
+      fadeStartMs = System.currentTimeMillis()
+    }
+    weatherReady = true
+    weatherCondition = next
+  }
+
+  // The sky and the weather layers of the notch. During a change, the old look and the new look are drawn one over the other.
   internal fun drawBackdropForPage(canvas: Canvas, w: Float, h: Float, d: Float) {
-    if (activeSwipeMode == 0) {
+    if (activeSwipeMode != 0) {
+      canvas.drawColor(Color.parseColor("#0B0F1A"))
+      return
+    }
+    val elapsed = System.currentTimeMillis() - fadeStartMs
+    val from = fadeFromCondition
+    if (from.isEmpty() || from == weatherCondition || elapsed >= fadeMs) {
       drawAtmosphericBackdrop(canvas, w, h)
       drawWeatherLayers(canvas, w, h, d)
-    } else {
-      canvas.drawColor(Color.parseColor("#0B0F1A"))
+      return
+    }
+    val t = (elapsed / fadeMs.toFloat()).coerceIn(0f, 1f)
+    val eased = t * t * (3f - 2f * t)
+    val target = weatherCondition
+    try {
+      weatherCondition = from
+      canvas.saveLayerAlpha(0f, 0f, w, h, ((1f - eased) * 255f).toInt().coerceIn(0, 255))
+      drawAtmosphericBackdrop(canvas, w, h)
+      drawWeatherLayers(canvas, w, h, d)
+      canvas.restore()
+      weatherCondition = target
+      canvas.saveLayerAlpha(0f, 0f, w, h, (eased * 255f).toInt().coerceIn(0, 255))
+      drawAtmosphericBackdrop(canvas, w, h)
+      drawWeatherLayers(canvas, w, h, d)
+      canvas.restore()
+    } finally {
+      weatherCondition = target
     }
   }
 
