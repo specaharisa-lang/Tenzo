@@ -7,6 +7,9 @@ on:
     branches: [ "main", "master" ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -45,10 +48,16 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle assembleDebug --stacktrace
 
-      - name: Upload LumaDynamicNotch APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: LumaDynamicNotch-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 30
+      - name: Publish the APK to the Releases page
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK_SOURCE="app/build/outputs/apk/debug/app-debug.apk"
+          APK_NAME="LumaDynamicNotch-debug.apk"
+          test -f "$APK_SOURCE"
+          cp "$APK_SOURCE" "$APK_NAME"
+          if ! gh release view debug-latest > /dev/null 2>&1; then
+            gh release create debug-latest --title "Latest debug APK" --notes "Built from the latest push to the main branch." --prerelease --target "$GITHUB_SHA"
+          fi
+          gh release upload debug-latest "$APK_NAME" --clobber
