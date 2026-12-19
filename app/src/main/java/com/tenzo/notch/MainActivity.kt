@@ -1261,23 +1261,6 @@ class MainActivity : AppCompatActivity() {
             }
             mainLayout.addView(infoCard)
 
-            mainLayout.addView(createSectionHeader("GOAL & FOOTBALL TEST"))
-            val goalCard = createIosCard()
-            val goalTestBtn = Button(this).apply {
-                text = "Goal Celebration Test"
-                textSize = 12.5f
-                isAllCaps = false
-                setTextColor(Color.WHITE)
-                background = createPillDrawable("#0A84FF", 18f)
-                setOnClickListener {
-                    prefs.edit().putLong("goal_test_ms", System.currentTimeMillis()).apply()
-                    broadcastRefreshWeather()
-                    Toast.makeText(this@MainActivity, "Playing goal animation on notch", Toast.LENGTH_SHORT).show()
-                }
-            }
-            goalCard.addView(goalTestBtn)
-            mainLayout.addView(goalCard)
-
             mainLayout.addView(createSectionHeader("TEST WEATHER CONDITIONS"))
             val weatherCard = createIosCard()
             val weatherGrid = GridLayout(this).apply {
