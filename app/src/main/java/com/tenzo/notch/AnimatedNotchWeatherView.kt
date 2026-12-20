@@ -458,10 +458,10 @@ class AnimatedNotchWeatherView(
     if (snap.isGoldenHour && snap.condition in listOf("sunny", "partly_cloudy", "night_clear", "stargazing")) {
       return "golden_hour"
     }
-    // Stars only under a clear night sky. Clouds, fog, rain, wind and haze keep their own look, even after dark.
-    val clearSky = snap.condition == "sunny" || snap.condition == "night_clear" || snap.condition == "stargazing"
-    if (!snap.isDay && clearSky) {
-      return "stargazing"
+    // A clear night is the weather itself, "Clear", with its stars and moon. The stargazing look (the Milky Way, more stars
+    // and shooting stars) is shown only on the nights of a sky event, such as the peak of a meteor shower (see SkyEvents).
+    if (!snap.isDay && (snap.condition == "sunny" || snap.condition == "night_clear" || snap.condition == "stargazing")) {
+      return if (SkyEvents.activeNow() != null) "stargazing" else "night_clear"
     }
     return snap.condition
   }
@@ -1614,7 +1614,7 @@ class AnimatedNotchWeatherView(
       "partly_cloudy" -> "CLOUDY"
       "golden_hour" -> "GOLDEN"
       "stargazing" -> "STARS"
-      "night_clear" -> "NIGHT"
+      "night_clear" -> "CLEAR"
       "clouds", "grey_sky" -> "CLOUDS"
       "rain" -> "RAIN"
       "drizzle" -> "DRIZZLE"
@@ -2672,8 +2672,8 @@ class AnimatedNotchWeatherView(
       "sunny" -> "Sunny"
       "partly_cloudy" -> "Partly Cloudy"
       "golden_hour" -> "Golden Hour"
-      "stargazing" -> "Stargazing"
-      "night_clear" -> "Clear Night"
+      "stargazing" -> SkyEvents.activeNow()?.let { "Stargazing \u00B7 $it" } ?: "Stargazing"
+      "night_clear" -> "Clear"
       "clouds" -> "Cloudy"
       "grey_sky" -> "Overcast"
       "rain" -> "Rain"
