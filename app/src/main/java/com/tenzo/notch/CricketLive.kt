@@ -110,7 +110,9 @@ data class CricketCard(
     val sessionLine: String = "",
     val series: String = "",
     val battingTeamId: String = "",
-    val inningsText: Map<String, String> = emptyMap()
+    val inningsText: Map<String, String> = emptyMap(),
+    val lastOut: String = "",
+    val nextBatter: String = ""
 )
 
 data class FollowedCricketTeam(
@@ -710,6 +712,8 @@ class CricketLive(
         if (!cricketCardPending.add(m.id)) return
         try {
             executor.execute {
+                // Sportmonks first, when a token is pasted in CricketApiKey.kt and the match is live: its full scorecard is used.
+                val sportmonks = if (m.isLive && CricketSportmonks.isConfigured()) CricketSportmonks.loadCard(m) else null
                 var best: CricketCard? = null
                 try {
                     val query = "/summary?event=" + m.id + "&lang=en&region=in"
@@ -721,6 +725,7 @@ class CricketLive(
                     if (m.leagueId.isNotBlank()) {
                         urls.add("https://site.web.api.espn.com/apis/site/v2/sports/cricket/" + m.leagueId + query)
                     }
+                    if (sportmonks != null) urls.clear()
                     for (url in urls) {
                         val result = httpGetWithCode(url)
                         val body = result.second
@@ -740,7 +745,7 @@ class CricketLive(
                     }
                 } catch (_: Exception) {
                 }
-                val got = best
+                val got = sportmonks ?: best
                 mainHandler.post {
                     cricketCardPending.remove(m.id)
                     cricketCards[m.id] = got ?: CricketCard(emptyList(), emptyList(), "", System.currentTimeMillis())
