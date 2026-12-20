@@ -192,7 +192,9 @@ internal fun AnimatedNotchWeatherView.drawRadarAndAlertsTab(
     ) + 2f * d
   }
 
-  if (snapshot.alerts.isEmpty()) {
+  // Real alerts come first; the forecast events (rain, snow, thunderstorm) follow them.
+  val alertList = snapshot.alerts + WeatherPeriodSummary.forecastAlerts(context, snapshot.hourly)
+  if (alertList.isEmpty()) {
     secondaryTextPaint.textSize = 9.2f * d
     secondaryTextPaint.textAlign = Paint.Align.LEFT
     secondaryTextPaint.color = Color.parseColor("#30D158")
@@ -210,7 +212,7 @@ internal fun AnimatedNotchWeatherView.drawRadarAndAlertsTab(
     )
     canvas.drawText("AQI ${snapshot.aqiUs} (${aqiCategoryLabel(snapshot.aqiUs)}) • UV ${snapshot.uvIndex.toInt()}", alertRect.left + 10f * d, yCur + 2f * d, secondaryTextPaint)
   } else {
-    for (al in snapshot.alerts.take(2)) {
+    for (al in alertList.take(2)) {
       badgePaint.color = Color.argb(65, Color.red(al.severityColor), Color.green(al.severityColor), Color.blue(al.severityColor))
       canvas.drawRoundRect(alertRect.left + 8f * d, yCur - 11f * d, alertRect.right - 8f * d, yCur + 15f * d, 8f * d, 8f * d, badgePaint)
 
@@ -236,6 +238,16 @@ internal fun AnimatedNotchWeatherView.drawRadarAndAlertsTab(
   }
 }
 
+// The bottom edge of the phone's status bar, in this view's pixels. Taps in the status bar belong to the phone itself.
+internal fun AnimatedNotchWeatherView.statusBarBottomInView(): Float {
+  val res = resources
+  val id = res.getIdentifier("status_bar_height", "dimen", "android")
+  val statusPx = if (id > 0) res.getDimensionPixelSize(id).toFloat() else 24f * res.displayMetrics.density
+  val loc = IntArray(2)
+  getLocationOnScreen(loc)
+  return (statusPx - loc[1]).coerceAtLeast(0f)
+}
+
 internal fun AnimatedNotchWeatherView.drawExpandedDashboard(canvas: Canvas, w: Float, h: Float, d: Float) {
   val pad = 16f * d
 
@@ -244,6 +256,10 @@ internal fun AnimatedNotchWeatherView.drawExpandedDashboard(canvas: Canvas, w: F
     drawSingleExpandPeekCard(canvas, w, h, d, pad, peek)
     return
   }
+
+  // The phone's status bar sits above the notch's first row. Taps in it belong to the phone, so the header moves below it.
+  val statusInset = (statusBarBottomInView() + 3f * d - (pad + 1f * d)).coerceAtLeast(0f)
+  val topY = pad + statusInset
 
   primaryTextPaint.textSize = 14.5f * d
   primaryTextPaint.textAlign = Paint.Align.LEFT
@@ -256,7 +272,7 @@ internal fun AnimatedNotchWeatherView.drawExpandedDashboard(canvas: Canvas, w: F
     4 -> "Live Activities"
     else -> snapshot.areaAndCity
   }
-  canvas.drawText(ellipsizeText(headerTitle, primaryTextPaint, titleAvailW), pad, pad + 14f * d, primaryTextPaint)
+  canvas.drawText(ellipsizeText(headerTitle, primaryTextPaint, titleAvailW), pad, topY + 14f * d, primaryTextPaint)
 
   val dateFmt = SimpleDateFormat("EEE, d MMM • h:mm a", Locale.getDefault())
   secondaryTextPaint.textSize = 10.5f * d
@@ -269,11 +285,11 @@ internal fun AnimatedNotchWeatherView.drawExpandedDashboard(canvas: Canvas, w: F
     4 -> dateFmt.format(Date()) + " • " + swipeHintFor(4) + " \u203A"
     else -> if (statusNote.isNotBlank()) "${dateFmt.format(Date())} • $statusNote" else dateFmt.format(Date())
   }
-  canvas.drawText(ellipsizeText(modeHint, secondaryTextPaint, titleAvailW + 12f * d), pad, pad + 28f * d, secondaryTextPaint)
+  canvas.drawText(ellipsizeText(modeHint, secondaryTextPaint, titleAvailW + 12f * d), pad, topY + 28f * d, secondaryTextPaint)
 
-  val batRect = RectF(w - pad - 54f * d, pad + 1f * d, w - pad, pad + 23f * d)
-  settingsBtnRect.set(batRect.left - 24f * d, pad + 1f * d, batRect.left - 4f * d, pad + 23f * d)
-  refreshBtnRect.set(settingsBtnRect.left - 42f * d, pad + 1f * d, settingsBtnRect.left - 4f * d, pad + 23f * d)
+  val batRect = RectF(w - pad - 54f * d, topY + 1f * d, w - pad, topY + 23f * d)
+  settingsBtnRect.set(batRect.left - 24f * d, topY + 1f * d, batRect.left - 4f * d, topY + 23f * d)
+  refreshBtnRect.set(settingsBtnRect.left - 42f * d, topY + 1f * d, settingsBtnRect.left - 4f * d, topY + 23f * d)
 
   badgePaint.color = Color.argb(65, 255, 255, 255)
   canvas.drawRoundRect(refreshBtnRect, 11f * d, 11f * d, badgePaint)
@@ -318,26 +334,27 @@ internal fun AnimatedNotchWeatherView.drawExpandedDashboard(canvas: Canvas, w: F
 
   when (activeSwipeMode) {
     1 -> {
-      val fTop = pad + 35f * d
+      val fTop = topY + 35f * d
       sports.drawExpanded(canvas, RectF(pad, fTop, w - pad, contentBottom))
     }
     2 -> {
-      val cTop = pad + 35f * d
+      val cTop = topY + 35f * d
       cricket.drawExpanded(canvas, pad, cTop, w - pad, contentBottom, d)
     }
     3 -> {
-      val tTop = pad + 35f * d
+      val tTop = topY + 35f * d
       trading.drawExpanded(canvas, RectF(pad, tTop, w - pad, contentBottom))
     }
     4 -> {
-      drawLiveActivityPage(canvas, w, h, d, pad, pad + 35f * d, contentBottom)
+      drawLiveActivityPage(canvas, w, h, d, pad, topY + 35f * d, contentBottom)
     }
     else -> {
-      val tabTop = pad + 35f * d
+      val tabTop = topY + 35f * d
       val tabH = 22f * d
       val tabLabels = arrayOf("Today", "14-Day", "Radar & Alerts", "Places")
       val tabGap = 5f * d
       val tabW = (w - pad * 2f - tabGap * (tabLabels.size - 1)) / tabLabels.size
+      val alertCount = snapshot.alerts.size + WeatherPeriodSummary.forecastAlerts(context, snapshot.hourly).size
       for (i in tabRects.indices) {
         if (i < tabLabels.size) {
           val left = pad + i * (tabW + tabGap)
@@ -349,7 +366,7 @@ internal fun AnimatedNotchWeatherView.drawExpandedDashboard(canvas: Canvas, w: F
           primaryTextPaint.textSize = 9.5f * d
           primaryTextPaint.textAlign = Paint.Align.CENTER
           primaryTextPaint.color = if (selected) Color.WHITE else Color.parseColor("#D1D1D6")
-          val label = if (i == 2 && snapshot.alerts.isNotEmpty()) "Alerts (${snapshot.alerts.size})" else tabLabels[i]
+          val label = if (i == 2 && alertCount > 0) "Alerts ($alertCount)" else tabLabels[i]
           canvas.drawText(label, tabRects[i].centerX(), tabRects[i].centerY() + 3.5f * d, primaryTextPaint)
         } else {
           tabRects[i].setEmpty()
@@ -724,13 +741,16 @@ internal fun AnimatedNotchWeatherView.drawTodayTab(
     canvas.drawText(mItems[i], cx, cardRect.centerY() + 3.2f * d, primaryTextPaint)
   }
 
-  // A one-line forecast summary, such as "Rain possible tonight", sits between the metrics row and the hourly cards.
-  val summaryH = if (snapshot.hourly.isNotEmpty()) 18f * d else 0f
+  // A banner appears only when rain, snow or a thunderstorm is expected. A tap on it moves it to the Alerts tab.
+  val bannerOn = WeatherPeriodSummary.hasBanner(context, snapshot.hourly)
+  val summaryH = if (bannerOn) 18f * d else 0f
   val summaryTop = metricsTop + metricsH + 5f * d
-  if (summaryH > 0f) {
-    WeatherPeriodSummary.draw(canvas, left, summaryTop, right, summaryH, snapshot.hourly, d)
+  if (bannerOn) {
+    WeatherPeriodSummary.draw(context, canvas, left, summaryTop, right, summaryH, snapshot.hourly, d)
+  } else {
+    WeatherPeriodSummary.clearBanner()
   }
-  val hourlyTop = if (summaryH > 0f) summaryTop + summaryH + 6f * d else metricsTop + metricsH + 7f * d
+  val hourlyTop = if (bannerOn) summaryTop + summaryH + 6f * d else metricsTop + metricsH + 7f * d
   val hourlyH = (bottom - hourlyTop).coerceAtLeast(36f * d)
   // The cards show six hours; the forecast keeps more so that the summary can look ahead to tonight.
   val slots = snapshot.hourly.take(6)
