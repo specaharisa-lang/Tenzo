@@ -1,5 +1,7 @@
 package com.tenzo.notch
 
+import androidx.core.view.WindowCompat
+
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -20,6 +22,8 @@ class GoogleSummaryActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Android 15 and later draw the app behind the status bar and the navigation bar. This keeps the content clear of them.
+        WindowCompat.setDecorFitsSystemWindows(window, true)
         val query = intent?.getStringExtra(EXTRA_QUERY).orEmpty().ifBlank { "live score summary" }
         val view = WebView(this)
         view.setBackgroundColor(Color.parseColor("#0B0F1A"))
