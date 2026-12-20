@@ -1,5 +1,7 @@
 package com.tenzo.notch
 
+import androidx.core.view.WindowCompat
+
 import android.Manifest
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
@@ -108,6 +110,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Android 15 and later draw the app behind the status bar and the navigation bar. This keeps the content clear of them.
+        WindowCompat.setDecorFitsSystemWindows(window, true)
         // Android 13 and newer: the notch notification (live scores, summaries, notices) needs this permission.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
