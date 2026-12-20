@@ -353,15 +353,15 @@ class CricketLive(
     private var animDetailText = ""
     private val animDurationMs = 3600L
 
-    private val googleLinkRect = RectF()
+    internal val googleLinkRect = RectF()
     private var cricketRowRects: List<RectF> = emptyList()
     private var lastDisplayedMatch: CricketMatch? = null
 
-    private val sansBold = Typeface.create("sans-serif-medium", Typeface.BOLD)
-    private val sansNormal = Typeface.create("sans-serif", Typeface.NORMAL)
+    internal val sansBold = Typeface.create("sans-serif-medium", Typeface.BOLD)
+    internal val sansNormal = Typeface.create("sans-serif", Typeface.NORMAL)
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    internal val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val flagPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -477,8 +477,8 @@ class CricketLive(
 
     // The match whose summary is open on the expanded page. Null means the list of matches is shown.
     private var summaryMatchId: String? = null
-    private val summaryBackRect = RectF()
-    private val summaryBarPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    internal val summaryBackRect = RectF()
+    internal val summaryBarPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
     fun handleExpandedTap(x: Float, y: Float): Boolean {
         // A summary is open: back returns to the list, and the web button opens the match summary in the browser.
@@ -564,7 +564,7 @@ class CricketLive(
     private var cricketHeaderEvents = JSONArray()
     private var cricketPollCount = 0
     // Batters, bowlers and the current bowler of each match, read from ESPN's summary in the background.
-    private val cricketCards = HashMap<String, CricketCard>()
+    internal val cricketCards = HashMap<String, CricketCard>()
     private val cricketCardPending = HashSet<String>()
     // When each ball was first drawn, so a new ball grows in once.
     private val ballSeenAt = HashMap<String, Long>()
@@ -705,7 +705,7 @@ class CricketLive(
 
     // Reads ESPN's summary of one match in the background. The league is tried first; the match id alone and the web
     // version of the summary follow while the batters, bowlers or the balls of the over are still missing.
-    private fun loadCricketCard(m: CricketMatch) {
+    internal fun loadCricketCard(m: CricketMatch) {
         if (m.id.isBlank()) return
         if (!cricketCardPending.add(m.id)) return
         try {
@@ -1613,7 +1613,7 @@ class CricketLive(
     private val cricketLogoCache = HashMap<String, android.graphics.Bitmap?>()
     private val cricketLogoPending = HashSet<String>()
 
-    private fun cricketLogoFor(url: String): android.graphics.Bitmap? {
+    internal fun cricketLogoFor(url: String): android.graphics.Bitmap? {
         if (url.isEmpty()) return null
         if (cricketLogoCache.containsKey(url)) return cricketLogoCache[url]
         if (cricketLogoPending.add(url)) {
@@ -1647,7 +1647,7 @@ class CricketLive(
     }
 
     // A steady colour for a team without a logo, so each team keeps the same dot.
-    private fun teamBadgeColor(abbr: String): Int {
+    internal fun teamBadgeColor(abbr: String): Int {
         val palette = intArrayOf(
             Color.parseColor("#0A84FF"),
             Color.parseColor("#30D158"),
@@ -1669,7 +1669,7 @@ class CricketLive(
 
     // The line under the status. While chasing: the target, the runs and balls still needed, and the required run rate.
     // In the first innings: the balls left and the current run rate. Tests (no fixed overs) show nothing here.
-    private fun cricketChaseLine(m: CricketMatch, batting: CricketTeamScore, other: CricketTeamScore): String {
+    internal fun cricketChaseLine(m: CricketMatch, batting: CricketTeamScore, other: CricketTeamScore): String {
         val total = cricketTotalOvers(m) ?: return ""
         val bowledBalls = oversToBalls(batting.oversText)
         val ballsLeft = (total * 6 - bowledBalls).coerceAtLeast(0)
@@ -1688,13 +1688,13 @@ class CricketLive(
     }
 
     // True when two names are the same player, written in full or short (for example "Kohli" and "Virat Kohli").
-    private fun sameCricketName(a: String, b: String): Boolean {
+    internal fun sameCricketName(a: String, b: String): Boolean {
         if (a.isBlank() || b.isBlank()) return false
         return a.equals(b, ignoreCase = true) || a.contains(b, ignoreCase = true) || b.contains(a, ignoreCase = true)
     }
 
     // A side's score the way Google writes it: 108/2 (41), or 384 (131.3) when the side has no wickets down or is all out.
-    private fun cricketSideScoreText(team: CricketTeamScore): String {
+    internal fun cricketSideScoreText(team: CricketTeamScore): String {
         val overs = cricketOversLabel(team.oversText)
         if (team.runs == 0 && overs.isBlank()) return "Yet to bat"
         val runs = if (team.wickets == 0 || team.wickets >= 10) team.runs.toString() else team.runs.toString() + "/" + team.wickets.toString()
@@ -1708,14 +1708,14 @@ class CricketLive(
     }
 
     // A short name the way the cards write it: "Travis Head" becomes "T. Head".
-    private fun cricketShortPlayerName(name: String): String {
+    internal fun cricketShortPlayerName(name: String): String {
         val parts = name.trim().split(" ").filter { it.isNotBlank() }
         if (parts.size < 2) return name.trim()
         return parts.first().take(1) + ". " + parts.last()
     }
 
     // For a Test (no fixed overs): how far the batting side is behind or ahead, once both sides have batted.
-    private fun cricketTrailText(batting: CricketTeamScore, other: CricketTeamScore): String {
+    internal fun cricketTrailText(batting: CricketTeamScore, other: CricketTeamScore): String {
         if (other.runs <= 0 || batting.runs == other.runs) return ""
         val name = batting.abbr.ifBlank { batting.name }
         return if (batting.runs < other.runs) {
@@ -1725,150 +1725,9 @@ class CricketLive(
         }
     }
 
-    // The summary of one match in the expanded notch, laid out like Google's cricket card: the status, the trail or chase
-    // line and the session at the top; the batting side on the left (score, the batters at the crease, * when not out);
-    // the bowling side on the right (score, bowlers as wickets/runs (overs), the bowler now first); this over's balls below.
-    private fun drawCricketSummary(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float, d: Float, m: CricketMatch) {
-        val barTop = (bottom - 17f * d).coerceAtLeast(top + 40f * d)
-        val mainBottom = barTop - 4f * d
-        val midX = left + (right - left) * 0.46f
-        summaryBackRect.set(left, barTop, midX - 3f * d, bottom)
-        googleLinkRect.set(midX + 3f * d, barTop, right, bottom)
-        summaryBarPaint.color = Color.argb(65, 10, 132, 255)
-        canvas.drawRoundRect(summaryBackRect, 8f * d, 8f * d, summaryBarPaint)
-        canvas.drawRoundRect(googleLinkRect, 8f * d, 8f * d, summaryBarPaint)
-        drawCricketText(canvas, "\u2039 All matches", summaryBackRect.centerX(), summaryBackRect.centerY() + 3.2f * d, 9.4f * d, Color.parseColor("#64D2FF"), true, true, summaryBackRect.width() - 6f * d)
-        drawCricketText(canvas, "Google Summary \u2192", googleLinkRect.centerX(), googleLinkRect.centerY() + 3.2f * d, 9.4f * d, Color.parseColor("#64D2FF"), true, true, googleLinkRect.width() - 6f * d)
-
-        val cached = cricketCards[m.id]
-        if (cached == null || System.currentTimeMillis() - cached.loadedAt > 45_000L) {
-            loadCricketCard(m)
-        }
-
-        // The side batting now: the team of the current innings' batters, else the one flagged as batting.
-        val cardTeam = cached?.battingTeamId.orEmpty()
-        val battingTeam = when {
-            cardTeam.isNotBlank() && cardTeam == m.teamA.id -> m.teamA
-            cardTeam.isNotBlank() && cardTeam == m.teamB.id -> m.teamB
-            m.teamA.isBatting -> m.teamA
-            m.teamB.isBatting -> m.teamB
-            else -> null
-        }
-        val leftTeam = battingTeam ?: m.teamA
-        val rightTeam = if (leftTeam === m.teamA) m.teamB else m.teamA
-        val grey = Color.parseColor("#8E8E93")
-        val soft = Color.parseColor("#E5E5EA")
-        val gold = Color.parseColor("#FFD60A")
-        val green = Color.parseColor("#30D158")
-        val centerX = (left + right) / 2f
-        val mid = left + (right - left) * 0.5f
-        val leftX = left + 10f * d
-        val leftW = mid - leftX - 8f * d
-        val rightX = mid + 6f * d
-        val rightW = right - rightX - 10f * d
-        val step = 12.5f * d
-        val chipsY = mainBottom - 13f * d
-
-        // Status (green while play goes on), then the trail or chase line and the session, in ESPN's own wording when it has one.
-        val status = if (m.statusText.isNotBlank()) m.statusText else cricketStatusLine(m, cricketRank(m) == 2)
-        drawCricketText(canvas, status, centerX, top + 10f * d, 9f * d, if (m.isLive) green else grey, true, true, right - left - 12f * d)
-        val total = cricketTotalOvers(m)
-        val line = if (cached != null && cached.infoLine.isNotBlank()) cached.infoLine else if (total != null) cricketChaseLine(m, leftTeam, rightTeam) else cricketTrailText(leftTeam, rightTeam)
-        if (line.isNotBlank()) {
-            drawCricketText(canvas, line, centerX, top + 22f * d, 9.2f * d, gold, true, true, right - left - 14f * d)
-        }
-        // The match line: the test of the series and the session, as far as ESPN gives them, else the match title.
-        val matchLine = listOf(cached?.series ?: "", cached?.sessionLine ?: "").filter { it.isNotBlank() }.joinToString(" · ").ifBlank { m.title }
-        if (matchLine.isNotBlank()) {
-            drawCricketText(canvas, matchLine, centerX, top + 33f * d, 8.4f * d, grey, false, true, right - left - 14f * d)
-        }
-
-        // Team heads: the batting side on the left; the bowling side on the right, with its score only when it is known.
-        val headY = top + 45f * d
-        drawCricketTeamHead(canvas, leftTeam, leftX, headY, leftW, d, summaryScoreText(leftTeam, cached, true))
-        drawCricketTeamHead(canvas, rightTeam, rightX, headY, rightW, d, summaryScoreText(rightTeam, cached, false))
-        val colY = headY + 30f * d
-        drawCricketText(canvas, "BATTING", leftX, colY, 8f * d, grey, true, false, leftW)
-        drawCricketText(canvas, "BOWLING", rightX, colY, 8f * d, grey, true, false, rightW)
-
-        // The batters at the crease (not out) on the left, the bowlers on the right, the bowler now first.
-        val listTop = colY + 12f * d
-        val allBats = cached?.batting ?: emptyList<CricketBatLine>()
-        val bats = allBats.filter { it.team == leftTeam.id }.ifEmpty { allBats }
-        val atCrease = bats.filter { it.onStrike || it.notOut }.ifEmpty { bats.takeLast(2) }
-        val allBowl = cached?.bowling ?: emptyList<CricketBowlLine>()
-        val bowlers = allBowl.filter { it.team == rightTeam.id }.ifEmpty { allBowl }
-        if (atCrease.isEmpty() && bowlers.isEmpty()) {
-            val note = if (cached == null) "Loading scorecard..." else "Scorecard not available yet"
-            drawCricketText(canvas, note, leftX, listTop, 9f * d, grey, false, false, right - leftX - 10f * d)
-        }
-        var ly = listTop
-        for (b in atCrease.take(4)) {
-            if (ly + step > chipsY - 6f * d) break
-            val star = if (b.notOut) "*" else ""
-            drawCricketText(canvas, cricketShortPlayerName(b.name) + " " + b.runs + star + " (" + b.balls + ")", leftX, ly, 9.6f * d, Color.WHITE, b.onStrike, false, leftW)
-            ly += step
-        }
-        val current = cached?.currentBowler?.takeIf { it.isNotBlank() } ?: m.liveBowler
-        var ry = listTop
-        if (current.isNotBlank() && bowlers.none { sameCricketName(it.name, current) }) {
-            drawCricketText(canvas, cricketShortPlayerName(current), rightX, ry, 9.6f * d, Color.WHITE, true, false, rightW)
-            ry += step
-        }
-        for (b in bowlers.sortedByDescending { sameCricketName(it.name, current) }.take(4)) {
-            if (ry + step > chipsY - 6f * d) break
-            val now = current.isNotBlank() && sameCricketName(b.name, current)
-            drawCricketText(canvas, cricketShortPlayerName(b.name) + " " + b.wickets + "/" + b.runs + " (" + b.overs + ")", rightX, ry, 9.6f * d, if (now) Color.WHITE else soft, now, false, rightW)
-            ry += step
-        }
-
-        // This over: one chip per ball, growing in as it arrives. The row is left out when there are no balls.
-        val overBalls = if (cached != null && cached.overBalls.isNotEmpty()) cached.overBalls else m.recentBalls.takeLast(6).map { CricketOverBall(it.key, it.label) }
-        if (overBalls.isNotEmpty()) {
-            drawCricketText(canvas, "This over", leftX, chipsY + 3f * d, 8.6f * d, grey, true, false, leftW)
-            drawBallChips(canvas, overBalls, leftX + 58f * d, chipsY, d, right - 8f * d)
-        }
-    }
-
-    // A side's score under its name: its innings from ESPN's scorecards ("384 & 25/0 (9)") when known; else, for the side
-    // batting now, the scoreboard's score. A side that has not batted shows "Yet to bat"; otherwise nothing is shown.
-    private fun summaryScoreText(team: CricketTeamScore, cached: CricketCard?, battingNow: Boolean): String {
-        val fromCard = cached?.inningsText?.get(team.id).orEmpty()
-        if (fromCard.isNotBlank()) return fromCard
-        if (battingNow && team.runs > 0) return cricketSideScoreText(team)
-        return if (team.runs == 0 && (team.oversText.isBlank() || team.oversText.startsWith("0"))) "Yet to bat" else ""
-    }
-
-    // A small team head: the flag of a national team (or the logo, or a coloured dot for a club), the short name, and a line under it.
-    private fun drawCricketTeamHead(canvas: Canvas, team: CricketTeamScore, x: Float, y: Float, maxW: Float, d: Float, subtitle: String) {
-        val code = CricketHelpers.flagCode(team.name, team.abbr)
-        val emoji = CricketHelpers.flagEmoji(code)
-        val nameX: Float
-        if (code == "ENG") {
-            CricketHelpers.drawEngland(canvas, x, y + 1f * d, d)
-            nameX = x + 20f * d
-        } else if (emoji.isNotEmpty() && CricketMarks.hasFlagGlyph(emoji)) {
-            drawCricketText(canvas, emoji, x, y, 12f * d, Color.WHITE, false, false, 16f * d)
-            nameX = x + 20f * d
-        } else {
-            val logo = cricketLogoFor(team.logoUrl)
-            if (logo != null) {
-                canvas.drawBitmap(logo, null, RectF(x, y - 11f * d, x + 14f * d, y + 3f * d), null)
-            } else {
-                summaryBarPaint.color = teamBadgeColor(team.abbr)
-                canvas.drawCircle(x + 7f * d, y - 4f * d, 7f * d, summaryBarPaint)
-            }
-            nameX = x + 18f * d
-        }
-        drawCricketText(canvas, team.abbr.ifBlank { team.name }, nameX, y, 11f * d, Color.WHITE, true, false, maxW - (nameX - x))
-        if (subtitle.isNotBlank()) {
-            drawCricketText(canvas, subtitle, x, y + 12f * d, 9f * d, Color.parseColor("#E5E5EA"), false, false, maxW)
-        }
-    }
-
     // The balls of this over as chips: a four is blue, a six purple, a wicket red. A new ball grows from a small dot to
     // full size over a quarter of a second.
-    private fun drawBallChips(canvas: Canvas, balls: List<CricketOverBall>, startX: Float, cy: Float, d: Float, maxRight: Float) {
+    internal fun drawBallChips(canvas: Canvas, balls: List<CricketOverBall>, startX: Float, cy: Float, d: Float, maxRight: Float) {
         val now = System.currentTimeMillis()
         var animating = false
         var x = startX + 7f * d
@@ -1892,7 +1751,7 @@ class CricketLive(
         }
     }
 
-    private fun drawCricketText(canvas: Canvas, text: String, x: Float, y: Float, size: Float, color: Int, bold: Boolean, center: Boolean, maxWidth: Float) {
+    internal fun drawCricketText(canvas: Canvas, text: String, x: Float, y: Float, size: Float, color: Int, bold: Boolean, center: Boolean, maxWidth: Float) {
         textPaint.typeface = if (bold) sansBold else sansNormal
         textPaint.textSize = size
         textPaint.textAlign = if (center) Paint.Align.CENTER else Paint.Align.LEFT
@@ -1903,7 +1762,7 @@ class CricketLive(
 
     // Total overs of the match, from its league or title. Null when the format is not known.
     // Shortens a line with "..." so that it fits in maxWidth. Works with a plain Paint.
-    private fun fitText(text: String, paint: Paint, maxWidth: Float): String {
+    internal fun fitText(text: String, paint: Paint, maxWidth: Float): String {
         if (paint.measureText(text) <= maxWidth) return text
         val dots = "..."
         var end = text.length
@@ -1913,7 +1772,7 @@ class CricketLive(
         return text.substring(0, end) + dots
     }
 
-    private fun cricketTotalOvers(m: CricketMatch): Int? {
+    internal fun cricketTotalOvers(m: CricketMatch): Int? {
         val text = (m.league + " " + m.title).lowercase(Locale.US)
         return when {
             text.contains("odi") -> 50
@@ -1950,7 +1809,7 @@ class CricketLive(
     }
 
     // Live matches first, then matches still to come, then finished ones.
-    private fun cricketRank(m: CricketMatch): Int {
+    internal fun cricketRank(m: CricketMatch): Int {
         if (m.isLive) return 0
         // ESPN marks a finished match "post" and a match still to come "pre"; the status words are the fallback.
         if (m.state == "post") return 2
@@ -1962,7 +1821,7 @@ class CricketLive(
 
     // Status line of a row: a live match says LIVE, an upcoming match shows its date and time, and a finished
     // match shows its date and time before the result. ESPN's own status text is the fallback.
-    private fun cricketStatusLine(m: CricketMatch, finished: Boolean): String {
+    internal fun cricketStatusLine(m: CricketMatch, finished: Boolean): String {
         if (m.isLive) return if (m.statusText.isNotBlank() && m.statusText != "LIVE") "LIVE • ${m.statusText}" else "LIVE"
         if (m.startMs <= 0L) return m.statusText.ifBlank { "Upcoming" }
         val when1 = SimpleDateFormat("EEE d MMM • h:mm a", Locale.US).format(Date(m.startMs))
