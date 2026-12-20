@@ -461,7 +461,7 @@ class AnimatedNotchWeatherView(
     // A clear night is the weather itself, "Clear", with its stars and moon. The stargazing look (the Milky Way, more stars
     // and shooting stars) is shown only on the nights of a sky event, such as the peak of a meteor shower (see SkyEvents).
     if (!snap.isDay && (snap.condition == "sunny" || snap.condition == "night_clear" || snap.condition == "stargazing")) {
-      return if (SkyEvents.activeNow() != null) "stargazing" else "night_clear"
+      return if (SkyEvents.isStargazing(snap)) "stargazing" else "night_clear"
     }
     return snap.condition
   }
