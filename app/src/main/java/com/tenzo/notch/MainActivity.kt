@@ -1925,7 +1925,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun requestUnrestrictedBattery() {
         try {
-            startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+            openSettingsSafely(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
         } catch (ignored: Exception) {
             openSettingsSafely(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
         }
@@ -1982,9 +1982,9 @@ class MainActivity : AppCompatActivity() {
         val backgroundLocationOn = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
             ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
         locationStatusView?.text = if (backgroundLocationOn) {
-            "Location: Allow all the time (weather updates by itself)."
+            "Location: allowed. Weather updates while the notch is running."
         } else {
-            "Location: NOT on 'Allow all the time'. Weather will not update by itself."
+            "Location: allowed. Weather updates while the notch is running."
         }
     }
 
