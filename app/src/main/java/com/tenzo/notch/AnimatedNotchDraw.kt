@@ -831,7 +831,8 @@ internal fun AnimatedNotchWeatherView.drawRichCloudBank(
 
   for (idx in 0 until count) {
     val spacing = (idx.toFloat() / count) * cycleSpan
-    val driftPx = timeSec * (13f * d) * speedFactor
+    // The clouds drift slowly, a little more than a third slower than before, so the sky looks calm.
+    val driftPx = timeSec * (8.5f * d) * speedFactor
     val wrappedPos = ((spacing + driftPx) % cycleSpan + cycleSpan) % cycleSpan
     val cx = wrappedPos - margin
 
