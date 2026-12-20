@@ -68,3 +68,26 @@ jobs:
             gh release create debug-latest --title "Latest debug APK" --notes "Built from the latest push to the main branch." --prerelease --target "$GITHUB_SHA"
           fi
           gh release upload debug-latest "$APK_NAME" --clobber
+
+      - name: Check the Play Store signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "The KEYSTORE_BASE64 secret is missing. The Play Store bundle must be signed with the upload key."
+            exit 1
+          fi
+
+      - name: Build the release bundle (AAB) for Play Store
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: gradle bundleRelease --stacktrace
+
+      - name: Keep the release bundle as a download
+        uses: actions/upload-artifact@v4
+        with:
+          name: LumaDynamicNotch-release-aab
+          path: app/build/outputs/bundle/release/app-release.aab
+          retention-days: 30
