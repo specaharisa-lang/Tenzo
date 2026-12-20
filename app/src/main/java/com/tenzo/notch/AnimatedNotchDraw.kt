@@ -724,9 +724,16 @@ internal fun AnimatedNotchWeatherView.drawTodayTab(
     canvas.drawText(mItems[i], cx, cardRect.centerY() + 3.2f * d, primaryTextPaint)
   }
 
-  val hourlyTop = metricsTop + metricsH + 7f * d
+  // A one-line forecast summary, such as "Rain possible tonight", sits between the metrics row and the hourly cards.
+  val summaryH = if (snapshot.hourly.isNotEmpty()) 18f * d else 0f
+  val summaryTop = metricsTop + metricsH + 5f * d
+  if (summaryH > 0f) {
+    WeatherPeriodSummary.draw(canvas, left, summaryTop, right, summaryH, snapshot.hourly, d)
+  }
+  val hourlyTop = if (summaryH > 0f) summaryTop + summaryH + 6f * d else metricsTop + metricsH + 7f * d
   val hourlyH = (bottom - hourlyTop).coerceAtLeast(36f * d)
-  val slots = snapshot.hourly
+  // The cards show six hours; the forecast keeps more so that the summary can look ahead to tonight.
+  val slots = snapshot.hourly.take(6)
   if (slots.isNotEmpty()) {
     val gap = 4f * d
     val cardW = ((right - left) - gap * (slots.size - 1)) / slots.size
