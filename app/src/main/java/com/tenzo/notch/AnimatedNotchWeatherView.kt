@@ -609,7 +609,7 @@ class AnimatedNotchWeatherView(
   internal fun frameDivisor(): Long {
     return when {
       powerSaveOn -> 4L
-      lowEndDevice || drawCostMs > 8f -> 2L
+      expandProgress >= 0.5f -> if (drawCostMs > 14f) 2L else 1L
       expandProgress < 0.05f -> 2L
       else -> 1L
     }
@@ -806,8 +806,10 @@ class AnimatedNotchWeatherView(
       existing?.recycle()
       Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888).also { frostBitmap = it }
     }
-    // The frosted glass changes slowly, so it is painted again every third frame instead of on every frame.
-    if (recreate || frameCounter % 3L == 0L) {
+    // The frosted glass shows the clouds, so while the notch is open it is painted on every frame: the clouds then move
+    // smoothly. When the notch is small or the battery saver is on, it is painted less often.
+    val frostEvery = if (powerSaveOn) 6L else if (expandProgress >= 0.5f) 1L else 3L
+    if (recreate || frameCounter % frostEvery == 0L) {
       val buffer = Canvas(bitmap)
       buffer.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
       buffer.scale(bw / w, bh / h)
