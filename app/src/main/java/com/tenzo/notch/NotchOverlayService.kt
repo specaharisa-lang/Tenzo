@@ -1539,7 +1539,8 @@ class NotchOverlayService : Service() {
                 }
 
                 val slots = ArrayList<HourlySlot>()
-                for (offset in 0 until 6) {
+                // Twenty-four hours are kept: the notch shows the first six, and the summary looks ahead to tonight.
+                for (offset in 0 until 24) {
                     val idx = (startIdx + offset).coerceAtMost(timesArr.length() - 1)
                     val timeStr = timesArr.getString(idx)
                     val hrLabel = if (offset == 0) "Now" else timeStr.substringAfter("T").take(5)
