@@ -1087,6 +1087,14 @@ class AnimatedNotchWeatherView(
         return true
       }
       MotionEvent.ACTION_UP -> {
+        // A tap on the forecast banner moves it to the Alerts tab, so the banner is not shown again.
+        if (!touchMoved && isExpanded && expandProgress > 0.85f && activeSwipeMode == 0 && activeTab == 0 &&
+          WeatherPeriodSummary.hitBanner(tx, ty)
+        ) {
+          WeatherPeriodSummary.dismissBanner(context)
+          invalidate()
+          return true
+        }
         if (scrubbing) {
           scrubbing = false
           val target = (mediaState.durationMs * scrubRatio).toLong()
