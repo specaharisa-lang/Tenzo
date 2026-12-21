@@ -1,7 +1,8 @@
 package com.tenzo.notch
 
-// The Sportmonks token for full cricket scorecards. Paste the token between the two quotes below and keep the quotes.
-// While this is empty, the notch uses the ESPN data as before.
+// The address of our cricket data proxy (a Google Apps Script web app). The Sportmonks token is kept on that server,
+// never in this app. Replace PASTE_PROXY_URL_HERE with the web app address (it ends with /exec), keeping the quotes.
+// While the placeholder is still here, the notch uses the ESPN data as before.
 internal object CricketApiKey {
-    const val TOKEN = ""
+    const val PROXY_URL = "PASTE_PROXY_URL_HERE"
 }
