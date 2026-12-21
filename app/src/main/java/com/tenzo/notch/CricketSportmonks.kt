@@ -8,7 +8,7 @@ import java.util.Locale
 import kotlin.math.floor
 import kotlin.math.roundToInt
 
-// Full cricket scorecards from Sportmonks (API v2.0), used for a live match once a token is pasted in CricketApiKey.kt.
+// Full cricket scorecards from Sportmonks (API v2.0), read through our proxy (see CricketApiKey.kt) for a live match.
 // The batters, the bowlers, the balls, the striker, the bowler now, the last wicket and the next batter all come from one
 // call. A field the feed does not give is left empty, so the notch shows less but never a wrong number.
 internal object CricketSportmonks {
@@ -20,7 +20,7 @@ internal object CricketSportmonks {
     private var cachedLive: JSONObject? = null
     private var cachedLiveAt = 0L
 
-    fun isConfigured(): Boolean = CricketApiKey.TOKEN.trim().isNotEmpty()
+    fun isConfigured(): Boolean = CricketApiKey.PROXY_URL.startsWith("https://")
 
     // The scorecard of one live match, or null when the feed does not have it yet or the call cannot be made.
     fun loadCard(m: CricketMatch): CricketCard? {
@@ -40,7 +40,7 @@ internal object CricketSportmonks {
         val now = System.currentTimeMillis()
         val old = cachedLive
         if (old != null && now - cachedLiveAt < 40_000L) return old
-        val fresh = getJson("livescores?api_token=" + CricketApiKey.TOKEN.trim() + "&include=" + INCLUDES)
+        val fresh = getJson("?path=livescores")
         if (fresh != null) {
             cachedLive = fresh
             cachedLiveAt = now
@@ -53,7 +53,7 @@ internal object CricketSportmonks {
     private fun getJson(path: String): JSONObject? {
         var conn: HttpURLConnection? = null
         return try {
-            conn = URL(BASE + path).openConnection() as HttpURLConnection
+            conn = URL(CricketApiKey.PROXY_URL + path).openConnection() as HttpURLConnection
             conn.connectTimeout = 10_000
             conn.readTimeout = 12_000
             conn.requestMethod = "GET"
