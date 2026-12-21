@@ -176,7 +176,7 @@ private fun CricketLive.summaryTeamScore(team: CricketTeamScore, cached: Cricket
     val fromCard = cached?.inningsText?.get(team.id).orEmpty()
     if (fromCard.isNotBlank()) return fromCard
     if (team.runs > 0 || team.isBatting) return cricketSideScoreText(team)
-    return if (team.oversText.isBlank() || team.oversText.trim().startsWith("0")) "Yet to bat" else cricketSideScoreText(team)
+    return if (team.oversText.isBlank() || team.oversText.trim().startsWith("0")) "Yet to bat" else "\u2014"
 }
 
 // One team's row: a blue dot while it is batting, the flag (or the logo, or a coloured badge for a club), the short
